@@ -61,6 +61,7 @@ struct Entry {
 }
 
 pub(crate) struct Cache {
+    pub fonts: OnceLock<slew_render::text::Fonts>,
     pub memory: Arc<MemoryGovernor>,
     sources: Mutex<VecDeque<(PathBuf, String, Source)>>,
     entries: Mutex<VecDeque<Entry>>,
@@ -69,6 +70,7 @@ pub(crate) struct Cache {
 impl Cache {
     pub fn new(limit: usize) -> Arc<Self> {
         Arc::new_cyclic(|weak| Self {
+            fonts: OnceLock::new(),
             memory: MemoryGovernor::new(limit, weak.clone()),
             sources: Default::default(),
             entries: Default::default(),

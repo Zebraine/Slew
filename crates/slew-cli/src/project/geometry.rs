@@ -1,6 +1,6 @@
 //! Measure the same document components used by placement, without editing a project.
-use super::{catalog, edit, instances, point};
-use crate::{Error, Result, Service, plugins, unknown_session};
+use super::{catalog, edit, inspection::labels, instances, point};
+use crate::{Error, LabelMode, Result, Service, plugins, unknown_session};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use slew_core::{Component, Facing, Kind, Point, Project};
@@ -19,6 +19,8 @@ pub enum GeometryRequest {
         properties: Map<String, Value>,
         #[serde(default, deserialize_with = "crate::supplied")]
         facing: Option<Facing>,
+        #[serde(default)]
+        labels: LabelMode,
     },
     Plugin {
         wasm: PathBuf,
@@ -27,12 +29,16 @@ pub enum GeometryRequest {
         properties: Map<String, Value>,
         #[serde(default, deserialize_with = "crate::supplied")]
         facing: Option<Facing>,
+        #[serde(default)]
+        labels: LabelMode,
     },
     Subcircuit {
         session: String,
         circuit: Value,
         #[serde(default, deserialize_with = "crate::supplied")]
         facing: Option<Facing>,
+        #[serde(default)]
+        labels: LabelMode,
     },
 }
 
@@ -45,11 +51,12 @@ impl GeometryRequest {
     }
 
     pub(crate) fn measure(self, service: &Service) -> Result<Value> {
-        let c = match self {
+        let (c, labels) = match self {
             Self::Builtin {
                 kind,
                 mut properties,
                 facing,
+                labels,
             } => {
                 let entry = catalog::placement(&kind)?;
                 if entry.requires_circuit_id() {
@@ -71,13 +78,14 @@ impl GeometryRequest {
                 }
                 slew_file::validate_component(&c, &Project::default())
                     .map_err(|e| Error::new("invalid_edit", e))?;
-                c
+                (c, labels)
             }
             Self::Plugin {
                 wasm,
                 tool,
                 properties,
                 facing,
+                labels,
             } => {
                 let path = service.resolve_path(&wasm)?;
                 let library = plugins::library(&path, service.wasm_cache.as_deref())?;
@@ -85,12 +93,13 @@ impl GeometryRequest {
                 if let Some(facing) = facing {
                     c.facing = facing;
                 }
-                c
+                (c, labels)
             }
             Self::Subcircuit {
                 session,
                 circuit,
                 facing,
+                labels,
             } => {
                 let doc = service.sessions.get(&session).ok_or_else(unknown_session)?;
                 let id = doc.circuit_id(&circuit)?;
@@ -101,7 +110,7 @@ impl GeometryRequest {
                 if let Some(facing) = facing {
                     c.facing = facing;
                 }
-                c
+                (c, labels)
             }
         };
         let (min, max) = c.grid_bounds();
@@ -110,7 +119,9 @@ impl GeometryRequest {
             "bounds": [point(min), point(max)], "size": point(max - min),
             "anchor_offset": point(Point::ZERO - min), "ports": ports(&c, "offset")
         });
-        let visual_size = write_visual_bounds(&c, &mut data);
+        let geometry = labels.geometry(&service.cache.fonts);
+        data["label_source"] = geometry.source().into();
+        let visual_size = write_visual_bounds((min, max), geometry.label_bounds(&c)?, &mut data);
         data["visual_size"] = json!(point(visual_size));
         if let Some(plugin) = &c.plugin {
             data["plugin"] = json!({"id":plugin.plugin,"version":plugin.version,
@@ -127,13 +138,17 @@ impl GeometryRequest {
 pub(super) fn placed(c: &Component, data: &mut Value) {
     let (min, max) = c.grid_bounds();
     data["bounds"] = json!([point(min), point(max)]);
-    write_visual_bounds(c, data);
+    write_visual_bounds((min, max), c.label_bounds(), data);
     data["ports"] = ports(c, "position");
 }
 
-fn write_visual_bounds(c: &Component, data: &mut Value) -> Point {
-    let (min, max) = c.visual_bounds();
-    data["label_bounds"] = json!(c.label_bounds().map(|(a, b)| [point(a), point(b)]));
+fn write_visual_bounds(
+    body: (Point, Point),
+    label: Option<(Point, Point)>,
+    data: &mut Value,
+) -> Point {
+    let (min, max) = label.map_or(body, |bounds| labels::union(body, bounds));
+    data["label_bounds"] = json!(label.map(|(a, b)| [point(a), point(b)]));
     data["visual_bounds"] = json!([point(min), point(max)]);
     max - min
 }

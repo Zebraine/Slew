@@ -9,9 +9,12 @@ use slew_sim::{LogicalNet, ProjectSimulator, Topology, combinational::hierarchy}
 use std::collections::{BTreeMap, BTreeSet};
 
 mod feedback;
-mod labels;
+pub(super) mod labels;
+mod metrics;
 mod release;
 use feedback::Checks;
+pub use labels::LabelMode;
+pub use metrics::{MetricsQuery, NetSelection, NetSort};
 use release::{ReleaseCapability, Releases};
 
 pub(crate) struct Inspection<'a> {
@@ -57,71 +60,6 @@ impl Inspection<'_> {
             .map(|def| netlist(self.project, def, include_wires, include_bits))
             .collect();
         Ok(json!({"circuits":circuits}))
-    }
-
-    pub fn metrics(
-        &self,
-        circuit: Option<&Value>,
-        labels: Option<&str>,
-        nets: Option<&str>,
-        sort: Option<&str>,
-    ) -> Result<Value> {
-        if !matches!(labels, None | Some("estimated"))
-            || !matches!(nets, None | Some("top10" | "all"))
-            || !matches!(sort, None | Some("span" | "wire_length"))
-        {
-            return Err(crate::Error::invalid(
-                "Use labels=estimated, nets=top10 or all, sort=span or wire_length.",
-            ));
-        }
-        let mut circuits = Vec::new();
-        let mut totals = BTreeMap::<&str, u64>::new();
-        for def in self.definitions(circuit)? {
-            let mut item = labels::metrics(
-                &def.circuit,
-                labels.is_some(),
-                nets.is_some() || sort.is_some(),
-                nets == Some("all"),
-                sort == Some("wire_length"),
-            );
-            item["id"] = def.id.into();
-            item["agent_id"] = json!(
-                def.circuit
-                    .agent_ids
-                    .circuit
-                    .map(|id| AgentIdKind::Circuit.encode(id))
-            );
-            item["name"] = json!(def.name);
-            item["is_main"] = (def.id == self.project.main).into();
-            for field in [
-                "components",
-                "non_tunnel_components",
-                "tunnels",
-                "wires",
-                "junctions",
-                "total_wire_length",
-                "wire_crossings",
-            ] {
-                *totals.entry(field).or_default() +=
-                    item[field].as_u64().expect("integer geometry metric");
-            }
-            for field in [
-                "overlapping_components",
-                "wire_body_collisions",
-                "dangling_wire_ends",
-                "unconnected_ports",
-            ] {
-                *totals.entry(field).or_default() += item["layout"][field]
-                    .as_array()
-                    .expect("layout diagnostic list")
-                    .len() as u64;
-            }
-            circuits.push(item);
-        }
-        totals.insert("circuits", circuits.len() as u64);
-        let mut report = json!({"totals":totals});
-        report["circuits"] = Value::Array(circuits);
-        Ok(report)
     }
 
     pub fn check(

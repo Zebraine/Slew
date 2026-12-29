@@ -58,7 +58,7 @@ fn inspect(service: &mut Service, args: &ArgMatches) -> Result<Value> {
         }),
         "geometry" => {
             let mut fields = json!({});
-            for key in ["kind", "wasm", "tool", "facing"] {
+            for key in ["kind", "wasm", "tool", "facing", "labels"] {
                 if let Some(value) = args.get_one::<String>(key) {
                     fields[key] = value.as_str().into();
                 }
@@ -85,13 +85,21 @@ fn inspect(service: &mut Service, args: &ArgMatches) -> Result<Value> {
                     },
                     detail: args.get_one::<String>("detail").cloned(),
                 },
-                "metrics" => Request::ProjectMetrics {
-                    session,
-                    circuit,
-                    labels: args.get_one::<String>("labels").cloned(),
-                    nets: args.get_one::<String>("nets").cloned(),
-                    sort: args.get_one::<String>("sort").cloned(),
-                },
+                "metrics" => {
+                    let mut fields = json!({"session":session});
+                    if let Some(selector) = circuit {
+                        fields["circuit"] = selector;
+                    }
+                    for key in ["labels", "nets", "sort", "net-cursor"] {
+                        if let Some(value) = args.get_one::<String>(key) {
+                            fields[key.replace('-', "_")] = value.as_str().into();
+                        }
+                    }
+                    if let Some(limit) = args.get_one::<u32>("net-limit") {
+                        fields["net_limit"] = (*limit).into();
+                    }
+                    Request::from_arguments("project_metrics", fields)?
+                }
                 "netlist" => Request::ProjectNetlist {
                     session,
                     circuit,

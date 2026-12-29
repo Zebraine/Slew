@@ -1195,9 +1195,12 @@ impl Session {
     ) -> Result<Value> {
         self.check_guard(guard, false)
             .map_err(|e| journal::request(e, "precondition", "guard"))?;
-        if inspect.iter().any(|field| field != "check") {
+        if inspect
+            .iter()
+            .any(|field| !matches!(field.as_str(), "check" | "metrics"))
+        {
             return Err(journal::request(
-                Error::invalid("Plans support only the check inspection."),
+                Error::invalid("Plans support check and metrics inspections."),
                 "inspection",
                 "inspect",
             ));

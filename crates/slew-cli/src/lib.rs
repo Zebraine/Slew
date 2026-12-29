@@ -24,7 +24,11 @@ pub mod script;
 mod settings;
 mod simulation;
 use project::Session;
-pub use project::{Guard, patch::ProjectOp};
+pub use project::{
+    Guard,
+    inspection::{LabelMode, MetricsQuery, NetSelection, NetSort},
+    patch::ProjectOp,
+};
 use simulation::{
     control::{Action, Input},
     memory::{MemoryRead, MemoryWrite},
@@ -141,9 +145,8 @@ pub enum Request {
         circuit: Option<Value>,
     },
     ProjectMetrics {
-        labels: Option<String>,
-        nets: Option<String>,
-        sort: Option<String>,
+        #[serde(flatten)]
+        query: MetricsQuery,
         session: String,
         #[serde(default, deserialize_with = "supplied")]
         circuit: Option<Value>,
@@ -561,20 +564,13 @@ impl Service {
             Request::ProjectMetrics {
                 session,
                 circuit,
-                labels,
-                nets,
-                sort,
+                query,
             } => self
                 .sessions
                 .get(&session)
                 .ok_or_else(unknown_session)?
                 .inspecting()
-                .metrics(
-                    circuit.as_ref(),
-                    labels.as_deref(),
-                    nets.as_deref(),
-                    sort.as_deref(),
-                ),
+                .metrics(circuit.as_ref(), query, &self.cache.fonts),
             Request::ProjectCheck {
                 session,
                 circuit,

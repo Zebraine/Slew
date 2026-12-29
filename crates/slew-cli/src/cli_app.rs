@@ -284,14 +284,17 @@ fn inspect() -> Command {
             "Example\n  slew-cli inspect metrics examples/cli/counter.lrs --circuit Counter",
         )
         .arg(
-            option("labels", "MODE", "Inspect estimated label collisions")
-                .value_parser(["estimated"]),
+            option("labels", "MODE", "Inspect label collisions using estimates or host fonts")
+                .value_parser(["estimated", "measured"]),
         )
-        .arg(option("nets", "COUNT", "Select ranked nets").value_parser(["top10", "all"]))
+        .arg(option("nets", "COUNT", "Select all nets (default) or the first ten").value_parser(["top10", "all"]))
         .arg(
-            option("sort", "KEY", "Rank by span (default) or wire length")
+            option("sort", "KEY", "Rank by wire length (default) or span")
                 .value_parser(["span", "wire_length"]),
-        ),
+        )
+        .arg(option("net-limit", "N", "Maximum ranked nets per sheet (1 to 4096)")
+             .value_parser(value_parser!(u32).range(1..=4096)))
+        .arg(option("net-cursor", "TOKEN", "Continue one circuit with its next_cursor").requires("circuit")),
     ] {
         cmd = cmd.subcommand(
             leaf.arg(path("FILE", "Project to inspect"))
@@ -322,6 +325,7 @@ fn inspect() -> Command {
             slew-cli inspect geometry --project examples/cli/counter.lrs --circuit Counter --facing north",
         )
         .group(ArgGroup::new("component").args(["kind", "wasm", "project"]).required(true))
+        .arg(option("labels", "MODE", "Use estimates (default) or measure ink using host fonts").value_parser(["estimated", "measured"]))
         .arg(option("kind", "NAME", "Built-in name or alias from inspect catalog"))
         .arg(option("props", "JSON", "Property overrides as a JSON object").conflicts_with("project"))
         .arg(option("wasm", "PLUGIN.wasm", "Plugin module").requires("tool"))

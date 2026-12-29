@@ -567,3 +567,39 @@ fn w4_hand_drawn_box_and_text_keep_every_shape_and_binding_across_native_reopen(
     );
     assert_eq!(slew_file::serialize_native(&restored).unwrap(), bytes);
 }
+
+#[test]
+fn w7_geometry_measures_multiline_ink_and_rejects_bad_label_modes() {
+    let mut peer = Client::start(&["serve", "--jobs", "2"]);
+    let props = json!({"text":"WWWW\n多行","halign":"right","valign":"bottom"});
+    let geometry = command(&[
+        "inspect",
+        "geometry",
+        "--kind",
+        "Text",
+        "--labels",
+        "measured",
+        "--props",
+        &props.to_string(),
+    ]);
+    assert_eq!(geometry["label_source"], "renderer_measured");
+    assert!(geometry["label_bounds"].is_array());
+    assert_eq!(
+        geometry,
+        peer.data(
+            MEASURE,
+            json!({"kind":"Text","properties":props,"labels":"measured"})
+        )
+    );
+    let estimated = peer.data(MEASURE, json!({"kind":"Text","properties":props}));
+    assert_eq!(estimated["label_source"], "core_estimate");
+    assert_eq!(estimated["bounds"], geometry["bounds"]);
+    assert!(estimated["label_bounds"].is_null());
+    for value in [Value::Null, json!("exact"), json!(false)] {
+        assert_eq!(
+            tool_error(&peer.tool(MEASURE, json!({"kind":"Text","labels":value})))["code"],
+            "invalid_arguments"
+        );
+    }
+    peer.finish();
+}

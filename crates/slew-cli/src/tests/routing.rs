@@ -6,6 +6,7 @@ mod batch;
 mod diagnostics;
 mod extraction;
 mod guided;
+mod metrics;
 mod strict;
 mod subcircuits;
 mod symbols;

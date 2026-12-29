@@ -98,7 +98,11 @@ pub(super) fn project(
         result["check"] = inspection.check(None, None, crate::CheckScope::Definition)?;
     }
     if wants("metrics") {
-        result["metrics"] = inspection.metrics(None, None, None, None)?;
+        result["metrics"] = inspection.metrics(
+            None,
+            crate::MetricsQuery::default(),
+            &std::sync::OnceLock::new(),
+        )?;
     }
     if wants("netlist") {
         result["netlist"] = inspection.netlist(None, false, false)?;

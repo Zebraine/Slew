@@ -358,7 +358,8 @@ fn project_metrics_locate_layout_defects_without_changing_electrical_checks() {
                 {"component_id":1,"port_index":0,"port_name":"io","role":"output","side":"east","position":[50,0]},
                 {"component_id":2,"port_index":0,"port_name":"io","role":"output","side":"east","position":[70,20]}
             ],
-            "crossing_points":[{"point":[80,10],"wires":[4,5]}]
+            "crossing_points":[{"point":[80,10],"wires":[4,5],"wire_ids":[4,5],
+                "legs":[{"net_id":0,"wire_id":4},{"net_id":1,"wire_id":5}]}]
         })
     );
     assert_eq!(main["wire_crossings"], 1);
@@ -454,6 +455,77 @@ fn project_metrics_match_between_inspect_and_serve_on_both_pipeline_projects() {
                 json!({"session":id,"circuit":main["agent_id"]})
             )
         );
+    }
+    peer.finish();
+}
+
+#[test]
+fn w7_metrics_flags_continue_across_processes_and_validate_stdio() {
+    use super::{command, tool_error};
+    let mut peer = Client::start(&["serve", "--jobs", "2"]);
+    let file =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/counter.lrs");
+    let file = file.to_str().unwrap();
+    let session = peer.data("project_open", json!({"path":file}))["session_id"].clone();
+    let options = [
+        "inspect",
+        "metrics",
+        file,
+        "--nets",
+        "top10",
+        "--sort",
+        "span",
+        "--net-limit",
+        "1",
+        "--labels",
+        "measured",
+    ];
+    let first = command(&options);
+    let mut args =
+        json!({"session":session,"nets":"top10","sort":"span","net_limit":1,"labels":"measured"});
+    assert_eq!(first, peer.data("project_metrics", args.clone()));
+    let sheet = &first["circuits"][0];
+    let token = sheet["next_cursor"].as_str().unwrap();
+    let mut next = options.to_vec();
+    next.extend([
+        "--circuit",
+        sheet["name"].as_str().unwrap(),
+        "--net-cursor",
+        token,
+    ]);
+    let second = command(&next);
+    args["net_cursor"] = token.into();
+    assert_eq!(
+        tool_error(&peer.tool("project_metrics", args.clone()))["code"],
+        "invalid_arguments"
+    );
+    args["circuit"] = sheet["id"].clone();
+    assert_eq!(second, peer.data("project_metrics", args));
+    assert_eq!(
+        second["circuits"][0]["nets"][0],
+        sheet["top_longest_nets"][1]
+    );
+    for (key, invalid) in [
+        ("labels", json!("exact")),
+        ("sort", json!("length")),
+        ("nets", json!("some")),
+        ("net_limit", json!(0)),
+        ("net_limit", json!(4097)),
+        ("net_limit", json!(1.5)),
+        ("net_limit", json!(true)),
+        ("net_limit", json!("1")),
+        ("net_cursor", json!(42)),
+        ("net_cursor", json!("")),
+        ("unexpected", json!(1)),
+    ] {
+        for value in [Value::Null, invalid] {
+            let args = json!({"session":session,"circuit":sheet["id"],(key):value});
+            assert_eq!(
+                tool_error(&peer.tool("project_metrics", args.clone()))["code"],
+                "invalid_arguments",
+                "{args}"
+            );
+        }
     }
     peer.finish();
 }

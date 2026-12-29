@@ -1,47 +1,102 @@
-//! Optional estimated text diagnostics. No font or runtime state is consulted.
+//! Document-only label geometry shared by metrics and component previews.
 use super::super::point;
+use crate::{Error, Result};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use slew_core::{Circuit, Component, LabelEstimate, Point};
-use std::collections::BTreeMap;
+use slew_core::{Circuit, Component, Id, LabelEstimate, Point};
+use slew_editor::drawing;
+use slew_render::{SceneSink, text::Fonts};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::OnceLock,
+};
 
-pub(super) fn metrics(c: &Circuit, labels: bool, ranked: bool, all: bool, length: bool) -> Value {
-    let metrics = c.ranked_metrics(all, length);
-    let mut result = json!(metrics);
-    if !labels && !ranked {
-        return result;
+#[derive(Debug, Default, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LabelMode {
+    #[default]
+    Estimated,
+    Measured,
+}
+
+impl LabelMode {
+    pub(crate) fn geometry(self, fonts: &OnceLock<Fonts>) -> Geometry {
+        Geometry {
+            sink: matches!(self, Self::Measured).then(|| {
+                Box::new(SceneSink::with_fonts(
+                    1.,
+                    fonts.get_or_init(Fonts::default).clone(),
+                ))
+            }),
+        }
     }
-    let topology = c.connectivity();
-    let nets: BTreeMap<_, _> = c
-        .wires
-        .iter()
-        .zip(topology.wire_nets)
-        .map(|(w, n)| (w.id, n))
-        .collect();
-    let layout = &mut result["layout"];
-    let mut crossings = BTreeMap::<usize, Vec<usize>>::new();
-    for (index, crossing) in metrics.layout.crossing_points.iter().enumerate() {
-        layout["crossing_points"][index]["wire_ids"] = json!(crossing.wires);
-        layout["crossing_points"][index]["legs"] = crossing
-            .wires
+}
+
+pub(crate) struct Geometry {
+    sink: Option<Box<SceneSink>>,
+}
+
+impl Geometry {
+    pub(crate) fn source(&self) -> &'static str {
+        if self.sink.is_some() {
+            "renderer_measured"
+        } else {
+            "core_estimate"
+        }
+    }
+
+    fn items(&self, c: &Component, families: &mut BTreeSet<String>) -> Result<Vec<LabelEstimate>> {
+        let Some(sink) = &self.sink else {
+            return Ok(c.estimated_labels());
+        };
+        // Shape at a local origin, then translate the integer enclosure.
+        // Large placements must not lose a fractional overhang to f32 rounding.
+        let mut local = c.clone();
+        local.position = Point::ZERO;
+        let mut items = Vec::new();
+        for (kind, op) in drawing::document_labels(&local) {
+            let ink = sink
+                .measure_with_fonts(&op, families)
+                .map_err(|e| Error::new("unavailable", e))?
+                .ink;
+            if ink.width() > 0. && ink.height() > 0. {
+                let min = Point::new(ink.min.x.floor() as i32, ink.min.y.floor() as i32);
+                let max = Point::new(ink.max.x.ceil() as i32, ink.max.y.ceil() as i32);
+                items.push(LabelEstimate {
+                    kind,
+                    text: op.text,
+                    bounds: (c.position + min, c.position + max),
+                });
+            }
+        }
+        Ok(items)
+    }
+
+    pub(crate) fn label_bounds(&self, c: &Component) -> Result<Option<(Point, Point)>> {
+        if self.sink.is_none() {
+            return Ok(c.label_bounds());
+        }
+        Ok(self
+            .items(c, &mut BTreeSet::new())?
             .into_iter()
-            .map(|wire_id| {
-                let net_id = nets[&wire_id];
-                crossings.entry(net_id).or_default().push(index);
-                json!({"net_id":net_id,"wire_id":wire_id})
-            })
-            .collect();
+            .map(|label| label.bounds)
+            .reduce(union))
     }
-    if labels {
-        let mut items: Vec<_> = c
-            .components
-            .iter()
-            .flat_map(|component| {
-                component
-                    .estimated_labels()
-                    .into_iter()
-                    .map(move |label| (component, label))
-            })
-            .collect();
+
+    pub(super) fn report(
+        &self,
+        c: &Circuit,
+        nets: &BTreeMap<Id, usize>,
+        layout: &mut Value,
+    ) -> Result<()> {
+        let source = self.source();
+        let mut families = BTreeSet::new();
+        let mut items = Vec::new();
+        for component in &c.components {
+            for label in self.items(component, &mut families)? {
+                items.push((component, label));
+            }
+        }
         items.sort_by_key(|(c, l)| (l.bounds.0.x, c.id));
         let mut overlaps = vec![];
         let mut collisions = vec![];
@@ -53,7 +108,7 @@ pub(super) fn metrics(c: &Circuit, labels: bool, ranked: bool, all: bool, length
                     break;
                 }
                 if let Some(bounds) = intersection(a, b, x, y, false) {
-                    overlaps.push(json!({"a":owner(component,label),"b":owner(other,rhs),"bounds":bounds,"source":"core_estimate","space":"world"}));
+                    overlaps.push(json!({"a":owner(component,label),"b":owner(other,rhs),"bounds":bounds,"source":source,"space":"world"}));
                 }
             }
             for wire in &c.wires {
@@ -61,41 +116,35 @@ pub(super) fn metrics(c: &Circuit, labels: bool, ranked: bool, all: bool, length
                 let max = Point::new(wire.a.x.max(wire.b.x), wire.a.y.max(wire.b.y));
                 if let Some([from, to]) = intersection(a, b, min, max, true) {
                     collisions.push(json!({"wire_id":wire.id,"net_id":nets[&wire.id],"owner":owner(component,label),
-                        "from":from,"to":to,"source":"core_estimate","space":"world"}));
+                        "from":from,"to":to,"source":source,"space":"world"}));
                 }
             }
         }
-        layout["labels"] = json!({"source":"core_estimate","space":"world","excluded":["interface_artwork","interface_text","runtime_values","pin_markings","pla_dimensions"]});
-        layout["labels"]["items"] = items
+        let mut report = json!({
+            "source":source,"space":"world","host_font_dependent":self.sink.is_some(),
+            "included":["label","text","internal","pla_internal","width_caption"],
+            "excluded":["interface_artwork","interface_text","runtime_values","pin_markings","pla_dimensions","plugin_artwork","unnamed_tunnel_placeholder"]
+        });
+        if self.sink.is_some() {
+            report["scale"] = json!(1.0);
+            report["resolved_fonts"] = json!(families);
+        }
+        report["items"] = items
             .into_iter()
             .map(|(c, label)| owner(c, &label))
             .collect();
+        layout["labels"] = report;
         layout["label_overlaps"] = overlaps.into();
         layout["wire_label_collisions"] = collisions.into();
+        Ok(())
     }
-    if all {
-        let mut ranked = result["top_longest_nets"].take();
-        for (item, net) in ranked
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .zip(&metrics.top_longest_nets)
-        {
-            item["crossing_indices"] = json!(crossings.remove(&net.id).unwrap_or_default());
-        }
-        result["top_longest_nets"] = Value::Array(
-            ranked
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|n| n["span"] != 0 || n["fanout"].as_u64().unwrap() >= 2)
-                .take(10)
-                .cloned()
-                .collect(),
-        );
-        result["nets"] = ranked;
-    }
-    result
+}
+
+pub(crate) fn union((a, b): (Point, Point), (x, y): (Point, Point)) -> (Point, Point) {
+    (
+        Point::new(a.x.min(x.x), a.y.min(x.y)),
+        Point::new(b.x.max(y.x), b.y.max(y.y)),
+    )
 }
 
 fn owner(c: &Component, label: &LabelEstimate) -> Value {
