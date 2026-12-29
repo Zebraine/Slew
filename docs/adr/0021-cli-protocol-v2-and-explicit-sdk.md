@@ -39,6 +39,8 @@ W7 makes [metrics](../cli.md#inspect-layout) comparable by reporting the query a
 
 W8 gives live state, controls and checkpoints one [runtime fault and execution report](../cli.md#scope-observations-and-read-stable-progress). Preserve assertion and deadline failures separately in test results. Bind observation cursors to one live runtime generation and resolved scope. Only a state read can continue a page. When requested, full state defaults to the selected instance. An `until` predicate requires an explicit tick budget. A match is [required by default](../cli.md#run-to-a-deadline). Runtime faults take priority over expiration.
 
+W9 requires an unambiguous default port and explicit selection among multiple failing deadline leaves. Keep [committed history](../cli.md#capture-recent-committed-history) opt-in, bounded, charged to the runtime and restorable with checkpoints. Correlate recent observations by instance and terminal with a read-only explanation graph. Distinguish document lookup, mutable storage and opaque plugins. Preserve primary failures and avoid attributing unique causes from structural dependencies or timing.
+
 Script authors continue to choose routing and layout policies. Native `.lrs` v1, component schema numbering, Wasmtime ABI 5, Stable simulation, host preferences and configuration patch hashes remain independent. Keep the headless crate boundaries and safe Rust requirements.
 
 ## Consequences

@@ -662,7 +662,7 @@ with managed() as ctx:
 
 Use `sim.open()` for the main circuit or `sim.open(circuit)` to select a root by name or ID. Both use Stable simulation. If you call `sim.set_enabled(False)`, finish pending input changes with `sim.settle()` before ticking. To inspect one Stable batch at a time, call `result = sim.step()` and check `result["state"]["pending_count"]`.
 
-Use `state(watch=["Y"])` for an ordered watch list. A watch selector can include an instance `path` and a numeric `port` or routing name such as `"cin"`. Exact names win, followed by a unique case-insensitive match. Four-state signals expose `bits`, `binary` and `number`. An X or E bit makes `number` equal to `None`. For a bounded predicate, call `sim.run(16, until={"target": 3, "op": "eq", "value": 3})`. A run can write a new waveform with `vcd={"output": "wave.vcd"}` and watched signals.
+Use `state(watch=["Y"])` for an ordered watch list. A watch selector can include an instance `path` and a numeric `port` or routing name such as `"cin"`. Exact names win, followed by a unique case-insensitive match. Omit the port for single terminals and unique driven outputs. RAM, splitters and multi-output components require an explicit port. For example, use `{"id": 2, "port": "q"}` for counter Q. On `ambiguous_target`, inspect `CliError.details["candidates"]` for port indices, names, roles and widths or for matching component identities. Four-state signals expose `bits`, `binary` and `number`. An X or E bit makes `number` equal to `None`. For a bounded predicate, call `sim.run(16, until={"target": 3, "op": "eq", "value": 3})`. A run can write a new waveform with `vcd={"output": "wave.vcd"}` and watched signals.
 
 Checkpoints retain settled instance state in memory. A fork owns an independent project session. `test` and `batch` use isolated runtimes. Check `passed` for assertion failures. Truth tables and equivalence use `bitslice64` on acyclic, width-matched combinational definitions. Equivalence exhausts binary assignments through 16 free bits, then uses deterministic sampling for wider designs. Inspect `proof` before interpreting a match. `samples` caps random samples and additional deterministic vectors can increase the total. Explicit truth-table vectors bypass `limit` and have their own 4096-row cap. Probe-based equivalence exposes `output_probes` on both circuit records.
 
@@ -765,6 +765,38 @@ else:
 
 The elapsed ticks remain committed on `deadline_expired`. The error retains the [final run evidence](cli.md#run-to-a-deadline). With `require_match=False`, expiration succeeds with `stop_reason="tick_limit"` and an expired `deadline`. Only a match adds `matched_condition`. A runtime fault or propagation limit takes precedence over expiration.
 
+### Inspect recent changes
+
+On `examples/cli/counter.lrs`, capture the probe and the counter's Q output. The history is optional on `SignalExplanation`, so check for it before reading transitions.
+
+```python
+from slew import CaptureConfig, ExplanationOptions, step
+
+sim = project.simulation
+capture: CaptureConfig = {"window": 4, "watch": [3, {"id": 2, "port": "q"}]}
+sim.open(capture=capture)
+run = sim.run(6)
+graph = sim.explain(3, history="recent")
+if "history" in graph:
+    history = graph["history"]
+    print(history["capture_enabled"], history["truncated"])
+    for change in history["target_transitions"]:
+        print(change["tick"], change["before"], change["after"], change["node_ids"])
+
+options: ExplanationOptions = {"selection": "strict", "history": "recent"}
+steps = [step.run(3), step.assert_signal(3, "eq", 0)]
+result = sim.test(steps, capture=capture, explain_on_failure=options)
+failure = result["failure"]
+if failure and "explanation" in failure:
+    print(failure["explanation"].get("history"))
+```
+
+Pass `capture` to `sim.open`, `sim.run`, `sim.test` or `sim.batch`. A batch case may replace the default configuration. On a live runtime a new configuration starts a fresh window, and omission keeps recording. Checkpoints and forks retain the window. Reset keeps its configuration and starts a new baseline.
+
+To look for anomalies without choosing signals in advance, use `sim.run(6, capture={"abnormal_changes": True, "scope": "subtree"})`. Read `capture["boundaries"]` and `capture["abnormal_changes"]` on the returned result, or get the current `CaptureSummary` from `sim.state().get("capture")`. An `AbnormalChange` records entry, changed bit positions or clearance of X, E or a width conflict. A null previous value identifies an abnormal baseline. See the [capture limits and timing rules](cli.md#capture-recent-committed-history).
+
+`history="none"` omits history by default. With `history="recent"`, a disabled recorder reports `capture_enabled=False`. An enabled recorder can have no matching transitions. Each `HistoryTransition` gives the `change_kind` and links a whole port to matching graph nodes through `node_ids`. Read `related_transitions` for other terminals in this graph. History is bounded observational evidence and can be incomplete even when the graph itself fits.
+
 ### Follow one committed bit through an instance
 
 On a fresh project, wire the high bit of a four-bit input through a splitter in a child definition. Explain the child output and check that the observed parent source is bit 3.
@@ -802,11 +834,11 @@ cases = sim.batch([{"steps": steps}], explain_on_failure={
 })
 ```
 
-The isolated test starts from reset and sees zero. Its explanation and trace come from that case before disposal. The interactive input stays at eight. `sim.test` and `sim.batch` default to no explanation. Cases can override the batch setting. True selects the failed signal and differing bits, an unmet deadline leaf or a single watch target. Pass an `ExplanationOptions` mapping to set the signal or traversal budget. Check `failure.explanation`, or `error.details.explanation` on runtime errors. Missing targets can produce `explanation_stop` or `explanation_error` without replacing the original failure.
+The isolated test starts from reset and sees zero. Its explanation and trace come from that case before disposal. The interactive input stays at eight. `sim.test` and `sim.batch` default to no explanation. Cases can override the batch setting. True selects the failed signal and differing bits, the only unmet deadline leaf or a single watch for a non-signal failure. An explicit `target` in `ExplanationOptions` takes priority. Use it when supplying a separate `path`. With several unmatched leaves the default `selection="strict"` returns `explanation_stop="ambiguous_deadline_leaves"` and indexed `explanation_candidates`. To choose the first unmatched leaf explicitly, pass `explain_on_failure={"selection": "first_unmatched_leaf"}`. Check `failure["explanation"]`, or `error.details["explanation"]` on runtime errors. Missing or ambiguous targets can produce `explanation_stop` or `explanation_error` without replacing the original failure.
 
 Use ordinary watch targets. Supply a path once, as in `"U1/Hi"` or `path=["U1"]`. Select distinct LSB-based indices within the signal width (1–32 entries), or omit `bits` to inspect every bit. Depth accepts 0–32 and defaults to 12. The graph accepts 1–512 nodes and defaults to 128. Invalid targets, indices and budgets raise `CliError`. Follow `roots` and `edges` upstream by node ID. Node identity includes the numeric instance path, circuit, local net, component, port, bit and role. A canonical `bit_id` joins splitter aliases within a view. Read `resolved` separately from `drive` and `pull`.
 
-`finding` distinguishes conflicting drives, floating inputs, width mismatches and plugin faults. A `possible_input` edge describes a structural dependency and cannot establish a unique cause. Storage and opaque plugins stop traversal. `cycle` identifies an ancestor and `shared` a previously completed node. Inspect `truncated` and `truncation` for omitted witnesses. Explanations read the committed view even with pending work. They never settle, execute a guest or advance a clock. See the [graph contract](cli.md#explain-committed-signal-bits) for field meanings and work limits.
+`finding` distinguishes conflicting drives, floating inputs, width mismatches and plugin faults. A `possible_input` edge describes a structural dependency and cannot establish a unique cause. The typed `stop` field distinguishes `"rom"` for ROM or PLA ROM lookup, `"storage"` for mutable state including RAM and Random, and `"opaque_plugin"` for plugins. A node's `fault` is diagnostic text separate from the execution result's `RuntimeFault`. `cycle` identifies an ancestor and `shared` a previously completed node. Inspect `truncated` and `truncation` for omitted witnesses. Explanations read the committed view even with pending work. They never settle, execute a guest or advance a clock. See the [graph contract](cli.md#explain-committed-signal-bits) for field meanings and work limits.
 
 ### Filter truth rows and replay mismatches
 

@@ -84,6 +84,35 @@ Use `report:true` on open, state, controls, RAM writes, checkpoint, restore, tes
 
 Open, tick, reset, input, plugin and enable controls observe the root. RAM writes observe the target instance. An isolated test observes its own root. A batch applies `observe` and `report` to each case unless overridden there. A private runtime is discarded after its result, so truncated test observations have no continuation cursor. Increase `limit` within the page budget to inspect more issues.
 
+### Capture recent committed history
+
+Use `capture` on `simulation_open`, `simulation_run`, `simulation_test` or `simulation_batch`. Supplying a configuration starts a new window at the current boundary. Omission keeps the existing recorder, if any. A fresh runtime has none. A batch uses the supplied defaults unless a case provides its own configuration. A checkpoint seed can supply an existing window.
+
+```sh
+slew-cli sim run examples/cli/counter.lrs --ticks 6 --capture '{"window":4,"watch":[3,{"id":2,"port":"q"}]}'
+```
+
+```jsonl
+{"protocol":2,"tool":"simulation_open","arguments":{"session":"SESSION","capture":{"abnormal_changes":true,"scope":"subtree","max_changes":64}}}
+{"protocol":2,"tool":"simulation_run","arguments":{"session":"SESSION","ticks":6}}
+{"protocol":2,"tool":"simulation_explain","arguments":{"session":"SESSION","target":3,"history":"recent"}}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `window` | Keep the last 1–256 boundaries, default 16. |
+| `watch` | Up to 256 signal targets in order. This list is independent of the request's normal watches and trace. |
+| `abnormal_changes` | Defaults to false. Set true to track X, E and width conflicts, even without watches. Enable this or supply a nonempty capture watch list. |
+| `path` | Default instance for captured watches and starting point for the scan. Defaults to the run path or root. |
+| `scope` | Scan the selected `circuit` (default) or its `subtree`. |
+| `max_changes` | Retain 1–4096 abnormal changes per boundary, default 256. |
+
+Read `capture` on open, state, run, test or individual batch results. Each entry in `boundaries` records the simulator `tick`, user-visible `step`, `generation`, `pending`, `settled` and binary `values` in resolved capture watch order. A run starts at relative tick zero when it configures capture. Each tick in a run or test tick group has its own `relative_tick`, starting at one. Other records use null. Many ticks can share one generation. A changed input, plugin action, RAM write, manual propagation batch, settle or single tick records its committed boundary, including pending work. Runs include a faulting boundary and never resample a predicate for evidence.
+
+`abnormal_changes` lists port transitions in chronological order. Each includes the boundary counters and flags, numeric instance `path`, `circuit`, `component`, `port`, binary `before` and `after`, and `kind` of `entered`, `changed` or `cleared`. Initial abnormal ports enter with `before:null`. A change in X or E bit positions counts even if the bus remains abnormal. Width mismatch takes precedence over its X value. `issues_before` and `issues_after` give the complete sets. `issue` gives the first current issue (E before X), or the previous one on clearance.
+
+The scan uses a fixed prefix of up to 4096 ports and at most 16384 net and hierarchy component visits during setup. Check `scanned_ports`. Eviction removes whole oldest boundaries to respect the window and the total limit of 4096 abnormal records. `truncated:true` indicates a limited scan, a dropped change or an evicted boundary. Checkpoints, restores and forks preserve the resolved configuration and records. Runtime and checkpoint budgets include retained history. Failed memory admission restores the previous window and state. Reset keeps the configuration and replaces the history with a new baseline. History stays outside the document.
+
 ### Run to a deadline
 
 A live run without `until` advances one tick by default and accepts 1–1,000,000 ticks. With `until`, supply `ticks` explicitly (0–1,000,000). The initial settled boundary counts. Zero checks that boundary alone. Supplying either value of `require_match` without `until` is invalid.
@@ -225,7 +254,7 @@ Use named fields for operations, prefixes, selectors, policies and cases. Keep a
 
 Call `component_catalog` for built-ins. The old name `project_catalog` is rejected. Use `east`, `south`, `west` and `north` for directions throughout the protocol, including component and symbol `facing`, `label_facing`, circuit label `up`, port `side` and layout `previous_facing`. Button label placement also allows `center`. User labels and plugin property strings retain their exact spelling.
 
-A signal target accepts numeric `port` or a routing name from `project_netlist`, such as `cin`. Resolution prefers exact spelling, then a unique case-insensitive match. Omission retains the first driven port or port zero. Both projections use the [same runtime fault](#scope-observations-and-read-stable-progress).
+A signal target accepts numeric `port` or a routing name from `project_netlist`, such as `cin`. Resolution prefers exact spelling, then a unique case-insensitive match. Omit the port only for a single terminal or exactly one driven output. Specify a port for RAM, splitters and components with multiple outputs, including counters, adders, multi-output subcircuits or plugins. For example, use `{"id":2,"port":"q"}` for the counter in `examples/cli/counter.lrs`. An ambiguous default returns `ambiguous_target` with `details.candidates` giving each port’s `index`, `name`, `role` and `bits`. The same rule applies to watches, assertions, predicates, VCD signals, captures and explanations. Runtime projections use the [same runtime fault](#scope-observations-and-read-stable-progress).
 
 If you disable automatic propagation with `simulation_set_enabled`, use `simulation_settle` to finish pending input changes before ticking. For a closer look, `simulation_step` processes one pending Stable batch and returns `state.pending_count`.
 
@@ -252,9 +281,12 @@ Use an open simulation. Supply a watch target, with its instance path either in 
 
 - `resolved_target` and `bits` identify the request. `tick`, `step`, `pending_count`, `pending` and `settled` describe the committed view. Reading it never propagates, samples, executes plugin code, consumes a batch or advances time. When work is pending, a drive can reflect a different update than a neighboring contact.
 - `roots` and edge endpoints index `nodes`. Each node carries the numeric instance `path`, `circuit`, `component`, `kind`, `port`, local `net_id`, terminal `bit`, canonical `bit_id` when known, `inlined`, `role` and observed `resolved`, `drive` and `pull`. Use the path to distinguish repeated instances. Values are `0`, `1`, `X` or `E`. A null drive or pull is unavailable or inapplicable. A resolved node's `pull:"X"` means no effective weak drive.
-- Follow `edges` from the observation upstream. `driver`, `splitter_drive`, `splitter_alias` and `weak_pull` report bit-level sources and mappings. `child_output` and `parent_input` follow actual Pin bindings in inlined and separately scheduled children. `possible_input` with `possible:true` marks a structural dependency. The graph cannot identify a unique cause or reconstruct historical state. `cycle` marks an active ancestor and `shared` a previously completed node.
+- Follow `edges` from the observation upstream. `driver`, `splitter_drive`, `splitter_alias` and `weak_pull` report bit-level sources and mappings. `child_output` and `parent_input` follow actual Pin bindings in inlined and separately scheduled children. `possible_input` with `possible:true` marks a structural dependency. The graph alone cannot identify a unique cause or reconstruct historical state. `cycle` marks an active ancestor and `shared` a previously completed node.
 - `finding` distinguishes `conflicting_drives` (both 0 and 1 observed), `floating_input` (no source), `no_active_drive` (unknown drives), `width_mismatch`, `error_pull`, `conflicting_pulls` and `plugin_fault`. Inspect `stop` for source, storage, opaque plugin, missing binding or budget boundaries. Plugin fault text is limited to 256 characters. Traversal caps edges at four times the node budget and spends at most 64 times that budget on visits and alias contacts. `truncated` and `truncation` report `max_depth`, `max_nodes` or `work_limit`. A truncated graph can omit roots and witnesses.
-- `simulation_test` and `simulation_batch` accept `explain_on_failure` (default false). Cases can override the batch value. True chooses the failed signal and differing bits when available, then an unmet deadline leaf or a single watched signal. An options object accepts the same fields as the query, with optional explicit `target`. Before disposing of the case, the host adds `failure.explanation` or `error.details.explanation` while retaining comparison and trace data. Look for `explanation_stop:"no_signal_target"` or `explanation_error` if selection fails. Supply an explicit signal target to investigate a memory assertion.
+- The `stop` field distinguishes immutable ROM and PLA ROM lookup (`rom`), mutable state including RAM and Random (`storage`), and opaque plugins (`opaque_plugin`). A plugin node's `fault` is diagnostic text, separate from the runtime fault object. Other stops include `external_input`, `source`, `pull`, `splitter_alias`, `width_mismatch`, `floating_input`, `missing_binding`, `unavailable_bit` and the three traversal limits.
+- With `history:"none"` (default), the graph omits history. With `history:"recent"`, `history.evidence` is `bounded_committed_history`. Check `capture_enabled` to distinguish disabled capture from an empty result, then `window`, `retained_boundaries` and `truncated`. `target_transitions` and `related_transitions` give chronological whole-port changes for the target and other graph terminals. Each includes `change_kind`, matching `node_ids` and any recorded `issue`. The graph reports each terminal once per boundary, preferring abnormal evidence over duplicate watch changes. Related history retains up to 4096 transitions. These observations cannot establish causality.
+- `simulation_test` and `simulation_batch` accept `explain_on_failure` (default false). Cases can override the batch setting. True or an options object uses `selection:"strict"` by default. An explicit `target` always wins. A separate `path` requires an explicit target. Otherwise a signal assertion selects its own target and differing bits, and an expired deadline selects its single unmatched leaf.
+- Several unmatched leaves produce `explanation_stop:"ambiguous_deadline_leaves"` and `explanation_candidates` with zero-based leaf `index` and original `target`. To select the first explicitly, use `{"selection":"first_unmatched_leaf","history":"recent"}`. Other failures use a single test watch, or stop with `no_signal_target` or `ambiguous_watch_targets`. The case adds `failure.explanation` or `error.details.explanation` before disposal. An `explanation_error` leaves the original failure, fault, deadline and watch order intact.
 
 ### Preview and guard an edit
 
