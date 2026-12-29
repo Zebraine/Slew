@@ -7,6 +7,7 @@ mod diagnostics;
 mod extraction;
 mod guided;
 mod metrics;
+mod selective;
 mod strict;
 mod subcircuits;
 mod symbols;

@@ -165,6 +165,8 @@ pub enum ProjectOp {
     },
     LayoutCircuit(layout::Layout),
     RouteNets(connect::Batch),
+    DisconnectNet(connect::Disconnect),
+    RerouteNets(connect::Reroute),
     AutoPartition(extract::AutoPartition),
     ExtractSubcircuit(extract::Spec),
     SetAppearance(appearance::Layout),
@@ -305,6 +307,10 @@ impl ProjectOp {
 
     fn is_cut(&self) -> bool {
         matches!(self, Self::ExtractSubcircuit(_) | Self::AutoPartition(_))
+    }
+
+    fn is_selective(&self) -> bool {
+        matches!(self, Self::DisconnectNet(_) | Self::RerouteNets(_))
     }
 
     fn preserves_wires(&self) -> bool {
@@ -576,6 +582,10 @@ impl ProjectOp {
                 pin_edit = true;
             }
             RouteNets(batch) => batch.apply(project, aliases, ids, &mut result)?,
+            DisconnectNet(op) => op.apply(project, aliases, ids, &mut result, previous)?,
+            RerouteNets(op) => {
+                pin_edit = op.apply(project, aliases, ids, &mut result, previous)?;
+            }
             AutoPartition(spec) => {
                 spec.apply(project, aliases, ids, &mut result, previous, remaining)?
             }
@@ -656,6 +666,8 @@ impl ProjectOp {
                 "circuit_alias"
             } else if value.get("owner_agent_id").is_some() {
                 "owner_agent_id"
+            } else if self.is_selective() && value.get("circuit_agent_id").is_some() {
+                "circuit_agent_id"
             } else {
                 "circuit"
             };
@@ -1031,14 +1043,19 @@ fn preview(
             )
             .map_err(|e| applying(e, index))?;
         if let Some(owner) = change.value["circuit"].as_u64() {
-            if cut || matches!(op, ProjectOp::LayoutCircuit(l) if l.keeps_coordinates()) {
+            if cut
+                || op.is_selective()
+                || matches!(op, ProjectOp::LayoutCircuit(l) if l.keeps_coordinates())
+            {
                 fixed.insert(owner, circuit(candidate, owner)?.wires.clone());
             } else if !op.preserves_wires() {
                 fixed.remove(&owner);
             }
         }
         if let Some(mut value) = change.resolved.take() {
-            binding.unwrap().bind(&mut value)?;
+            if let Some(binding) = binding {
+                binding.bind(&mut value)?;
+            }
             resolved = Some(value);
         }
         changes.push(change);
@@ -1197,10 +1214,10 @@ impl Session {
             .map_err(|e| journal::request(e, "precondition", "guard"))?;
         if inspect
             .iter()
-            .any(|field| !matches!(field.as_str(), "check" | "metrics"))
+            .any(|field| !matches!(field.as_str(), "check" | "metrics" | "diff"))
         {
             return Err(journal::request(
-                Error::invalid("Plans support check and metrics inspections."),
+                Error::invalid("Plans support diff, check and metrics inspections."),
                 "inspection",
                 "inspect",
             ));
@@ -1212,12 +1229,14 @@ impl Session {
                     | ProjectOp::AutoPartition(_)
                     | ProjectOp::ExtractSubcircuit(_)
             )
-        ) && !ops.last().is_some_and(ProjectOp::is_appearance)
+        ) && !ops
+            .last()
+            .is_some_and(|op| op.is_appearance() || op.is_selective())
         {
             return Err(applying(
                 field_error(
                     "op",
-                    "Plan a layout, extraction, partition or appearance operation.",
+                    "Plan a layout, extraction, partition, appearance, disconnect or reroute operation.",
                 ),
                 ops.len().saturating_sub(1),
             ));

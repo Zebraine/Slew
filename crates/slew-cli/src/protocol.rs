@@ -229,6 +229,16 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
     match value {
         Value::Object(map) => {
             if edit && map.contains_key("op") {
+                if matches!(
+                    value["op"].as_str(),
+                    Some("disconnect_net" | "reroute_nets")
+                ) && map.contains_key("circuit_agent_id")
+                    && ["circuit", "circuit_alias", "owner_agent_id"]
+                        .iter()
+                        .any(|key| map.contains_key(*key))
+                {
+                    return Err(invalid(path, "Supply only one circuit selector."));
+                }
                 for choices in [
                     ["circuit", "circuit_alias", "owner_agent_id"],
                     ["circuit_id", "circuit_target_alias", "circuit_agent_id"],
@@ -320,6 +330,7 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
                                 "connect_ports"
                                     | "connect_net"
                                     | "route_nets"
+                                    | "reroute_nets"
                                     | "auto_partition"
                                     | "extract_subcircuit"
                             )
@@ -410,6 +421,8 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
                             | "members"
                             | "keep_facing"
                             | "components"
+                            | "moves"
+                            | "net_overrides"
                             | "include"
                             | "exclude"
                             | "groups"
@@ -444,7 +457,19 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
                     crate::project::reference::Reference::deserialize(item)
                         .map_err(|e| invalid(&child, e))?;
                 }
-                if edit && field == "columns" {
+                if edit && field == "moves" {
+                    if let Some(facing) = item.get("facing") {
+                        slew_core::Facing::deserialize(facing)
+                            .map_err(|e| invalid(&format!("{child}.facing"), e))?;
+                    }
+                    if let Some(target) = item.get("target") {
+                        crate::project::reference::Reference::deserialize(target)
+                            .map_err(|e| invalid(&format!("{child}.target"), e))?;
+                    }
+                    check(tool, item, "move", &child)?;
+                } else if edit && field == "net_overrides" {
+                    check(tool, item, "net", &child)?;
+                } else if edit && field == "columns" {
                     check(tool, item, "members", &child)?;
                 } else if edit && field == "nets" {
                     if item.is_array() {

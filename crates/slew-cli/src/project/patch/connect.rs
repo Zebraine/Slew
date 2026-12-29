@@ -1,5 +1,6 @@
 //! Semantic port addressing and application of a complete core wiring plan.
 mod constraints;
+mod selective;
 use super::{Aliases, BatchIds, Reference, Scope, circuit, invalid};
 use crate::{
     Error, Result,
@@ -9,6 +10,7 @@ use crate::{
 pub use constraints::Controls;
 pub use constraints::Order;
 pub(in crate::project::patch) use constraints::{Verification, verify};
+pub use selective::{Disconnect, Reroute};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use slew_core::{
@@ -161,7 +163,7 @@ enum GuideInput<T> {
 
 /// Preserve omission in patch previews. In particular an ordinary automatic
 /// net must not acquire a guide merely by decoding its implicit defaults.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 pub struct GuideOptions {
     #[serde(
         default,
