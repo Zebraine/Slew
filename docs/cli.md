@@ -54,7 +54,21 @@ Upgrade the binary, scripts and exported SDK and stubs together. There is no neg
 
 ## Measure a component before placement
 
-`slew-cli inspect catalog` lists built-in names, aliases and writable properties. Add `--wasm FILE` for a plugin's tools, including each tool's unrotated manifest `bounds` and `size`.
+`slew-cli inspect catalog` lists built-in names, aliases and writable properties. Use `--kind NAME` for a single case-insensitive name or alias. An unknown kind returns `invalid_argument`. Add `--compact` to omit the generic `font`, `color` and `label` schemas and include each remaining property's `default`. For a plugin, use `--wasm FILE` alone to see tools with unrotated manifest `bounds` and `size`.
+
+These commands show the RAM options and measure a configuration with independent read and write ports.
+
+```sh
+slew-cli inspect catalog --kind RAM --compact
+slew-cli inspect geometry --kind RAM --props '{"interface":"separate","simple":false,"select_high":true}'
+```
+
+The equivalent catalog request in `serve` is `{"protocol":2,"tool":"component_catalog","arguments":{"kind":"RAM","compact":true}}`. Read `kinds[0].behavior` for control semantics. `ports` describes the default geometry. Each `conditional_ports` entry lists terminal names in index order for the property overrides in `when`. Use `component_geometry` for actual offsets and widths after configuring the component.
+
+- With `interface:"separate"` and `simple:true`, RAM exposes only `data`, `addr`, `in` and `clk`. Every rising edge stores the input. Set `simple:false` to add `sel`, `str` and `clr`. With `select_high:true`, drive `sel=1`, `clr=0`, `addr=4`, `in=37` and `str=1`. Raise `clk` from 0 to 1 to store 37. Lower `clk`, set `str=0`, change `in` and raise `clk` again. The asynchronous read at address 4 still returns 37. Raising `clr` clears all words. The combined data interfaces are `shared_sync` (default) and `shared_async`. Both use `ld` for read/write direction.
+- Register with `trigger:"rising"` and `select_high:true` captures known `d` on a 0 to 1 clock transition with `sel=en=1` and `pre=clr=0`. Hold with `en=0`. While selected, `pre=1` sets all bits and `clr=1` clears them with priority. Deselect to release `q` and hold state. Register, ROM and RAM default to active-low select.
+
+Other geometry queries can use the same command.
 
 ```sh
 slew-cli inspect geometry --kind 'AND Gate' --props '{"inputs":5,"size":"Wide"}' --facing south
@@ -359,6 +373,8 @@ Use named fields for operations, prefixes, selectors, policies and cases. Keep a
 
 Call `component_catalog` for built-ins. The old name `project_catalog` is rejected. Use `east`, `south`, `west` and `north` for directions throughout the protocol, including component and symbol `facing`, `label_facing`, circuit label `up`, port `side` and layout `previous_facing`. Button label placement also allows `center`. User labels and plugin property strings retain their exact spelling.
 
+When a Pin and Tunnels share the label PC, watch `{"label":"PC","kind":"Pin"}`. The optional `kind` matches a catalog name or alias without regard to ASCII case and narrows the selected ID, persistent ID or label. A bare `"PC"` still returns `ambiguous_target`, as does a filter that leaves multiple matches.
+
 A signal target accepts numeric `port` or a routing name from `project_netlist`, such as `cin`. Resolution prefers exact spelling, then a unique case-insensitive match. Omit the port only for a single terminal or exactly one driven output. Specify a port for RAM, splitters and components with multiple outputs, including counters, adders, multi-output subcircuits or plugins. For example, use `{"id":2,"port":"q"}` for the counter in `examples/cli/counter.lrs`. An ambiguous default returns `ambiguous_target` with `details.candidates` giving each port’s `index`, `name`, `role` and `bits`. The same rule applies to watches, assertions, predicates, VCD signals, captures and explanations. Runtime projections use the [same runtime fault](#scope-observations-and-read-stable-progress).
 
 If you disable automatic propagation with `simulation_set_enabled`, use `simulation_settle` to finish pending input changes before ticking. For a closer look, `simulation_step` processes one pending Stable batch and returns `state.pending_count`.
@@ -442,11 +458,11 @@ Use `project_snapshot` for placement and `project_netlist` for electrical connec
 
 ```jsonl
 {"protocol":2,"tool":"project_snapshot","arguments":{"session":"SESSION","circuit":1,"detail":"summary","fields":["components"],"kinds":["Counter"],"region":[[0,0],[800,400]]}}
-{"protocol":2,"tool":"project_snapshot","arguments":{"session":"SESSION","circuit":1,"detail":"summary","fields":["components","wires"],"neighborhood":{"targets":[{"id":2}],"hops":1,"include_tunnels":false}}}
+{"protocol":2,"tool":"project_snapshot","arguments":{"session":"SESSION","circuit":1,"detail":"topology","fields":["components","wires"],"neighborhood":{"targets":[{"id":2}],"hops":1,"include_tunnels":false}}}
 {"protocol":2,"tool":"project_netlist","arguments":{"session":"SESSION","circuit":1,"components":[{"id":2}],"hops":0,"include_wires":true,"include_bits":true}}
 ```
 
-Omit `detail` or use `"full"` for standard components. With `"summary"` each component has only `id`, `agent_id`, `kind`, `position`, `facing`, `bits` and grid `bounds`, plus `label` for non-terminal kinds except Joystick, `circuit_id` for subcircuits and `plugin` with `id`, `version` and `tool` for plugins. Use full detail to read ports, visual bounds, properties and ROM contents.
+Omit `detail` or use `"full"` for standard components. With `"summary"` each component has only `id`, `agent_id`, `kind`, `position`, `facing`, `bits` and grid `bounds`, plus `label` for non-terminal kinds except Joystick, `circuit_id` for subcircuits and `plugin` with `id`, `version` and `tool` for plugins. Use `"topology"` for the same identity fields plus `visual_bounds` and `ports` with absolute positions, names, widths, roles and sides. It omits component property maps, schemas, fonts, colors and ROM contents. Choose `"full"` to read those values.
 
 | Snapshot filter | Selection |
 | --- | --- |
@@ -513,6 +529,8 @@ Use `synthesize_circuit` in `project_patch` or `project_plan` to generate editab
 
 - **Create** a definition with a unique `name`. An optional `alias` lets a later `add_component` in the same patch instantiate it with `kind:"Subcircuit"` and `circuit_target_alias:"adder"`. Connect the instance by Pin name. Use a separate appearance operation to customize the symbol.
 - **Replace** a definition with `replace:true` and exactly one of `circuit` (numeric ID), `circuit_alias`, `circuit_agent_id` or `owner_agent_id`. Omit `name` and `alias`. Replacement preserves the circuit identity and reuses unique one-bit Pins by label and direction. Internal gates and wires get fresh identities. Matching interfaces keep custom bindings. If internal reordering would move default ports, the old geometry becomes a custom symbol. A replacement that changes an existing parent instance’s port bindings fails atomically.
+
+Set `style:"compact"` for tighter output rows and shorter gate steps. The default `style:"standard"` preserves the original placement. Both styles use the same logic, pin order and 4,096-item budget. The change includes `style` when explicitly supplied.
 
 Declare ordered `inputs` and `outputs` with 1–32 outputs. Names must be distinct across both lists, begin with a letter and contain at most 32 letters, digits or underscores. Supply exactly one specification object keyed by **every** output name with no extra keys.
 
@@ -621,7 +639,7 @@ The following edit places the gate first in logical level 2, keeps its X coordin
 {"op":"layout_circuit","circuit":1,"nets":[[{"alias":"a","port":0},{"alias":"g","port":"in0"}]],"pinned":[{"alias":"a"}],"partial_columns":[{"index":2,"members":[{"alias":"g"}]}],"lock_x":[{"alias":"g"}],"text":"header","single_fanout":{"mode":"nearby_or_flow","distance":30,"offsets":[0,-40,40],"rotate":true}}
 ```
 
-- Use `columns` for exhaustive left-to-right order. Each nonempty column lists rows top to bottom. Cover every unpinned component once, including Text. Alternatively, use `partial_columns` with distinct indices from 0 through 4095 and nonempty `members`. Each list runs first at its level. Unlisted flow components retain their inferred order after listed members are removed. Empty levels keep their logical indices without taking horizontal space.
+- Use `columns` for exhaustive left-to-right order. Each nonempty column lists rows top to bottom. Cover every unpinned component once, including Text. An omission returns all missing IDs in `details.component_ids`, each `id`, `kind` and `label` in `details.omitted`, and a repair suggestion in `details.hint`. Alternatively, use `partial_columns` with distinct indices from 0 through 4095 and nonempty `members`. Each list runs first at its level. Unlisted flow components retain their inferred order after listed members are removed. Empty levels keep their logical indices without taking horizontal space.
 - `lock_x` and `lock_y` independently fix current anchor coordinates. `pinned` fixes both and facing, removes the component from flow and reserves its body. Use `keep_facing` to block rotation independently. Select by `id`, `alias` or `agent_id`. Duplicate selectors in one constraint, out-of-scope components, pinned column members and redundant axis locks on pinned components fail.
 - `text` defaults to `keep`, leaving unlisted Text fixed. `header` reserves a row above flow. `flow` includes Text in graph order. Listed Text follows the requested column.
 - `single_fanout` defaults to `flow`. For an unpinned Constant, Power or Ground driving just one consumer terminal, `nearby` requires an available offset by that terminal. `nearby_or_flow` permits fallback. A listed source has an assigned row and conflicts with required nearby placement. The object form above shows the defaults for the optional parameters. Use a positive distance and 1–64 distinct perpendicular offsets, all multiples of 10 with magnitude at most 1,000,000. Trials follow array order. `rotate:false` preserves facing.
@@ -795,6 +813,8 @@ Choose `--detail cycles` or `detail:"cycles"` for one witness per cyclic strongl
 The hierarchy graph follows splitter aliases, named tunnels and corresponding bus lanes through validated Pins. Address and control inputs can affect ROM and PLA data. Arithmetic and selection dependencies are conservative. Inspect `boundaries` for external inputs, state, interaction and opaque plugins. Inspect `coverage_gaps` for excluded nets, unsupported components and traversal failures. Expansion allows depth 32, 1,024 instances including the root, 65,536 expanded components and wires, 262,144 terminal bits and 1,048,576 dependency edge attempts. A `hierarchy_limit` or `invalid_project` error can leave traversal incomplete. Structural feedback alone cannot establish oscillation.
 
 Choose `--detail ports` or `detail:"ports"` for endpoints with local and persistent IDs, labels, port names, routing selectors, positions and declared widths. Compact and detailed findings use `bit_indices` for affected local bits and `widths` for conflicting declarations. Protocol 2 removes the ambiguous diagnostic `bits` field. A `width_mismatch` lists `skipped_checks` and has no bit indices or aliases. Physical `opposing_pulls` checks still apply on mismatched and widthless nets. Their detailed `pulls` list identifies each resistor by component, port and value. Where mapping is reliable, `aliases` groups drivers, weak pulls and sinks across splitter branches by logical bit.
+
+With `detail:"ports"` or `"all"`, a finding such as `unpulled_tri_state` can include `release_controls` for known local driver controls. Each record identifies the `component_id`, `control_port` index, `control_port_name` and numeric `active_level`. A unique Constant, Power or Ground drive supplies `tied_constant` (0 or 1). `constant_enabled` is true only when that value matches the active level. A variable control has no `tied_constant`. The warning remains conservative even for a fixed active select. Each record describes one control, so another control or a data condition may still release the output.
 
 Each driver includes its component, port, source bit and `release_capability`. This describes deliberate release independently of transient unknown data. ABI 5 plugin outputs and definition-scope subcircuit outputs are always `unknown`. An open Switch, disabled controlled buffer, floating parity mode or three-state root input can release. A root poke bypasses Pin pulls.
 

@@ -54,7 +54,23 @@ In both modes, relative service paths start at `--root` or the host working dire
 
 ## Measure before placing
 
-`client.component_catalog()["kinds"]` lists names, aliases and writable properties. Each tool in `client.plugin_catalog(path)["tools"]` includes its unrotated manifest `bounds` and `size`. Use `component_geometry` on a client or project for the full rotated bounds, including ports. A project can also measure a circuit's current symbol by numeric ID, persistent ID or name after its edits have been applied.
+`client.component_catalog()["kinds"]` lists names, aliases and writable properties. Use `client.catalog(kind="RAM", compact=True)` or `project.catalog(...)` for one built-in. Names and aliases ignore ASCII case. Compact schemas include functional defaults and omit `label`, `font` and `color`. Compare the default ports with the [separate RAM interface](cli.md#measure-a-component-before-placement) before wiring it.
+
+```python
+ram = project.catalog(kind="RAM", compact=True)["kinds"][0]
+print(ram["behavior"], ram["properties"]["interface"])
+for case in ram["conditional_ports"]:
+    if case["when"]["interface"] == "separate":
+        print(case["when"], case["ports"])
+ports = project.geometry("RAM", properties={
+    "interface": "separate", "simple": False, "select_high": True,
+})["ports"]
+assert any(port["name"] == "str" for port in ports)
+```
+
+After reopening a project, resolve fresh numeric IDs from its snapshot or use persistent `agent_id` values.
+
+Each tool in `client.plugin_catalog(path)["tools"]` includes its unrotated manifest `bounds` and `size`. Use `component_geometry` on a client or project for the full rotated bounds, including ports. A project can also measure a circuit's current symbol by numeric ID, persistent ID or name after its edits have been applied.
 
 ```python
 from slew import managed
@@ -270,7 +286,7 @@ with managed() as ctx, ctx.client.create("synthesis.lrs", main="Reference") as p
     patch = PatchBuilder().synthesize_circuit(
         name="Nand", alias="adder", inputs=["A", "B"], outputs=["Sum", "Carry"],
         table={"Sum": "0110", "Carry": [0, 0, 0, 1]},
-        form="sop", basis="nand", two_input_only=True,
+        form="sop", basis="nand", two_input_only=True, style="compact",
     )
     plan = project.plan(patch.pop_plan(), inspect=["diff", "check", "metrics", "netlist"])
     assert plan["session_id"] == project.session_id and "resolved_op" in plan
@@ -288,6 +304,8 @@ with managed() as ctx, ctx.client.create("synthesis.lrs", main="Reference") as p
 ```
 
 `SynthesizeCircuitOp` belongs to both `PatchOp` and `PlanOp`. Narrow `PatchChange` by `op` to read `SynthesizeCircuitChange`. The result lists `SynthesisPin` and `SynthesisOutput` entries in declaration order. Replacement keeps unique matching one-bit Pin identities and rejects changes that would break parent bindings.
+
+Both builders accept `style="compact"` for tighter placement. `SynthesisStyle` defaults to `"standard"`. Style leaves logic minimization, ordered interfaces and the 4,096-item budget unchanged.
 
 Declare every output exactly once in either `table` or `expressions`. The first input is the most significant bit of each truth-table row. For two inputs, `"0110"` gives XOR in order 00, 01, 10, 11. The [synthesis rules](cli.md#synthesize-a-combinational-circuit) allow up to 12 table inputs or 32 expression inputs. Choose `form="sop"` or `"pos"` only for a table. The minimizer may choose either binary value for `"x"`, `"X"` or `"-"`. An exhaustive binary comparison includes these choices. For partially specified functions, use `project.simulation.truth_table` to check the required rows. Four-state X and E behavior can differ even for circuits with identical binary results.
 
@@ -530,6 +548,23 @@ sheet.route_nets([
 ])
 ```
 
+On an empty sheet, route a vertical trunk with `NetSpec` and move it to a horizontal corridor with `SheetNetOverride`. Both accept a reusable `RouteGuide`.
+
+```python
+from slew import NetSpec, RouteGuide, SheetNetOverride, via_x, via_y
+
+with project.edit() as batch:
+    sheet = batch.circuit(1)
+    a = sheet.add("Pin", (0, 0), label="A")
+    b = sheet.add("Pin", (200, 100), output=True, facing="west", label="B")
+    guide = RouteGuide(trunk=via_x(80))
+    sheet.route_nets([NetSpec([a["io"], b["io"]], guide=guide)])
+    override = SheetNetOverride(endpoint=a["io"], trunk=via_y(40))
+    sheet.reroute_nets(endpoints=[a["io"]], net_overrides=[override])
+```
+
+`guide=via_x(80)` abbreviates `guide=RouteGuide(trunk=via_x(80))`. The same helpers and raw dictionaries such as `trunk={"x": 80}` work in `PatchBuilder` connections and `NetOverride` entries. Builders expand `guide` into ordinary protocol fields. Supply each field just once. The raw service takes the expanded fields directly.
+
 - For a relative corridor use `via_x(src.visual.right + 20, snap="ceil")` or `via_y(src.bounds.bottom + 40, snap="ceil")`. Use `place(x=src["out"].x + 40, y=dst["in0"].y)` for a waypoint or trunk point. Each expression resolves when that routing operation executes.
 - Use the 10-unit grid within ±1,000,000 for all guides. With `trunk=via_x(100)` or `trunk=via_y(40)`, the spine spans the outermost tap junctions. For a fixed path, use `trunk=[(100, 40), (100, 160), (260, 160)]`. Supply 2–32 points with at least two distinct locations. The router keeps both ends and targets the nearest point on the spine for each tap.
 - Use up to 32 waypoints on a two-port net. A point fixes a location. `via_x(80)` moves horizontally to x = 80, then vertically toward the next anchor. `via_y(40)` works symmetrically. Together they meet at (80, 40). Separate parallel corridors with a point or a perpendicular corridor.
@@ -643,15 +678,21 @@ print(evidence["root"], evidence["wire_ids"], evidence["measured"])
 For an existing wired gate with numeric ID 2, inspect a disconnect without committing it. The host returns all original terminals on each selected net, including branches and remote tunnel connections. A direct contact remains electrically connected even after its wire disappears.
 
 ```python
-from slew import PatchBuilder
+from slew import PatchBuilder, affected_net_endpoints
 
 patch = PatchBuilder(owner=1).disconnect_net(endpoints=[{"id": 2, "port": "in0"}])
 preview = project.patch(patch, dry_run=True)
 change = preview["changes"][0]
 if change["op"] == "disconnect_net":
-    print(change["affected_nets"], change["removed_wires"])
-    print(change["retained_abutments"])
+    for group in affected_net_endpoints(change):
+        print(group["net_id"], group["retained_abutments"])
+        endpoints = group["endpoints"]
+        if not group["retained_abutments"] and 2 <= len(endpoints) <= 64:
+            patch.connect_net(endpoints, forbid_dangling=True)
+    project.patch(patch, dry_run=True)
 ```
+
+`affected_net_endpoints(change)` copies each endpoint list in selection order, adds surviving tunnels and groups retained contacts by original net ID. Each endpoint has a sheet-local numeric ID and port. Inspect coincident endpoints before rerouting. The example only previews groups with no retained contacts.
 
 Use `sheet.disconnect_net(components=[gate])` inside an edit to select every port. Set `remove_tunnels=True` to delete associated tunnels and inspect `removed_tunnels`. Both builders preserve tunnels by default.
 
@@ -736,7 +777,7 @@ preview = project.patch(patch.ops + (op,), dry_run=True, guard={"revision": plan
 assert preview["changes"][-1] == plan["proposal"]
 ```
 
-`CircuitBuilder.layout` accepts component handles and `LayoutColumn` dictionaries. Explicit keywords override matching fields of the frozen `LayoutConfig`. Use `PatchBuilder.layout_circuit` with `Target` selectors and `PartialColumn` dictionaries for low-level operations. Choose either exhaustive `columns` or ordered prefixes in `partial_columns` with distinct indices from 0 to 4095. `lock_x` and `lock_y` preserve current anchor axes. `pinned` fixes both axes and facing outside flow. `keep_facing` blocks rotation independently.
+`CircuitBuilder.layout` accepts component handles and `LayoutColumn` dictionaries. Explicit keywords override matching fields of the frozen `LayoutConfig`. Use `PatchBuilder.layout_circuit` with `Target` selectors and `PartialColumn` dictionaries for low-level operations. On missing column assignments, inspect `CliError.details["omitted"]` for every missing ID, kind and label, including Text. Read `details["hint"]` for alternatives. Choose either exhaustive `columns` or ordered prefixes in `partial_columns` with distinct indices from 0 to 4095. `lock_x` and `lock_y` preserve current anchor axes. `pinned` fixes both axes and facing outside flow. `keep_facing` blocks rotation independently.
 
 The default origin is `(40, 40)`. Column and row gaps default to 100 and 60 and accept multiples of 10 from 20 to 1000. Unlisted Text stays fixed unless you request `text="header"` or `"flow"`. Single-use Constant, Power and Ground sources stay in flow unless you request `single_fanout="nearby"` or `"nearby_or_flow"`. Required nearby placement fails if no offset fits. The second mode allows fallback. See [placement constraints](cli.md#constrain-placement) for grid limits, option defaults and failure evidence.
 
@@ -794,7 +835,7 @@ logical = project.netlist(1, components=query["targets"], hops=0,
 print(near["matched_wires"], len(logical["nets"]))
 ```
 
-`SnapshotDetail` selects `"full"` (default) or `"summary"`. The latter returns a `SummaryProjectSnapshot` with `SummaryComponentSnapshot` records for identity, bounds, placement, facing and bit width. Labels, subcircuit IDs and compact plugin identities appear where applicable. Read a full snapshot for ports and properties.
+Use `project.snapshot(1, detail="topology", fields=["components", "wires"])` to wire a sheet. The resulting `TopologyProjectSnapshot` includes `visual_bounds` and exact `ports` on each component. It skips repeated property schemas and maps, styles and ROM contents. `detail="summary"` returns identity, bounds, placement, facing and bit width without ports. Both preserve labels, child circuit IDs and compact plugin identities where applicable. Use the default `detail="full"` to read editable properties.
 
 Use `label_contains="data"` for a case-insensitive substring search. Both label and kind filters affect only components. An inclusive `region` filters components and wires. A neighborhood requires one circuit and one or more `{"id": ...}` or `{"agent_id": ...}` references. At zero hops it includes the targets and their incident wires. Each hop crosses one net (default 1, maximum 8). Named tunnels join by default. Request `fields=[]` with summary or filters to read counts without the arrays.
 
@@ -809,6 +850,8 @@ Use `project.plan(op, after=prefix, inspect=["check", "metrics"])` for a disposa
 `CheckDetail` accepts `"ports"`, `"cycles"` or `"all"`. Omit it for compact results. Use `bit_indices` for affected local bits and `widths` for conflicting declarations. On `width_mismatch`, read `skipped_checks`. Physical pull conflicts still produce `opposing_pulls`. Port detail adds `endpoints` with positions, IDs, labels, declared widths and routing names. Mismatched and widthless nets use physical `pulls` without bit numbers. Other findings group driver, pull and sink evidence by logical bit in `aliases`.
 
 `DriverWitness["release_capability"]` replaces the nullable release flag. `"never"` means continuous drive, `"possible"` means the output can release, and `"unknown"` covers opaque ABI 5 plugins and untraced interfaces. Definition checks treat child outputs as unknown. Hierarchy checks follow each backing output Pin through aliases and nested bridges. A pull or continuous drive holds the bit. Floating or wholly releasable sources can release it. Unresolved cycles, width barriers or conflicting instance summaries stay unknown.
+
+With `detail="ports"` or `"all"`, inspect `diagnostic.get("release_controls", [])`. A `ReleaseControl` names the component and control port, its numeric active level and any directly driven `tied_constant`. For example, a Register with `select_high=True` and `sel` wired to Power reports `constant_enabled=True`. A variable select reports false and omits the tie. This evidence leaves the conservative warning in place.
 
 Two continuous drivers trigger `multiple_drivers`. Multiple drivers including any possible or unknown release trigger `conditional_contention`. Only a nonempty set of all-possible drivers with no effective pull triggers `unpulled_tri_state`. See the [electrical evidence contract](cli.md#inspect-electrical-evidence) for the full rules and limits.
 
@@ -857,7 +900,7 @@ with managed() as ctx:
 
 Use `sim.open()` for the main circuit or `sim.open(circuit)` to select a root by name or ID. Both use Stable simulation. If you call `sim.set_enabled(False)`, finish pending input changes with `sim.settle()` before ticking. To inspect one Stable batch at a time, call `result = sim.step()` and check `result["state"]["pending_count"]`.
 
-Use `state(watch=["Y"])` for an ordered watch list. A watch selector can include an instance `path` and a numeric `port` or routing name such as `"cin"`. Exact names win, followed by a unique case-insensitive match. Omit the port for single terminals and unique driven outputs. RAM, splitters and multi-output components require an explicit port. For example, use `{"id": 2, "port": "q"}` for counter Q. On `ambiguous_target`, inspect `CliError.details["candidates"]` for port indices, names, roles and widths or for matching component identities. Four-state signals expose `bits`, `binary` and `number`. An X or E bit makes `number` equal to `None`. For a bounded predicate, call `sim.run(16, until={"target": 3, "op": "eq", "value": 3})`. A run can write a new waveform with `vcd={"output": "wave.vcd"}` and watched signals.
+Use `state(watch=["Y"])` for an ordered watch list. If PC labels both a Pin and Tunnels, use `sim.state(watch=[{"label": "PC", "kind": "Pin"}])`. The optional `kind` in `SignalTarget` (also called `TargetDict`) accepts a catalog name or alias. Multiple remaining matches still raise `ambiguous_target`. A watch selector can include an instance `path` and a numeric `port` or routing name such as `"cin"`. Exact names win, followed by a unique case-insensitive match. Omit the port for single terminals and unique driven outputs. RAM, splitters and multi-output components require an explicit port. For example, use `{"id": 2, "port": "q"}` for counter Q. On `ambiguous_target`, inspect `CliError.details["candidates"]` for port indices, names, roles and widths or for matching component identities. Four-state signals expose `bits`, `binary` and `number`. An X or E bit makes `number` equal to `None`. For a bounded predicate, call `sim.run(16, until={"target": 3, "op": "eq", "value": 3})`. A run can write a new waveform with `vcd={"output": "wave.vcd"}` and watched signals.
 
 Checkpoints retain settled instance state in memory. A fork owns an independent project session. `test` and `batch` use isolated runtimes. Check `passed` for assertion failures. Truth tables and equivalence compile acyclic, width-matched combinational definitions with `bitslice64`. They leave live state and history untouched. [Plan the sweep](#filter-truth-rows-and-replay-mismatches) before comparing wide inputs. Binary coverage is the default at every width.
 
