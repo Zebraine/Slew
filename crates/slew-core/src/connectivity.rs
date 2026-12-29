@@ -25,7 +25,16 @@ impl Circuit {
         self.connectivity_with(&self.wires)
     }
 
+    /// Preserve tunnel terminals as contacts without joining distant names.
+    pub fn physical_connectivity(&self) -> Connectivity<'_> {
+        self.partition(&self.wires, false)
+    }
+
     pub(crate) fn connectivity_with(&self, wires: &[crate::Wire]) -> Connectivity<'_> {
+        self.partition(wires, true)
+    }
+
+    fn partition(&self, wires: &[crate::Wire], join_tunnels: bool) -> Connectivity<'_> {
         let ports: Vec<_> = self
             .components
             .iter()
@@ -58,7 +67,8 @@ impl Circuit {
         for (i, (c, _, point)) in ports.iter().enumerate() {
             let node = offset + i;
             attach(*point, node, &mut groups);
-            if c.kind == Kind::Tunnel
+            if join_tunnels
+                && c.kind == Kind::Tunnel
                 && !c.label.is_empty()
                 && let Some(previous) = tunnels.insert(&c.label, node)
             {

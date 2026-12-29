@@ -8,6 +8,7 @@ mod diagnostics;
 mod extraction;
 mod guided;
 mod metrics;
+mod scope;
 mod selective;
 mod strict;
 mod subcircuits;

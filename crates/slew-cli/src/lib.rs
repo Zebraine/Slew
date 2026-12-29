@@ -28,6 +28,8 @@ pub use project::{
     Guard,
     inspection::{LabelMode, MetricsQuery, NetSelection, NetSort},
     patch::ProjectOp,
+    reference::Reference,
+    scope::{NeighborhoodQuery, NetlistQuery, SnapshotDetail, SnapshotQuery},
 };
 use simulation::{
     control::{Action, Input},
@@ -151,10 +153,8 @@ pub enum Request {
         guard: Guard,
     },
     ProjectNetlist {
-        #[serde(default)]
-        include_wires: bool,
-        #[serde(default)]
-        include_bits: bool,
+        #[serde(flatten)]
+        query: NetlistQuery,
         session: String,
         #[serde(default, deserialize_with = "supplied")]
         circuit: Option<Value>,
@@ -179,8 +179,8 @@ pub enum Request {
         session: String,
         #[serde(default, deserialize_with = "supplied")]
         circuit: Option<Value>,
-        #[serde(default, deserialize_with = "supplied")]
-        fields: Option<Vec<String>>,
+        #[serde(flatten)]
+        query: SnapshotQuery,
     },
     ProjectPlan {
         session: String,
@@ -609,14 +609,13 @@ impl Service {
             Request::ProjectNetlist {
                 session,
                 circuit,
-                include_wires,
-                include_bits,
+                query,
             } => self
                 .sessions
                 .get(&session)
                 .ok_or_else(unknown_session)?
                 .inspecting()
-                .netlist(circuit.as_ref(), include_wires, include_bits),
+                .netlist(circuit.as_ref(), &query),
             Request::ProjectMetrics {
                 session,
                 circuit,
@@ -641,12 +640,12 @@ impl Service {
             Request::ProjectSnapshot {
                 session,
                 circuit,
-                fields,
+                query,
             } => self
                 .sessions
                 .get(&session)
                 .ok_or_else(unknown_session)?
-                .snapshot(&session, circuit.as_ref(), fields.as_deref()),
+                .snapshot(&session, circuit.as_ref(), &query),
             Request::SimulationOpen {
                 capture,
                 session,

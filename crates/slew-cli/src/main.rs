@@ -103,8 +103,11 @@ fn inspect(service: &mut Service, args: &ArgMatches) -> Result<Value> {
                 "netlist" => Request::ProjectNetlist {
                     session,
                     circuit,
-                    include_wires: args.get_flag("include-wires"),
-                    include_bits: args.get_flag("include-bits"),
+                    query: slew_cli::NetlistQuery {
+                        include_wires: args.get_flag("include-wires"),
+                        include_bits: args.get_flag("include-bits"),
+                        ..Default::default()
+                    },
                 },
                 _ => unreachable!(),
             })

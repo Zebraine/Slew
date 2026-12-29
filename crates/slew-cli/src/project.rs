@@ -19,6 +19,7 @@ mod properties;
 pub(crate) mod reference;
 mod save;
 mod schema;
+pub(crate) mod scope;
 use crate::{Error, Result, digest, io};
 pub(crate) use cache::{Cache, Compilation};
 pub(crate) use checkpoint::ForkSeed;
@@ -93,9 +94,13 @@ impl Session {
         &self,
         id: &str,
         selector: Option<&Value>,
-        fields: Option<&[String]>,
+        query: &scope::SnapshotQuery,
     ) -> Result<Value> {
         let selected = selector.map(|v| self.circuit_id(v)).transpose()?;
+        let fields = query.fields.as_deref();
+        let filter = query.filter(&self.project, selected)?;
+        let summary = query.detail == scope::SnapshotDetail::Summary;
+        let counts = summary || filter.active();
         let identity = ["id", "agent_id", "name", "main"];
         let allowed = [
             "label",
@@ -128,27 +133,40 @@ impl Session {
             .filter(|d| selected.is_none_or(|s| s == d.id))
         {
             let ids = &def.circuit.agent_ids;
-            let components: Vec<_> = def
+            let mut components = Vec::new();
+            let mut matched_components = 0;
+            let show_components = wants("components");
+            for c in def
                 .circuit
                 .components
                 .iter()
-                .filter(|_| wants("components"))
-                .map(|c| {
-                    let mut data = component(c)?;
+                .filter(|c| filter.component(c))
+            {
+                matched_components += 1;
+                if show_components {
+                    let mut data = if summary {
+                        component_summary(c)
+                    } else {
+                        component(c)?
+                    };
                     data["agent_id"] = AgentIdKind::Component.encode(ids.items[&c.id]).into();
-                    if let Some(plugin) = &c.plugin {
+                    if !summary && let Some(plugin) = &c.plugin {
                         manifests.describe(&self.project, plugin, &mut data);
                     }
-                    Ok(data)
-                })
-                .collect::<Result<_>>()?;
-            let wires: Vec<_> = def
-                .circuit
-                .wires
-                .iter()
-                .filter(|_| wants("wires"))
-                .map(|wire| wire_summary(wire, ids))
-                .collect();
+                    components.push(data);
+                }
+            }
+            let mut wires = Vec::new();
+            let mut matched_wires = 0;
+            let show_wires = wants("wires");
+            for (index, wire) in def.circuit.wires.iter().enumerate() {
+                if filter.wire(index, wire) {
+                    matched_wires += 1;
+                    if show_wires {
+                        wires.push(wire_summary(wire, ids));
+                    }
+                }
+            }
             let interface = def.interface();
             let label = &def.circuit.label;
             let mut circuit = json!({
@@ -165,6 +183,12 @@ impl Session {
             circuit.as_object_mut().unwrap().retain(|key, _| {
                 identity.contains(&key.as_str()) || wants(key) || (key == "appearance" && artwork)
             });
+            if counts {
+                circuit["total_components"] = def.circuit.components.len().into();
+                circuit["total_wires"] = def.circuit.wires.len().into();
+                circuit["matched_components"] = matched_components.into();
+                circuit["matched_wires"] = matched_wires.into();
+            }
             circuits.push(circuit);
         }
         result["circuits"] = circuits.into();
@@ -209,12 +233,32 @@ fn interface_ports(interface: &Interface) -> Value {
 fn interface_port(port: &InterfacePort) -> Value {
     json!({"pin":port.pin, "label":port.label, "bits":port.bits, "output":port.output, "offset":point(port.offset)})
 }
-fn component(c: &Component) -> Result<Value> {
+fn component_identity(c: &Component) -> Value {
     let mut data = json!({"id":c.id,"kind":c.kind.name(),"position":point(c.position),"facing":c.facing,"bits":c.bits});
+    if !c.kind.is_terminal() && c.kind != Kind::Joystick {
+        data["label"] = json!(c.label);
+    }
+    data
+}
+
+fn component_summary(c: &Component) -> Value {
+    let mut data = component_identity(c);
+    let (min, max) = c.grid_bounds();
+    data["bounds"] = json!([point(min), point(max)]);
+    if let Kind::Subcircuit(id) = c.kind {
+        data["circuit_id"] = id.into();
+    }
+    if let Some(plugin) = &c.plugin {
+        data["plugin"] = json!({"id":plugin.plugin,"version":plugin.version,"tool":plugin.tool.id});
+    }
+    data
+}
+
+fn component(c: &Component) -> Result<Value> {
+    let mut data = component_identity(c);
     if !c.kind.is_terminal() {
         data["font"] = json!(c.font);
         if c.kind != Kind::Joystick {
-            data["label"] = json!(c.label);
             data["color"] = json!([c.color[0], c.color[1], c.color[2], c.color_alpha]);
         }
     }

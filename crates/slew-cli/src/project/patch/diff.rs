@@ -105,7 +105,7 @@ pub(super) fn project(
         )?;
     }
     if wants("netlist") {
-        result["netlist"] = inspection.netlist(None, false, false)?;
+        result["netlist"] = inspection.netlist(None, &Default::default())?;
     }
     if diff || wants("final") {
         result["aliases"] = json!(aliases.bindings());

@@ -188,6 +188,7 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
     let edit = matches!(tool, "project_patch" | "project_plan");
     let simulation = tool.starts_with("simulation_") || tool == "circuit_equivalence";
     if field == "guard"
+        || (tool == "project_snapshot" && field == "neighborhood")
         || (edit
             && matches!(
                 field,
@@ -422,6 +423,15 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
         Value::Array(items) => {
             for (i, item) in items.iter().enumerate() {
                 let child = format!("{path}[{i}]");
+                if (tool == "project_snapshot" && field == "targets")
+                    || (tool == "project_netlist" && field == "components")
+                {
+                    named(item, &child)?;
+                    crate::Reference::deserialize(item).map_err(|e| invalid(&child, e))?;
+                    if item.get("alias").is_some() {
+                        return Err(invalid(&child, "Use a component id or agent_id."));
+                    }
+                }
                 if edit
                     && matches!(
                         field,

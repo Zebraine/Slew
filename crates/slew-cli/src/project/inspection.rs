@@ -1,12 +1,12 @@
 //! Read-only projections of electrical topology and structural dependencies.
-use super::Session;
-use crate::{CheckScope, Result, plugins};
+use super::{Session, scope};
+use crate::{CheckScope, Error, NetlistQuery, Result, plugins};
 use serde_json::{Value, json};
 use slew_core::{
     AgentIdKind, Arithmetic, Bit, CircuitDefinition, Component, Id, Kind, PortRole, Project,
 };
 use slew_sim::{LogicalNet, ProjectSimulator, Topology, combinational::hierarchy};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 mod feedback;
 pub(super) mod labels;
@@ -49,16 +49,20 @@ impl Inspection<'_> {
             .filter(move |d| id.is_none_or(|id| id == d.id)))
     }
 
-    pub fn netlist(
-        &self,
-        circuit: Option<&Value>,
-        include_wires: bool,
-        include_bits: bool,
-    ) -> Result<Value> {
+    pub fn netlist(&self, circuit: Option<&Value>, query: &NetlistQuery) -> Result<Value> {
+        if query.components.is_some() && circuit.is_none() {
+            return Err(Error::invalid("components requires a single circuit."));
+        }
+        if query.hops.is_some() && query.components.is_none() {
+            return Err(Error::invalid("hops requires components."));
+        }
+        if query.hops.is_some_and(|n| n > 4) {
+            return Err(Error::invalid("hops must be from 0 through 4."));
+        }
         let circuits: Vec<_> = self
             .definitions(circuit)?
-            .map(|def| netlist(self.project, def, include_wires, include_bits))
-            .collect();
+            .map(|def| netlist(self.project, def, query))
+            .collect::<Result<_>>()?;
         Ok(json!({"circuits":circuits}))
     }
 
@@ -285,12 +289,14 @@ fn widths(net: &LogicalNet<'_>, components: &Components<'_>) -> BTreeSet<u8> {
         .collect()
 }
 
-fn netlist(
-    project: &Project,
-    def: &CircuitDefinition,
-    include_wires: bool,
-    include_bits: bool,
-) -> Value {
+fn netlist(project: &Project, def: &CircuitDefinition, query: &NetlistQuery) -> Result<Value> {
+    let include_wires = query.include_wires;
+    let include_bits = query.include_bits;
+    let seeds = query
+        .components
+        .as_deref()
+        .map(|refs| scope::targets(project, def.id, refs))
+        .transpose()?;
     let ids = &def.circuit.agent_ids;
     let agent = |id| AgentIdKind::Component.encode(ids.items[&id]);
     let mut interface = vec![];
@@ -308,6 +314,23 @@ fn netlist(
     }
     let mut nets = vec![];
     let topology = Topology::new(&def.circuit);
+    let selected = seeds.map(|ids| {
+        let contacts = topology
+            .nets()
+            .enumerate()
+            .flat_map(|(net, entry)| entry.ports.iter().map(move |&(id, _)| (id, net)));
+        // Netlist depth zero already includes the first layer of nets.
+        scope::Neighborhood::walk(ids, contacts, query.hops.unwrap_or(0) + 1).nets
+    });
+    // Preserve both sides of a splitter alias crossing the selection boundary.
+    let selected_bits: Option<HashSet<_>> = selected.as_ref().filter(|_| include_bits).map(|ids| {
+        ids.iter()
+            .filter_map(|&id| topology.net(id))
+            .filter(|n| !n.mismatch)
+            .flat_map(|n| n.bit_ids.iter().copied())
+            .collect()
+    });
+    let mut total = 0;
     let mut aliases = BTreeMap::<usize, Vec<Value>>::new();
     let wires: BTreeMap<_, _> = def
         .circuit
@@ -318,6 +341,23 @@ fn netlist(
         .collect();
     for (id, net) in topology.nets().enumerate() {
         if !include_wires && net.ports.is_empty() {
+            continue;
+        }
+        total += 1;
+        if include_bits && !net.mismatch {
+            for (bit, &alias) in net.bit_ids.iter().enumerate() {
+                if selected_bits
+                    .as_ref()
+                    .is_none_or(|bits| bits.contains(&alias))
+                {
+                    aliases
+                        .entry(alias)
+                        .or_default()
+                        .push(json!({"net_id":id,"bit":bit}));
+                }
+            }
+        }
+        if selected.as_ref().is_some_and(|ids| !ids.contains(&id)) {
             continue;
         }
         let mut tunnels = BTreeSet::new();
@@ -354,17 +394,15 @@ fn netlist(
         }
         if include_bits && !net.mismatch {
             data["bit_ids"] = json!(net.bit_ids);
-            for (bit, &alias) in net.bit_ids.iter().enumerate() {
-                aliases
-                    .entry(alias)
-                    .or_default()
-                    .push(json!({"net_id":id,"bit":bit}));
-            }
         }
         nets.push(data);
     }
     let mut result = json!({"id":def.id,"agent_id":ids.circuit.map(|id|AgentIdKind::Circuit.encode(id)),"name":def.name,"is_main":def.id==project.main,
             "interface":interface,"clocks":clocks,"subcircuits":children,"nets":nets});
+    if selected.is_some() {
+        result["total_nets"] = total.into();
+        result["matched_nets"] = nets.len().into();
+    }
     if include_wires || include_bits {
         result["scope"] =
             json!({"circuit_id":def.id,"ids":"definition_local","bit_order":"lsb_first"});
@@ -376,7 +414,7 @@ fn netlist(
             .map(|(bit_id, members)| json!({"bit_id":bit_id,"members":members}))
             .collect();
     }
-    result
+    Ok(result)
 }
 
 fn finding(
