@@ -11,6 +11,12 @@ use slew_editor::{
 use std::rc::Rc;
 use tiny_skia::{Path, PathBuilder, Rect};
 
+/// Snap once in frame-local device pixels, after text rotation and alignment.
+pub(crate) fn physical_origin(origin: PointF, viewport: RectF, scale: f32) -> Vec2F {
+    let p = (origin - viewport.min) * scale;
+    Vec2F::new(p.x.round(), p.y.round())
+}
+
 pub trait Target {
     const TEXT_MODE: RasterMode = RasterMode::Exact;
     fn text_mode(&self) -> RasterMode {

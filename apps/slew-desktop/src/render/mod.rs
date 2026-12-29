@@ -3,6 +3,7 @@ use rune_gpu as gpu;
 
 mod cache;
 mod pipeline;
+mod srgb;
 
 use bytemuck::{Pod, Zeroable};
 pub use cache::TextureCache;
@@ -33,7 +34,7 @@ pub struct Canvas {
     grids: Pipeline<GpuGrid>,
     quads: Pipeline<Quad>,
     uniform: gpu::Buffer,
-    is_srgb: bool,
+    resolve: Option<srgb::Resolve>,
     frame: gpu::BindGroup,
     cache: TextureCache,
     textures: Vec<gpu::BindGroup>,
@@ -71,6 +72,14 @@ impl Canvas {
             mapped_at_creation: false,
         });
         let layouts = pipeline::Layouts::new(device, &uniform, &cache.layout(device));
+        let resolve = format
+            .is_srgb()
+            .then(|| srgb::Resolve::new(device, format, &shader, &cache));
+        let format = if resolve.is_some() {
+            gpu::TextureFormat::Rgba8Unorm
+        } else {
+            format
+        };
         let shapes = Pipeline::new(
             device,
             format,
@@ -100,7 +109,7 @@ impl Canvas {
             grids,
             quads,
             uniform,
-            is_srgb: format.is_srgb(),
+            resolve,
             frame: layouts.frame,
             cache,
             textures: Vec::new(),
@@ -117,6 +126,9 @@ impl Canvas {
     /// their own prepared frames until they are cleared or prepared again.
     pub fn clear_textures(&mut self) {
         self.cache.clear();
+        if let Some(resolve) = &mut self.resolve {
+            resolve.clear();
+        }
         self.binding_epoch = None;
         self.textures.clear();
         self.resolved.clear();
@@ -182,6 +194,7 @@ impl Canvas {
             }
             self.quads.upload_staged(device, queue);
         }
+        self.compose(device, queue);
     }
 
     /// Upload instances and retain just the bindings required to replay this frame.
@@ -199,12 +212,17 @@ impl Canvas {
             self.rebinds += 1;
         }
         self.binding_epoch = Some(self.cache.binding_epoch());
+        let target = if let Some(resolve) = &mut self.resolve {
+            resolve.prepare(device, queue, &self.cache, target)
+        } else {
+            target
+        };
         let uniforms = Uniform {
-            viewport: [frame.width as f32, frame.height as f32],
+            viewport: [frame.viewport.width(), frame.viewport.height()],
             scale: frame.scale,
             origin: target.origin,
             target: target.size.map(|n| n as f32),
-            is_srgb: self.is_srgb.into(),
+            is_srgb: 0,
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniforms));
         self.shapes
@@ -220,8 +238,25 @@ impl Canvas {
             &mut self.quads.staging,
         );
         self.quads.upload_staged(device, queue);
+        self.compose(device, queue);
     }
+
+    fn compose(&self, device: &gpu::Device, queue: &gpu::Queue) {
+        if let Some(resolve) = &self.resolve {
+            resolve.compose(device, queue, |pass| self.draw(pass));
+        }
+    }
+
     pub fn render(&self, pass: &mut gpu::RenderPass<'_>, [sx, sy, sw, sh]: [u32; 4]) {
+        if let Some(resolve) = &self.resolve {
+            resolve.render(pass);
+        } else {
+            self.draw(pass);
+        }
+        pass.set_scissor_rect(sx, sy, sw, sh);
+    }
+
+    fn draw(&self, pass: &mut gpu::RenderPass<'_>) {
         pass.set_bind_group(0, &self.frame, &[]);
         let mut drawing_textures = false;
         let mut bound = None;
@@ -251,9 +286,10 @@ impl Canvas {
                 }
             }
         }
-        pass.set_scissor_rect(sx, sy, sw, sh);
     }
 }
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::readback;

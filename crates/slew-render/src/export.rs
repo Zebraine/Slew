@@ -26,7 +26,6 @@ pub enum ExportError {
     InvalidTransform,
     PrecisionLoss,
     FitInfeasible,
-    GridBudget,
     LabelBudget,
     GlyphBudget,
     MaskBudget,
@@ -124,18 +123,8 @@ impl ExportScene {
         });
         let ops = sink.take();
         for op in &ops {
-            match op {
-                DrawOp::Text(label) => {
-                    TextSystem::exact(label, sink.scale()).map_err(|_| ExportError::LabelBudget)?;
-                }
-                DrawOp::Grid(grid) => {
-                    let count = |v: f32| (f64::from(v) / f64::from(grid.spacing)).ceil() + 1.;
-                    if count(view.rect.width()) * count(view.rect.height()) > cpu::MAX_PIXELS as f64
-                    {
-                        return Err(ExportError::GridBudget);
-                    }
-                }
-                _ => (),
+            if let DrawOp::Text(label) = op {
+                TextSystem::exact(label, sink.scale()).map_err(|_| ExportError::LabelBudget)?;
             }
         }
         Ok(ops)

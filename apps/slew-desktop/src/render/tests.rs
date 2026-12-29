@@ -376,3 +376,149 @@ fn identical_instances_skip_writes_and_tick_repack_replans_bindings() {
     canvas.prepare_tick(d, q, &f, target, &[0]);
     assert_eq!(writes(&canvas), [1, 2, 2]);
 }
+
+pub(crate) fn readback(
+    gpu: &Gpu,
+    canvas: &Canvas,
+    format: gpu::TextureFormat,
+    [w, h]: [u32; 2],
+) -> Vec<u8> {
+    let d = &gpu.device;
+    let renderer = Renderer::new(d, format);
+    let off = Offscreen::with_format(d, w, h, format);
+    let mut encoder = d.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+            color_attachments: &[Some(gpu::RenderPassColorAttachment {
+                view: &off.view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: gpu::Operations {
+                    load: gpu::LoadOp::Clear(gpu::Color::TRANSPARENT),
+                    store: gpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        canvas.render(&mut pass, [0, 0, w, h]);
+    }
+    off.copy(&mut encoder);
+    renderer.submit(&gpu.queue, encoder);
+    off.read(d)
+}
+
+#[test]
+fn document_blends_in_premultiplied_srgba_before_target_conversion() {
+    use slew_editor::{
+        Rgba8, SignalTone,
+        drawing::wire_strokes,
+        scene::{DrawOp, Stroke},
+    };
+    let gpu = Gpu::try_with_features(Gpu::instance(), None, gpu::Features::empty()).unwrap();
+    eprintln!("adapter {:?}", gpu.device.adapter_info());
+    let (d, q) = (&gpu.device, &gpu.queue);
+    let view = RectF::from_min_size(PointF::ZERO, Vec2F::new(40., 20.));
+    let sink = SceneSink::new(2.);
+    let rect = |rect, fill| DrawOp::Rect {
+        rect,
+        fill,
+        radius: 0.,
+        stroke: Stroke::default(),
+    };
+    let color = Rgba8::from_rgb(12, 212, 75);
+    let (stroke, halo) = wire_strokes(Some(SignalTone::High), false, color, false);
+    let points = [PointF::new(1., 10.), PointF::new(39., 10.)];
+    let ops = [
+        rect(view, Rgba8::from_rgb(232, 227, 249)),
+        rect(view.shrink(2.), Rgba8::new(24, 30, 64, 128)),
+        DrawOp::Line {
+            points,
+            stroke: halo.unwrap(),
+        },
+        DrawOp::Line { points, stroke },
+    ];
+    let cpu = slew_render::cpu::render(&sink, view, &ops).unwrap();
+    let frame = GpuBatcher::new()
+        .record(&sink, view, &ops, RasterMode::Exact)
+        .unwrap();
+    for format in [OFFSCREEN_FORMAT, gpu::TextureFormat::Rgba8UnormSrgb] {
+        let mut canvas = Canvas::new(d, format);
+        canvas.prepare(d, q, &frame, RenderTarget::full(80, 40));
+        let gpu = readback(&gpu, &canvas, format, [80, 40]);
+        let mut max = 0;
+        for y in [1, 8, 16, 20] {
+            let i = (y * 80 + 40) * 4;
+            let (a, b) = (&cpu.data()[i..i + 4], &gpu[i..i + 4]);
+            let diff = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            eprintln!("blend {format:?} y={y} CPU={a:?} GPU={b:?} max={diff}");
+            max = max.max(diff);
+        }
+        assert!(max <= 1);
+    }
+}
+
+mod parity;
+
+#[test]
+fn fractional_clip_and_endpoint_grid_match_the_physical_scissor() {
+    use slew_editor::{
+        Rgba8,
+        scene::{DrawOp, GridDots, Stroke},
+    };
+    let gpu = Gpu::try_with_features(Gpu::instance(), None, gpu::Features::empty()).unwrap();
+    let (d, q) = (&gpu.device, &gpu.queue);
+    let view = RectF::from_min_size(PointF::new(-2., 3.), Vec2F::new(32., 24.));
+    for format in [OFFSCREEN_FORMAT, gpu::TextureFormat::Rgba8UnormSrgb] {
+        let mut canvas = Canvas::new(d, format);
+        for scale in [1., 1.25, 2.] {
+            let sink = SceneSink::new(scale);
+            let mut batcher = GpuBatcher::new();
+            let ops = [
+                DrawOp::Grid(GridDots {
+                    viewport: view,
+                    first: view.min,
+                    spacing: 8.,
+                    color: Rgba8::WHITE,
+                }),
+                DrawOp::PushClip(view.shrink(3.5 / scale)),
+                DrawOp::Rect {
+                    rect: view,
+                    radius: 0.,
+                    fill: Rgba8::from_rgb(5, 7, 9),
+                    stroke: Stroke::default(),
+                },
+                DrawOp::PopClip,
+            ];
+            let cpu = slew_render::cpu::render(&sink, view, &ops).unwrap();
+            let frame = batcher
+                .record(&sink, view, &ops, RasterMode::Exact)
+                .unwrap();
+            let (w, h) = (frame.width, frame.height);
+            let target = RenderTarget::embedded(
+                [2., 1.],
+                [w + 4, h + 2],
+                [2, 1, w, h],
+                Some([2, 1, w - 1, h]),
+            );
+            canvas.prepare(d, q, &frame, target);
+            let data = readback(&gpu, &canvas, format, target.size);
+            for (i, px) in data.as_chunks::<4>().0.iter().enumerate() {
+                let (x, y) = (i as u32 % (w + 4), i as u32 / (w + 4));
+                if !(2..w + 1).contains(&x) || !(1..h + 1).contains(&y) {
+                    assert_eq!(px, &[0; 4]);
+                    continue;
+                }
+                let idx = ((y - 1) * w + x - 2) as usize * 4;
+                let expected = &cpu.data()[idx..idx + 4];
+                // On a transparent sRGB attachment coverage is stored in alpha.
+                assert!(
+                    px[3].abs_diff(expected[3]) <= 1,
+                    "{format:?} {scale} {x},{y} {px:?} vs {expected:?}"
+                );
+                if px[3] == 255 {
+                    assert_eq!(px, expected);
+                }
+            }
+        }
+    }
+}

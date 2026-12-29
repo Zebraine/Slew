@@ -408,7 +408,7 @@ fn persistent_guides_are_optional_while_appearance_artwork_survives() {
 }
 
 #[test]
-fn text_and_grid_budgets_return_typed_failures() {
+fn text_budget_failures_and_huge_grid_work_are_bounded() {
     let fonts = Fonts::default();
     let error = |n, size, zoom| {
         let mut editor: Editor = Editor::default();
@@ -429,17 +429,15 @@ fn text_and_grid_budgets_return_typed_failures() {
     assert_eq!(error(40, 16, 16.), Some(ExportError::MaskBudget));
     assert_eq!(error(600, 16, 16.), Some(ExportError::GlyphBudget));
     let large = ExportFrame::contain([0.; 2], [1e7; 2], 1., frame().output()).unwrap();
-    assert_eq!(
-        snapshot(&Editor::default())
-            .render(
-                large,
-                RenderPolicy {
-                    show_grid: true,
-                    ..Default::default()
-                },
-                fonts
-            )
-            .err(),
-        Some(ExportError::GridBudget)
-    );
+    let proof = snapshot(&Editor::default())
+        .render(
+            large,
+            RenderPolicy {
+                show_grid: true,
+                ..Default::default()
+            },
+            fonts,
+        )
+        .unwrap();
+    assert_eq!(proof.pixels().width(), 640);
 }

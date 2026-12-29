@@ -492,8 +492,7 @@ impl Target for Recorder<'_> {
     fn bitmap(&mut self, origin: PointF, bitmap: &Rc<Bitmap>) {
         // Match Cpu::bitmap, including plugin tile boundaries at fractional DPI.
         let scale = self.frame.scale;
-        let p = (origin - self.frame.viewport.min) * scale;
-        let min = Vec2F::new(p.x.round(), p.y.round());
+        let min = crate::paint::physical_origin(origin, self.frame.viewport, scale);
         let (w, h) = bitmap.rgba.dimensions();
         let max = min + Vec2F::new(w as f32, h as f32);
         self.texture(bounds(min / scale, max / scale), bitmap.clone());

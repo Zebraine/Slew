@@ -239,3 +239,108 @@ fn preview_changes_the_live_scene_and_cpu_export_before_preferences_commit() {
     assert_eq!(high.pixel(20, 24).unwrap().red(), 255);
     assert_eq!(high.pixel(20, 24).unwrap().green(), 99);
 }
+
+#[test]
+fn captured_appearance_guides_and_origin_are_independent_of_artwork_and_grid() {
+    use slew_core::{Appearance, Facing, Geometry, Paint, Point};
+    use slew_editor::appearance::Target;
+    use slew_render::{
+        export::{ExportFrame, ExportScene, OutputSize},
+        gpu_batch::RenderTarget,
+    };
+    let gpu = Gpu::try_with_features(Gpu::instance(), None, rune_gpu::Features::empty()).unwrap();
+    let mut m = WorkspaceState::default();
+    m.settings.theme = ThemeMode::Dark;
+    m.settings.show_grid = false;
+    m.settings.show_origin_marker = true;
+    m.editor.display.dark_artwork_contrast = true;
+    let mut art = Appearance {
+        anchor: Point::new(90, 50),
+        facing: Facing::South,
+        ports: Default::default(),
+        shapes: vec![],
+    };
+    let id = art
+        .add(
+            Geometry::Rect {
+                a: Point::new(60, 30),
+                b: Point::new(120, 70),
+                radius: 0,
+            },
+            Paint {
+                fill: Some([0; 3]),
+                stroke: None,
+                width: 1,
+            },
+        )
+        .unwrap();
+    m.editor.session.circuit.appearance = Some(art);
+    m.editor.session.context.appearance_mode = true;
+    m.appearance.selected.insert(Target::Shape(id));
+    let scene = ExportScene::capture(&m.editor, &m.appearance, m.display_settings());
+    let mut canvas = crate::render::Canvas::new(&gpu.device, OFFSCREEN_FORMAT);
+    let mut batcher = GpuBatcher::new();
+    let fonts = slew_render::text::Fonts::default();
+    for (z, d) in [(0.74, 1.), (0.8, 1.25), (1., 2.)] {
+        let (w, h) = ((240. * d) as u32, (160. * d) as u32);
+        let view = Viewport {
+            camera: Camera {
+                zoom: z,
+                offset: Vec2F::new(20., 20.),
+            },
+            rect: rect(0., 0., 240., 160.),
+        };
+        let frame = ExportFrame::capture(view, OutputSize::new(w, h).unwrap()).unwrap();
+        let policy = scene.matched(d);
+        for guides in [true, false] {
+            let policy = if guides { policy } else { policy.clean() };
+            let (sink, ops) = scene.record(frame, policy, fonts.clone()).unwrap();
+            assert!(!ops.iter().any(|op| matches!(op, DrawOp::Grid(_))));
+            assert_eq!(
+                ops.iter()
+                    .filter(|op| matches!(op, DrawOp::Circle { .. }))
+                    .count(),
+                usize::from(guides)
+            );
+            assert!(ops.iter().any(|op| matches!(op, DrawOp::Triangles { .. })));
+            assert_eq!(ops.iter().any(|op|matches!(op,DrawOp::Path{stroke,..} if stroke.contrast_rim && stroke.width==2./d)),!guides);
+            let (_, hidden) = scene
+                .record(
+                    frame,
+                    RenderPolicy {
+                        show_origin: false,
+                        ..policy
+                    },
+                    fonts.clone(),
+                )
+                .unwrap();
+            assert_eq!(ops.len(), hidden.len() + 2);
+            let batch = batcher
+                .record_sized(&sink, view.rect, &ops, (w, h), d, RasterMode::Exact)
+                .unwrap();
+            canvas.prepare(&gpu.device, &gpu.queue, &batch, RenderTarget::full(w, h));
+            let pixels = crate::render::readback(&gpu, &canvas, OFFSCREEN_FORMAT, [w, h]);
+            let proof = scene.render(frame, policy, fonts.clone()).unwrap();
+            let cpu = proof.pixels().data();
+            let max = cpu
+                .iter()
+                .zip(&pixels)
+                .map(|(x, y)| x.abs_diff(*y))
+                .max()
+                .unwrap();
+            let sum = cpu
+                .iter()
+                .zip(&pixels)
+                .map(|(x, y)| u64::from(x.abs_diff(*y)))
+                .sum::<u64>();
+            let mean = sum as f64 / (3. * f64::from(w * h));
+            eprintln!("guides z={z} d={d} show={guides} max={max} mean={mean:.5}");
+            assert!(mean < 0.5);
+            for point in [Point::new(80, 40), Point::new(90, 50)] {
+                let p = view.screen(point);
+                let i = ((p.y * d) as usize * w as usize + (p.x * d) as usize) * 4;
+                assert_eq!(cpu[i..i + 4], pixels[i..i + 4]);
+            }
+        }
+    }
+}

@@ -25,11 +25,8 @@ fn srgb_to_linear(rgb: vec3f) -> vec3f {
 }
 
 fn premultiply(color: vec4f) -> vec4f {
-    var rgb = color.rgb;
-    if frame.is_srgb != 0u {
-        rgb = srgb_to_linear(rgb);
-    }
-    return vec4f(rgb * color.a, color.a);
+    // The desktop resolves sRGB attachments after all document blending.
+    return vec4f(color.rgb * color.a, color.a);
 }
 
 struct Shape {
@@ -129,7 +126,7 @@ fn grid_fragment(g: Grid) -> @location(0) vec4f {
     let origin = g.dots.xy;
     let spacing = g.dots.z;
     let center = origin + round((p - origin) / spacing) * spacing;
-    if any(center < origin) || any(center * frame.scale > frame.viewport) {
+    if any(center < origin) || any(center > frame.viewport) {
         return vec4f(0);
     }
     return g.color * box_coverage(p - center, vec2f(0.5 * g.dots.w));

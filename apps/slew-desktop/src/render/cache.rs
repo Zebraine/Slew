@@ -165,6 +165,10 @@ impl TextureCache {
         cache.layout.clone()
     }
 
+    pub(super) fn bind_view(&self, view: &gpu::TextureView) -> gpu::BindGroup {
+        self.0.borrow().bind_view(view)
+    }
+
     pub(super) fn binding_epoch(&self) -> u64 {
         self.0.borrow().binding_epoch
     }
@@ -386,13 +390,22 @@ impl Cache {
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
-        let group = device.create_bind_group(&gpu::BindGroupDescriptor {
+        let group = self.bind_view(&view);
+        Binding {
+            texture,
+            group,
+            frame_index: None,
+        }
+    }
+
+    fn bind_view(&self, view: &gpu::TextureView) -> gpu::BindGroup {
+        self.device.create_bind_group(&gpu::BindGroupDescriptor {
             label: Some("Slew bitmap"),
             layout: &self.layout,
             entries: &[
                 gpu::BindGroupEntry {
                     binding: 0,
-                    resource: gpu::BindingResource::TextureView(&view),
+                    resource: gpu::BindingResource::TextureView(view),
                 },
                 gpu::BindGroupEntry {
                     binding: 1,
@@ -403,12 +416,7 @@ impl Cache {
                     resource: gpu::BindingResource::Sampler(&self.linear),
                 },
             ],
-        });
-        Binding {
-            texture,
-            group,
-            frame_index: None,
-        }
+        })
     }
 }
 

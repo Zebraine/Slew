@@ -10,9 +10,7 @@ use slew_editor::{
     scene::{DrawOp, Stroke},
 };
 use std::rc::Rc;
-use tiny_skia::{
-    ColorU8, FillRule, Mask, Paint, Path, PathBuilder, Pixmap, PixmapPaint, StrokeDash, Transform,
-};
+use tiny_skia::{ColorU8, FillRule, Mask, Paint, Path, Pixmap, PixmapPaint, StrokeDash, Transform};
 
 /// 128 MiB of premultiplied RGBA, plus at most one byte per pixel for
 /// clipping. Nested clips use rectangle intersections, not a stack of masks.
@@ -73,14 +71,58 @@ impl Target for Cpu {
             .mask
             .get_or_insert_with(|| Mask::new(self.buffer.width(), self.buffer.height()).unwrap());
         mask.clear();
-        if let Some(rect) = paint::rect(r) {
-            mask.fill_path(
-                &PathBuilder::from_rect(rect),
-                FillRule::Winding,
-                false,
-                self.transform,
-            );
+        let (w, h) = (self.buffer.width(), self.buffer.height());
+        if let Some([x, y, width, height]) = crate::gpu_batch::scissor_in_target(
+            r,
+            self.viewport,
+            self.scale,
+            (w, h),
+            crate::gpu_batch::RenderTarget::full(w, h),
+        ) {
+            let data = mask.data_mut();
+            for row in y..y + height {
+                let start = (row * w + x) as usize;
+                data[start..start + width as usize].fill(255);
+            }
         }
+    }
+
+    fn grid(&mut self, grid: slew_editor::scene::GridDots) -> bool {
+        // Factor the shader's square footprint into two 1D coverage arrays.
+        // Work is bounded by output pixels even for a very sparse sampling
+        // density over a huge logical canvas.
+        let first = grid.first - self.viewport.min;
+        let end = grid.viewport.max - self.viewport.min;
+        let scale = self.scale;
+        let axis = |len, first: f32, end: f32| {
+            (0..len).filter_map(move |i| {
+                let p = (i as f32 + 0.5) / scale;
+                let center = first + ((p - first) / grid.spacing).round_ties_even() * grid.spacing;
+                let coverage = ((0.5 - (p - center).abs()) * scale + 0.5)
+                    .min(scale)
+                    .min(1.);
+                (center >= first && center <= end && coverage > 0.).then_some((i, coverage))
+            })
+        };
+        let width = self.buffer.width();
+        let columns: Vec<_> = axis(width, first.x, end.x).collect();
+        let mask = self.mask.as_ref().filter(|_| self.clipped);
+        let color = grid.color;
+        let height = self.buffer.height();
+        let data = self.buffer.data_mut().as_chunks_mut::<4>().0;
+        for (y, cy) in axis(height, first.y, end.y) {
+            for &(x, cx) in &columns {
+                let i = (y * width + x) as usize;
+                if mask.is_some_and(|mask| mask.data()[i] == 0) {
+                    continue;
+                }
+                let alpha = f32::from(color.a) * cx * cy / 255.;
+                for (dst, src) in data[i].iter_mut().zip([color.r, color.g, color.b, 255]) {
+                    *dst = (f32::from(src) * alpha + f32::from(*dst) * (1. - alpha)).round() as u8;
+                }
+            }
+        }
+        true
     }
 
     fn path(&mut self, path: &Path, color: Rgba8, stroke: Option<Stroke>) {
@@ -94,7 +136,7 @@ impl Target for Cpu {
     }
 
     fn bitmap(&mut self, origin: PointF, bitmap: &Rc<Bitmap>) {
-        let dest = (origin - self.viewport.min) * self.scale;
+        let dest = paint::physical_origin(origin, self.viewport, self.scale);
         let (w, h) = bitmap.rgba.dimensions();
         let Some(mut src) = Pixmap::new(w, h) else {
             return;
@@ -104,8 +146,8 @@ impl Target for Cpu {
             *dst = ColorU8::from_rgba(r, g, b, a).premultiply();
         }
         self.buffer.draw_pixmap(
-            dest.x.round() as i32,
-            dest.y.round() as i32,
+            dest.x as i32,
+            dest.y as i32,
             src.as_ref(),
             &PixmapPaint::default(),
             Transform::identity(),
