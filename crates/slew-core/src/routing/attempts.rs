@@ -30,7 +30,12 @@ impl Attempts {
         self.samples
             .extend(other.samples.into_iter().take(32 - self.samples.len()));
         for blocker in other.blockers {
-            sample(&mut self.blockers, &blocker);
+            // Preserve repeated evidence across separate trials.
+            if self.blockers.len() < 8 {
+                self.blockers.push(blocker);
+            } else {
+                sample(&mut self.blockers, &blocker);
+            }
         }
     }
 
