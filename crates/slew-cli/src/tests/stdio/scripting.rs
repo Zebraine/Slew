@@ -3216,3 +3216,41 @@ with s.managed() as ctx, ctx.client.open("bank.lrs") as project:
         image["data"]["sha256"]
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn b3_one_shot_exports_share_the_stable_sibling_lock_across_processes() {
+    use slew_preferences::storage::lock_target;
+    use std::os::unix::fs::MetadataExt;
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("bank.lrs"),
+        super::memory_project::memory_project(),
+    )
+    .unwrap();
+    for args in [
+        ["python", "sdk", "--output", "slew.py"],
+        ["render", "bank.lrs", "--output", "bank.png"],
+    ] {
+        let target = fixture.0.join(args[3]);
+        let sidecar = fixture.0.join(format!("{}.lock", args[3]));
+        let lock = lock_target(&target).unwrap();
+        let inode = fs::metadata(&sidecar).unwrap().ino();
+        assert_eq!(fixture.run(&args)["error"]["code"], "conflict");
+        assert!(!target.exists());
+        drop(lock);
+        assert_eq!(fixture.run(&args)["ok"], true);
+        assert_eq!(fs::metadata(&sidecar).unwrap().ino(), inode);
+        fs::write(&target, b"existing").unwrap();
+        let forced = [&args[..], &["--force"]].concat();
+        let lock = lock_target(&target).unwrap();
+        assert_eq!(fixture.run(&forced)["ok"], false);
+        assert_eq!(fs::read(&target).unwrap(), b"existing");
+        drop(lock);
+        assert_eq!(fixture.run(&forced)["ok"], true);
+        assert_ne!(fs::read(&target).unwrap(), b"existing");
+        let metadata = fs::metadata(&sidecar).unwrap();
+        assert_eq!(metadata.len(), 0);
+        assert_eq!(metadata.ino(), inode);
+    }
+}
