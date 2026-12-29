@@ -390,13 +390,13 @@ A violated contract identifies its declaring edit in `constraint_op_index`. The 
 
 `project_plan` takes one `op` and an optional `prefix_ops` array (default empty). Use native editable sessions. The prefix runs in patch order on a disposable copy. Its aliases, numeric IDs, persistent identities, scoped ports and geometry are available to the proposed operation. The reply contains `session_id`, live `dirty`, `base_revision` and `proposal`. A successful or rejected request leaves the document, issued IDs, disk baseline, revision, active simulation and checkpoints intact.
 
-Plans accept `inspect:["check","metrics"]` or either entry alone. The optional `check` contains compact definition-scope findings. Both plans and patches report [default metrics](#inspect-layout) on the normalized candidate. Extraction and partition proposals have staged terminals and no generated routes yet, so floating inputs can be temporary. To review completed connections and lengths, dry-run `project_patch` with the prefix, the plan's `resolved_op` and the same inspections.
+Plans accept any subset of `inspect:["diff","check","metrics"]`. The optional `check` contains compact definition-scope findings. Both plans and patches report [default metrics](#inspect-layout) on the normalized candidate. Extraction and partition proposals have staged terminals and no generated routes yet, so floating inputs can be temporary. To review completed connections and lengths, dry-run `project_patch` with the prefix, the plan's `resolved_op` and the same inspections.
 
 ```jsonl
 {"protocol":2,"tool":"project_plan","arguments":{"session":"SESSION","prefix_ops":[{"op":"add_component","circuit":1,"kind":"Pin","alias":"a","position":[0,100]},{"op":"add_component","circuit":1,"kind":"NOT Gate","alias":"g","position":[200,100]}],"op":{"op":"layout_circuit","circuit":1,"pinned":[{"alias":"a"}],"columns":[[{"alias":"g"}]],"keep_facing":[{"alias":"g"}]}}}
 ```
 
-Choose `layout_circuit`, `extract_subcircuit`, `auto_partition`, `set_appearance`, `update_appearance` or `reset_appearance`. To approve, assemble the prefix and chosen edits into ordinary `project_patch.ops`. Preview with `dry_run:true`, then submit with `guard.revision` equal to the proposal's `base_revision` both times. A stale guard returns `conflict`. There is no stored plan handle or implicit approval.
+Choose `layout_circuit`, `disconnect_net`, `reroute_nets`, `extract_subcircuit`, `auto_partition`, `set_appearance`, `update_appearance` or `reset_appearance`. To approve, assemble the prefix and chosen edits into ordinary `project_patch.ops`. Preview with `dry_run:true`, then submit with `guard.revision` equal to the proposal's `base_revision` both times. A stale guard returns `conflict`. There is no stored plan handle or implicit approval.
 
 - Layout reports the same [constraints and placement decisions](#constrain-placement) as a patch. Check `ordered_columns`, `placements` and any `contact_changes`. To accept selected positions or rotations, submit individual `move_component` or `update_component` edits. Preview these separately because a manual move can reroute wires.
 
@@ -516,6 +516,33 @@ List allowed contacts with a terminal selector (`endpoint`) or a wire selector (
 
 Use `add_raw_wire` or `add_raw_polyline` for intentional unchecked drawing. Both omit `contacts`, retain coordinate, elbow and segment validation, and report `collision_checks:false`. They can join existing geometry, cross bodies or overlap other segments. All four operations participate in normalization, identity tracking and the layout wire policy.
 
+### Disconnect or reroute selected nets
+
+Use `disconnect_net` to remove a whole logical net without looking up individual wire IDs. Use `reroute_nets` to rebuild it in place or move wired components in the same transaction. Both operations freeze unrelated wires. Each example is an independent edit on a sheet where component 2 is a wired gate.
+
+```jsonl
+{"op":"disconnect_net","circuit":1,"endpoints":[{"id":2,"port":"in0"}]}
+{"op":"disconnect_net","circuit":1,"components":[{"id":2}],"remove_tunnels":true}
+{"op":"reroute_nets","circuit":1,"components":[{"id":2}],"order":"optimized","policy":{"preset":"low_crossing"},"explain":true}
+{"op":"reroute_nets","circuit":1,"moves":[{"target":{"id":2},"position":{"x":{"of":{"id":2},"feature":"anchor","delta":40},"y":200},"facing":"south"}],"net_overrides":[{"endpoint":{"id":2,"port":"in0"},"hard_limits":{"max_crossings":1}}]}
+```
+
+Choose one owner using `circuit`, `circuit_alias` or `owner_agent_id`. These two operations also accept `circuit_agent_id` for the persistent owner. Supply at least one selection list. Omit unused lists and optional fields. Empty selection lists and explicit nulls are invalid.
+
+- `endpoints` selects each net touching a named or indexed port. Use an endpoint with `id`, `agent_id`, `alias` or an unambiguous `label`. The nested form `{"component":{"id":2},"port":0}` also accepts a numeric component ID.
+- `components` selects every net on each component. Each reference uses exactly one of `id`, `agent_id` or `alias`.
+- For `reroute_nets`, `moves` alone suffices. Each entry requires a unique component `target` and a [position](#resolve-coordinates-in-patch-order), with optional lowercase `facing`. Every move includes all of that component’s original nets, even alongside explicit selections. Each axis reads the same pre-move sheet. A self attachment uses the new facing. Placement checks run on all destinations together. Body overlaps, collisions with frozen wires and unintended port contacts return `placement_blocked`.
+
+Selection follows electrical junctions, co-located terminals and matching nonempty Tunnel labels within the definition. The host captures each net once. The change lists its original `net_id`, non-tunnel `endpoints`, tunnel terminals in `tunnels` and `wire_ids` under `affected_nets`. Only those wires appear in `removed_wires`. Both removal lists include the original IDs, persistent IDs and geometry. The transaction journal records removals and writes to moved positions, facings and ports.
+
+**Disconnect** returns nets in ascending original ID order. `remove_tunnels` defaults to false. Set it to true to delete the selected nets’ Tunnel components and list them in `removed_tunnels`. Preserved matching labels still link their tunnels. All surviving ports at the same point stay connected. Each group in `retained_abutments` gives the original net ID, position and endpoints.
+
+**Reroute** visits endpoints first, then components, then moves, preserving list order and component port order. Nets with fewer than two non-tunnel terminals lose their old wires and appear in `skipped_nets` by original ID. By default the router includes existing tunnels at their anchors. Set `replace_tunnels:true` to remove them and route the remaining endpoints as one group per logical net. A removed tunnel cannot also move. The default [routing policy](#select-a-routing-policy) creates no new tunnels.
+
+Each optional `net_overrides` entry identifies one selected routable net by a pre-edit `endpoint`. Supply at most one override per net. The remaining fields are the [per-net controls](#constrain-and-explain-a-route) from `route_nets`, including guides, `style`, `root`, `taps`, `tap_search` and `hard_limits`. The same 2–64 endpoint limit applies, including preserved tunnels. The change reports `moved_components`, the `rerouted_nets` count, `nets` in selection order with original `net_id`, surviving `wires`, new `tunnels` and a batch `summary`. Set `explain:true` for per-net explanations and `routing_order`. A blocked route or failed final constraint rolls back the whole patch.
+
+Both operations support `project_plan` with `inspect:["diff","check","metrics"]`. The proposal includes the completed edit. Append the typed `resolved_op` to the unchanged prefix in the same session and use `guard.revision` set to `base_revision` for preview and commit. The resolved operation fixes the numeric owner and retains the input selectors and relative expressions. It has no extraction approval. Net IDs are local to the captured snapshot, so use terminal selectors for later edits.
+
 ### Select a routing policy
 
 ```jsonl
@@ -523,7 +550,7 @@ Use `add_raw_wire` or `add_raw_polyline` for intentional unchecked drawing. Both
 {"op":"route_nets","circuit":1,"nets":[{"style":"wire","endpoints":[{"alias":"a","port":0},{"alias":"b","port":0}]}]}
 ```
 
-`connect_ports`, `connect_net`, `route_nets` and `extract_subcircuit` take `policy`. `auto_partition` takes the same options under `policy.routing`. Both sides of every extraction use that policy. Protocol 2 rejects the retired `intent`, `fallback` and `tunnel_name` fields.
+`connect_ports`, `connect_net`, `route_nets`, `reroute_nets` and `extract_subcircuit` take `policy`. `auto_partition` takes the same options under `policy.routing`. Both sides of every extraction use that policy. Protocol 2 rejects the retired `intent`, `fallback` and `tunnel_name` fields.
 
 | `tunnel_policy` | Behavior |
 | --- | --- |

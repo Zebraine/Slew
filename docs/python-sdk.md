@@ -207,7 +207,7 @@ For reproducible generators, keep `id_seed` and the order of edits stable. If a 
 
 ### Build and replay typed operations
 
-`PatchOp` is a closed union of operation dictionaries discriminated by `op`. `PlanOp` covers layout, extraction, partition and the three appearance operations. Pass a `PatchBuilder` or a sequence of `PatchOp` values to `project.patch`. The host checks unknown fields, selector exclusivity and component-specific schemas. Python permits booleans in some integer annotations, so the builder and host also check integer inputs at runtime.
+`PatchOp` is a closed union of operation dictionaries discriminated by `op`. `PlanOp` covers layout, selective disconnection and rerouting, extraction, partition and the three appearance operations. Pass a `PatchBuilder` or a sequence of `PatchOp` values to `project.patch`. The host checks unknown fields, selector exclusivity and component-specific schemas. Python permits booleans in some integer annotations, so the builder and host also check integer inputs at runtime.
 
 ```python
 from slew import PatchBuilder, PatchOp
@@ -530,6 +530,56 @@ print(evidence["root"], evidence["wire_ids"], evidence["measured"])
 - `tap_search="reject"` rejects a path that reaches another spine contact first. `"bounded"` allows up to eight retries across automatic or guided branches with the remaining leg budgets. The router excludes the observed alternate contact and preserves the spine and requested junctions. Direct routes reject this option.
 - The host rechecks all first contacts after normalization, including existing paths and tunnel links. A missing or ambiguous spine, a later bypass or an altered exact tunnel label rolls back the patch. Inspect `constraint_op_index`, `op_indices` and `contact_proof`. Exact labels constrain only tunnels actually created.
 - Each optional `HardLimits` field is an unsigned 32-bit integer. `max_crossings` counts foreign crossings, `max_wire_span` bounds box width plus height, `max_wire_length` limits summed lengths and `max_fanout_direct` counts non-tunnel terminals including drivers. Caps cover the whole physical net in the final normalized patch. A later route can cause an earlier request to fail atomically. Check `CliError.details` for `constraint_op_index`, `op_indices`, `net_index`, `field_path`, `actual`, `limit`, crossing and segment witnesses. The [protocol contract](cli.md#constrain-and-explain-a-route) describes route evidence and validation.
+
+### Disconnect or reroute selected nets
+
+For an existing wired gate with numeric ID 2, inspect a disconnect without committing it. The host returns all original terminals on each selected net, including branches and remote tunnel connections. A direct contact remains electrically connected even after its wire disappears.
+
+```python
+from slew import PatchBuilder
+
+patch = PatchBuilder(owner=1).disconnect_net(endpoints=[{"id": 2, "port": "in0"}])
+preview = project.patch(patch, dry_run=True)
+change = preview["changes"][0]
+if change["op"] == "disconnect_net":
+    print(change["affected_nets"], change["removed_wires"])
+    print(change["retained_abutments"])
+```
+
+Use `sheet.disconnect_net(components=[gate])` inside an edit to select every port. Set `remove_tunnels=True` to delete associated tunnels and inspect `removed_tunnels`. Both builders preserve tunnels by default.
+
+Move the same gate and turn it in one operation. The host captures its original connections, freezes unrelated wires, checks all new placements together and routes the selected nets. Review the final geometry before replaying the plan.
+
+```python
+from slew import CircuitBuilder, Guard, PatchBuilder, place
+
+patch = PatchBuilder()
+sheet = CircuitBuilder(patch, 1)
+gate = sheet.component(2)
+sheet.reroute_nets(
+    moves=[{"target": gate, "position": place(x=gate.x + 40, y=200), "facing": "south"}],
+    net_overrides=[{"endpoint": gate["in0"], "hard_limits": {"max_crossings": 1}}],
+    policy={"preset": "low_crossing"},
+    explain=True,
+)
+plan = project.plan(patch.pop_plan(), after=patch, inspect=["diff", "check", "metrics"])
+assert "affected_nets" in plan["proposal"] and "diff" in plan
+print(plan["proposal"]["affected_nets"], plan["diff"]["circuits"])
+assert "resolved_op" in plan and project.session_id == plan["session_id"]
+ops = (*patch.ops, plan["resolved_op"])
+guard: Guard = {"revision": plan["base_revision"]}
+preview = project.patch(ops, dry_run=True, guard=guard)
+route = preview["changes"][-1]
+if route["op"] == "reroute_nets":
+    print(route["moved_components"], route["summary"], route["skipped_nets"])
+    for net in route["nets"]:
+        print(net["net_id"], net["mode"], net.get("explanation"))
+# After review, commit with project.patch(ops, guard=guard).
+```
+
+For an in-place reroute, omit `moves` and select `endpoints=[gate[0]]` or `components=[gate]`. Combine lists to select their union. Omit unused lists. Each move adds all original nets touching its component. References in every move read the same pre-move geometry. `replace_tunnels=True` removes old tunnels and routes the remaining terminals under the supplied policy. Nets with fewer than two non-tunnel terminals lose their wires and appear in `skipped_nets`. A placement, routing or final constraint error rejects the entire patch.
+
+`PatchBuilder.reroute_nets` takes protocol dictionaries such as `RerouteMove` and `NetOverride`. On a sheet, `SheetRerouteMove` and `SheetNetOverride` accept component and port handles. `DisconnectNetOp` and `RerouteNetsOp` belong to both `PatchOp` and `PlanOp`. Narrow `PatchChange` by `op` to read `DisconnectNetChange` or `RerouteNetsChange`. See the [selection and routing rules](cli.md#disconnect-or-reroute-selected-nets) for tunnel handling, ordering, guide limits and evidence.
 
 ## Tune a circuit
 
