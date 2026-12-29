@@ -28,6 +28,9 @@ def verify(project: sdk.Project, name: str) -> str:
         sim.set_input(5, label="A")
         sim.set_input(3, label="B")
         label, expected = "Sum", 8
+        table = sim.truth_table(strategy="vectors", vectors=[{"A": 5, "B": 3}], max_rows=1)
+        if table["rows"][0]["outputs"][label]["number"] != expected:
+            raise ValueError(f"Unexpected combinational sum: {table}")
     else:
         sim.set_input(1, label="Write address")
         sim.set_input(1, label="Read address A")

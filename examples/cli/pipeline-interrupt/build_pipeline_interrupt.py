@@ -926,19 +926,30 @@ def parity(original: sdk.Simulation, rebuilt: sdk.Simulation, main: Sheet) -> No
     print(f"IRQ transitions: {transitions}")
 
 
-def verify_behavior(original: sdk.Simulation, rebuilt: sdk.Simulation, main: Sheet) -> None:
+def verify_behavior(
+    original: sdk.Simulation, rebuilt: sdk.Simulation, sheets: dict[str, Sheet]
+) -> None:
     for name in ("◇运算控制器自动生成", "◆ALU", "◆单周期硬布线控制器", "◇控制信号自动生成"):
+        # The hardwired controller has an unlabeled pin. Use the verified
+        # reconstruction map for every sheet, including reordered pins.
+        sheet = sheets[name]
+        pin_map = {str(sheet.ids[k]): k for k, c in sheet.parts.items() if c["kind"] == "Pin"}
+        sampled = name == "◆ALU"
         result = rebuilt.equivalence(
             circuit_a=name,
             circuit_b=name,
             other_path=GOLDEN,
-            samples=65536,
-            seed=1,
+            match="explicit",
+            pin_map=pin_map,
+            strategy="sampled" if sampled else "binary",
+            samples=65536 if sampled else None,
+            seed=1 if sampled else None,
+            four_state_corners=True,
         )
-        if not result["equivalent"]:
+        if not result["equivalent"] or result["proof"] != ("sampled" if sampled else "exhaustive"):
             raise ValueError(result)
         print(f"{name}: {result['proof']}, {result['evaluated_vectors']} vectors")
-    parity(original, rebuilt, main)
+    parity(original, rebuilt, sheets[MAIN])
 
 
 def build(client: sdk.Client, output: Path, verify: bool, policy: sdk.AuthoringPolicy) -> None:
@@ -988,7 +999,7 @@ def build(client: sdk.Client, output: Path, verify: bool, policy: sdk.AuthoringP
                 f"{root['total_wire_length']} units, {root['wire_crossings']} crossings"
             )
             if verify:
-                verify_behavior(original.simulation, project.simulation, sheets[MAIN])
+                verify_behavior(original.simulation, project.simulation, sheets)
 
 
 def select_policy(mode: str) -> sdk.AuthoringPolicy:
