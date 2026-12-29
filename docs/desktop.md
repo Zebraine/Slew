@@ -22,6 +22,36 @@ To try a clock, open [`examples/cli/counter.lrs`](../examples/cli/counter.lrs) v
 - On macOS, substitute `Cmd` for `Ctrl` in these shortcuts.
 - Open **File → Settings** to configure language (English or Simplified Chinese), tick frequency, theme, interface density, editor defaults, shortcuts, autosave and crash recovery.
 
+## Libraries
+
+The left explorer groups **Built-in** tools, **Project Circuits** and **Libraries**. Use `Ctrl+F` to search. To publish a circuit, open its layout, choose **Select** and clear the selection. In the Inspector, toggle **Public** (available to other projects) or **Private** (usable within this project). Save the project as `.lrs`.
+
+### Browse & Install
+
+1. Choose **Project → Manage Libraries…** or the **+** beside **Libraries**. Select **Browse Global & Bundled Libraries**.
+2. Choose **Install Library File…** to copy a validated `.lrs` or `.wasm` file into your user store. Slew reuses an identical file and reports a conflict if the contents differ. Install any required Wasm files separately.
+3. Choose **Add to Project** on a listed library. A Wasm module registers its tools. A circuit library adds read-only snapshots of all public exports, including the helpers they need. Transitive helpers stay hidden from the explorer and public exports.
+
+Drag a snapshot onto a local circuit to place an instance. Double-click its entry to inspect it. Its read-only banner offers **Detach to Local** to edit an independent copy, or **Open Source** to open the resolved library after handling any unsaved changes. To make all snapshots from one library editable together, choose **Detach** on its **Project Libraries** row.
+
+### Review changes
+
+In **Project → Manage Libraries…**, choose **Project Libraries → Check Updates**. The badges indicate what you can do next.
+
+| Badge | Action |
+| --- | --- |
+| **Synced** | The circuit source matches the saved digest or the module satisfies the saved requirements. |
+| **Update available** | Choose **Preview & Update** to review the changed circuit source. |
+| **Source offline** | Continue using embedded circuits. Choose **Relink…** to locate the source for updates. |
+| **Missing** or **Mismatch** | Read the diagnostic and choose **Relink…**. Unresolved Wasm tools keep static graphics and output `E`. |
+
+The preview lists added, removed and changed pins, then shows affected parent instances and contact positions. Check for disconnections and width mismatches. **Apply Update** keeps existing wires in place and makes one undoable edit. If the source changes during review, check again before applying it.
+
+## Portable bundles
+
+- **File → Export Portable Bundle…** saves a copy of the current project, including unsaved edits and required Wasm modules. Choose a new `.lrsb` path. Leave **Include source circuit libraries** off unless you also need the original library files. Included sources must match the saved hashes and use [portable paths](formats.md#portable-bundles). Choose **Export**.
+- **File → Import Portable Bundle…** checks the bundle and shows the main circuit, circuit count and dependencies. Choose a destination folder. Under **Install dependencies**, select **Local (beside project)** (default) for a self-contained folder or **Global Library Store** to share dependencies. Choose **Import**, review the file report, then choose **Open Project**. Existing projects and conflicting dependencies are protected.
+
 ## Combinational analysis
 
 Generate combinational circuits from truth tables (up to **12 inputs**) or Boolean expressions (up to **32 inputs**). Both support up to **32 outputs**.
@@ -45,7 +75,8 @@ Slew stores `slew/preferences.json` under the user configuration directory. On L
 - **Themes & custom colors**: Choose **Light** or **Dark** mode and a built-in color scheme (**Default**, **Ayu**, **Gruvbox**, **Nord**, **Catppuccin** or **Solarized**). Default keeps your Indigo, Blue or Teal accent; named schemes provide their own accent. Under **Custom colors**, Light and Dark modes each store 8 workbench/canvas colors and 6 signal colors that override the active scheme and accent with live RGB slider or `#RRGGBB` preview.
 - In **Settings → Editor → Default font family**, choose **System default** or an installed font for new labels. Remembered templates retain edited fonts. Use **Font family** in the Inspector to change text, component labels, circuit labels or appearance text. If a font is missing, the canvas and PNG exports use a fallback while the project keeps the original name.
 - **Settings → Files & Recovery → File dialog** offers **Built-in** (default) and **System**. If the operating system cannot open its picker, Slew opens the built-in picker for that request. Both pickers support open, save and folder selection. The memory editor imports and exports standalone `.hex` images in `v2.0 raw` format.
-- The desktop and CLI write **v21** preferences. In v21, `simulation.tick_hz` stores **Unlimited** as `0`. Files from v1–v20 keep their fixed rates and reject zero. Supported versions through v19 retain their font presets and default to **Built-in**. For supported files through v18, missing color settings use the **Default** scheme with empty overrides. A missing `appearance.max_frame_rate` in v17 and earlier defaults to **120 Hz**. Both hosts reject unknown fields in the simulation and plugin sections. Remove obsolete fields before retrying.
+- **Settings → Libraries** shows the **Global Library Store** beside `preferences.json`. Use **Add Directory…** and **Remove** to manage up to 16 distinct additional search directories. Slew searches them in order after the user store. Relative paths start at the preferences file’s directory.
+- Desktop and CLI preferences use **v22**. The host keeps `libraries.directories` on this machine and excludes it from settings exports. `simulation.tick_hz` stores **Unlimited** as `0`.
 
 ## Performance Overlay
 

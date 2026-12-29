@@ -18,11 +18,17 @@ Use `Evaluate` only for reset and explicit actions. During simulation, `StableOu
 
 ## Loading and dependency resolution
 
-- Choose **Project → Load Wasm Plugin…** in the desktop to load a `.wasm` module.
-- Projects resolve persisted plugin paths relative to the circuit directory first, then try the stored absolute fallback.
-- **Settings → Advanced → Plugin fallback directory** adds one extra search directory for same-name modules.
-- Missing or mismatched modules render static graphics, report errors and output `E` until resolved via **Project → Project Options… → Resolve missing…**.
-- Keep `examples/` and `plugins/` in their relative locations when moving bundled example projects.
+Open [**Project → Manage Libraries…**](desktop.md#libraries) to browse and install circuit libraries and Wasm modules. **Add to Project** registers a module’s tools or embeds a library’s public circuits and required helpers. **Project → Load Wasm Plugin…** also loads a module directly.
+
+Slew searches three tiers in order for circuit sources and modules.
+
+1. **Project** — resolve the saved relative hint against the project directory. When adding a circuit library, resolve its plugin hints relative to that library first.
+2. **Global** — search `$CONFIG/slew/libraries/` beside desktop preferences, followed by the directories in **Settings → Libraries** in their listed order.
+3. **Bundled** — search `plugins/` and then `libraries/` beside the executable.
+
+Slew then tries the saved absolute fallback. For Wasm, **Settings → Advanced → Plugin fallback directory** enables one final lookup by filename. A module must match the saved plugin ID, version and tool definitions. An unresolved tool retains static graphics and drives `E`. Use **Relink…** in the manager to repair its dependency. An offline circuit source leaves embedded snapshots usable.
+
+The CLI reads user search paths only with `--library-config FILE` before the command. Its user store is `libraries/` beside that file. Use `slew-cli library paths` to check the effective directories and `slew-cli library list --kind plugin` to see discovered modules. [Install or remove files](cli.md#install-libraries-and-transfer-projects) with `library install` or `library remove`. For a single write you can specify `--store DIR`. To transfer a project with its modules, export a [portable bundle](formats.md#portable-bundles).
 
 ## Resource limits and faults
 
