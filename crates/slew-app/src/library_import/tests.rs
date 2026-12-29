@@ -67,6 +67,24 @@ fn nested_library_simulates_and_saved_project_no_longer_needs_source() {
 }
 
 #[test]
+fn legacy_library_import_validates_native_destinations_without_losing_visibility() {
+    let temp = Temp::new();
+    let path = temp.path("Memory.circ");
+    fs::write(&path, slew_file::serialize(&library()).unwrap()).unwrap();
+    let mut destination = Project::default();
+    destination.main_circuit_mut().visibility = slew_core::CircuitVisibility::Private;
+    let mut imported = load(&path, &destination).unwrap();
+    assert_eq!(imported.project.main_circuit(), destination.main_circuit());
+    assert_eq!(imported.circuits.len(), 2);
+    let bytes = crate::storage::Storage::new()
+        .encode(slew_file::ProjectFormat::Lrs, &mut imported.project)
+        .unwrap();
+    let restored = slew_file::parse_native(&bytes).unwrap();
+    assert!(!restored.main_circuit().is_exported());
+    assert!(restored.circuits.iter().all(|d| !d.is_read_only()));
+}
+
+#[test]
 fn omitted_components_and_nested_external_files_are_rejected_without_disk_changes() {
     let temp = Temp::new();
     let path = temp.path("unsupported.circ");

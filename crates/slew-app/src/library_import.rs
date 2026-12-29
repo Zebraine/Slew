@@ -36,6 +36,13 @@ pub(crate) fn prepare(
         .map_err(|e| tr(&e).to_owned())?;
     // Validate aggregate item/byte budgets and every serializable property before committing.
     cancel.check()?;
-    slew_file::serialize(&imported.project).map_err(|e| e.to_string())?;
+    if imported.project.uses_v2_features() {
+        // XML cannot represent the destination's library metadata. Allocate any
+        // missing persistent identities only on the temporary validation copy.
+        crate::storage::Storage::new()
+            .encode(slew_file::ProjectFormat::Lrs, &mut imported.project.clone())?;
+    } else {
+        slew_file::serialize(&imported.project).map_err(|e| e.to_string())?;
+    }
     Ok(imported)
 }
