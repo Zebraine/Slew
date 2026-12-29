@@ -131,12 +131,21 @@ impl Harness {
         };
         let i = rows.iter().position(|r| r.path == path).unwrap();
         assert_eq!(rows[i].error, None);
-        self.library_op(Op::Add(i));
+        self.library_op(Op::Add(rows[i].token));
         assert!(!self.files.loading());
         assert!(matches!(self.manager().page, Page::Browse(_)));
         assert!(self.manager().notice.as_ref().unwrap().contains("Added"));
         self.respond(Response::Cancel);
         assert!(!self.files.busy());
+    }
+    fn first_token(&self) -> crate::dialogs::libraries::RowToken {
+        let m = self.manager();
+        let i = m.visible()[0];
+        match &m.page {
+            Page::Project(rows) => rows[i].token,
+            Page::Browse(rows) => rows[i].token,
+            _ => panic!(),
+        }
     }
     fn library_status(&self) -> Status {
         let Page::Project(rows) = &self.manager().page else {
@@ -173,7 +182,7 @@ fn browse_install_add_relink_and_detach_are_explicit() {
         assert_eq!(rows[0].circuits, ["Public block"]);
     }
     assert!(!h.files.present(&h.ws).dirty);
-    h.library_op(Op::Add(0));
+    h.library_op(Op::Add(h.first_token()));
     assert!(matches!(h.manager().page, Page::Browse(_)));
     assert!(
         h.manager()
@@ -193,7 +202,7 @@ fn browse_install_add_relink_and_detach_are_explicit() {
     fs::rename(installed, &moved).unwrap();
     h.file(FileAction::ManageLibraries);
     assert_eq!(h.library_status(), Status::Offline);
-    h.library_op(Op::Relink(0));
+    h.library_op(Op::Relink(h.first_token()));
     h.respond(Response::Pick(moved));
     assert_eq!(h.library_status(), Status::Synced);
     assert!(
@@ -203,7 +212,7 @@ fn browse_install_add_relink_and_detach_are_explicit() {
             .unwrap()
             .contains("Relinked Blocks.")
     );
-    h.library_op(Op::Detach(0));
+    h.library_op(Op::Detach(h.first_token()));
     assert!(matches!(&h.manager().page, Page::Project(rows) if rows.is_empty()));
     assert!(
         h.manager()
@@ -262,7 +271,7 @@ fn updates_require_matching_review_for_both_compatible_and_breaking_changes() {
         fs::write(&path, &bytes).unwrap();
         h.library_op(Op::Check);
         assert_eq!(h.library_status(), Status::UpdateAvailable);
-        h.library_op(Op::Preview(0));
+        h.library_op(Op::Preview(h.first_token()));
         let Page::Preview { diff, .. } = &h.manager().page else {
             panic!()
         };
@@ -290,10 +299,10 @@ fn updates_require_matching_review_for_both_compatible_and_breaking_changes() {
         assert_eq!(h.ws.project(), &before);
     }
     h.file(FileAction::ManageLibraries);
-    h.library_op(Op::Preview(0));
+    h.library_op(Op::Preview(h.first_token()));
     blocks(&path);
     h.library_op(Op::Apply);
-    assert!(matches!(h.files.dialog, Some(Dialog::Message { .. })));
+    assert!(h.manager().notice.as_ref().unwrap().contains("changed"));
     assert_eq!(h.ws.project(), &before);
 }
 
@@ -316,6 +325,319 @@ fn stale_manager_scan_cannot_replace_the_current_document() {
     h.files.shutdown_loading();
 }
 
+impl Harness {
+    fn search(&mut self, query: &str) -> usize {
+        let mut state = crate::dialogs::DialogState::default();
+        state.present_host(self.files.present_dialog(|| unreachable!()).unwrap());
+        state.typing(&mut self.ws, crate::dialogs::Input::LibraryQuery, query);
+        self.files
+            .dialog
+            .as_mut()
+            .unwrap()
+            .accept_edits(state.host.unwrap());
+        self.manager().match_count()
+    }
+}
+
+#[test]
+fn bilingual_search_retains_exact_rows_and_survives_offline_relink_review_and_detach() {
+    let mut h = Harness::default();
+    let dir = h.ws.library_paths().user_dir.unwrap();
+    fs::create_dir_all(dir.join("east")).unwrap();
+    fs::create_dir(dir.join("west")).unwrap();
+    let first = dir.join("alpha.lrs");
+    blocks(&first);
+    let east = dir.join("east/Étage.lrs");
+    let west = dir.join("west/Étage.lrs");
+    blocks(&east);
+    let mut source = blocks(&west);
+    source.main_circuit_mut().name = "逻辑模组".into();
+    let bytes = slew_file::serialize_native(&source).unwrap();
+    fs::write(&west, &bytes).unwrap();
+    let digest = slew_file::libraries::sha256(&bytes);
+    let id = slew_core::AgentIdKind::Circuit.encode(200);
+    let invalid = dir.join("bad.lrs");
+    fs::write(&invalid, "bad").unwrap();
+    h.add_library(&first);
+    h.file(FileAction::ManageLibraries);
+    assert_eq!(h.search("étage"), 0);
+    h.library_op(Op::Browse);
+    let session = h.manager().stamp.session_id;
+    assert_eq!(h.manager().match_count(), 2);
+    let Page::Browse(rows) = &h.manager().page else {
+        panic!()
+    };
+    let keys = h
+        .manager()
+        .visible()
+        .iter()
+        .map(|&i| rows[i].token.widget_key())
+        .collect::<Vec<_>>();
+    assert_ne!(keys[0], keys[1]);
+    let error = rows
+        .iter()
+        .find(|r| r.path == invalid)
+        .unwrap()
+        .error
+        .clone()
+        .unwrap();
+    fs::remove_file(invalid).unwrap();
+    assert_eq!(h.search(&format!("bad.lrs {error}")), 1);
+    assert_eq!(h.search("hidden"), 0);
+    assert_eq!(h.search("逻辑 east"), 0);
+    assert_eq!(
+        h.search(&format!(" ÉTAGE  用户库目录 \t逻辑  circuit {id} {digest}")),
+        1
+    );
+    let old = h.first_token();
+    assert_eq!(old.widget_key(), keys[1]);
+    h.library_op(Op::Browse);
+    h.library_op(Op::Add(old));
+    assert_eq!(h.ws.project().circuit_libraries.len(), 1);
+    assert!(h.manager().notice.as_ref().unwrap().contains("changed"));
+    h.library_op(Op::Add(h.first_token()));
+    assert_eq!(h.ws.project().circuit_libraries[1].content_sha256, digest);
+    assert_eq!(h.manager().match_count(), 1);
+    assert_eq!(h.search("逻辑 ÉTAGE"), 1);
+    h.library_op(Op::Project);
+    assert_eq!(h.manager().visible(), [1]);
+    let old = h.first_token();
+    fs::remove_file(&east).unwrap();
+    let moved = h.config_dir.path("renamed.lrs");
+    fs::rename(&west, &moved).unwrap();
+    h.library_op(Op::Check);
+    assert_eq!(h.search(&format!("源文件离线 west Étage {id} 逻辑")), 1);
+    h.library_op(Op::Detach(old));
+    assert_eq!(h.ws.project().circuit_libraries.len(), 2);
+    h.library_op(Op::Relink(h.first_token()));
+    h.respond(Response::Cancel);
+    assert_eq!(h.manager().visible(), [1]);
+    h.library_op(Op::Relink(h.first_token()));
+    h.respond(Response::Pick(moved.clone()));
+    assert_eq!(h.manager().match_count(), 0);
+    assert_eq!(h.ws.project().circuit_libraries[0].id, "alpha");
+    assert_eq!(h.search("renamed.lrs 已同步"), 1);
+    let before = h.ws.project().clone();
+    source.main_circuit_mut().name = "Second".into();
+    let changed = slew_file::serialize_native(&source).unwrap();
+    fs::write(&moved, &changed).unwrap();
+    h.library_op(Op::Check);
+    assert_eq!(h.search("renamed.lrs 有可用更新"), 1);
+    fs::write(&moved, &bytes).unwrap();
+    h.library_op(Op::Preview(h.first_token()));
+    assert!(matches!(h.manager().page, Page::Project(_)));
+    assert!(h.manager().notice.as_ref().unwrap().contains("changed"));
+    fs::write(&moved, &changed).unwrap();
+    h.library_op(Op::Preview(h.first_token()));
+    assert!(matches!(h.manager().page, Page::Preview { .. }));
+    h.library_op(Op::Project);
+    assert_eq!(h.manager().query(), "renamed.lrs 有可用更新");
+    assert_eq!(h.manager().visible(), [1]);
+    assert_eq!(h.manager().focus(), Some(Op::Preview(h.first_token())));
+    h.library_op(Op::Preview(h.first_token()));
+    h.library_op(Op::Apply);
+    assert_eq!(h.manager().match_count(), 0);
+    assert_eq!(h.manager().stamp.session_id, session);
+    assert_eq!(
+        h.ws.project().circuit_libraries[1].content_sha256,
+        slew_file::libraries::sha256(&changed)
+    );
+    assert_eq!(h.search("renamed.lrs"), 1);
+    h.library_op(Op::Detach(h.first_token()));
+    assert_eq!(
+        h.ws.project().circuit_libraries,
+        before.circuit_libraries[..1]
+    );
+    assert_eq!(h.manager().query(), "renamed.lrs");
+    assert_eq!(h.manager().match_count(), 0);
+}
+
+#[test]
+fn plugin_dictionary_and_manifest_names_are_searchable_on_both_tabs() {
+    let mut h = Harness::default();
+    let dir = h.ws.library_paths().user_dir.unwrap();
+    fs::create_dir(&dir).unwrap();
+    let bytes = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../plugins/input/input.wasm"
+    ));
+    fs::write(dir.join("input.wasm"), bytes).unwrap();
+    h.file(FileAction::ManageLibraries);
+    h.library_op(Op::Browse);
+    let query = "按键控制器 交互输入 key controller wasm";
+    assert_eq!(h.search(query), 1);
+    h.library_op(Op::Add(h.first_token()));
+    h.library_op(Op::Project);
+    assert_eq!(h.manager().query(), query);
+    assert_eq!(h.manager().match_count(), 1);
+    assert_eq!(h.library_status(), Status::Synced);
+}
+
+#[test]
+fn plugin_search_uses_saved_tool_names_and_relinks_only_the_selected_identity() {
+    let mut h = Harness::default();
+    let (mut project, bytes) = crate::tests::support::plugins::fixture("test.logic", 1);
+    let (other, wrong) = crate::tests::support::plugins::fixture("test.aaa", 0);
+    project.plugin_sources.extend(other.plugin_sources);
+    h.ws.replace_project(project);
+    let file = h.config_dir.path("target.wasm");
+    let other = h.config_dir.path("other.wasm");
+    fs::write(&file, &bytes).unwrap();
+    fs::write(&other, wrong).unwrap();
+    h.file(FileAction::ManageLibraries);
+    assert_eq!(h.search("missing.wasm PLUGIN-only test.logic 1.0"), 1);
+    assert_eq!(h.manager().visible(), [1]);
+    let op = Op::Relink(h.first_token());
+    h.library_op(op);
+    h.respond(Response::Pick(other));
+    assert_eq!(h.ws.project().plugin_sources[0].path, "missing.wasm");
+    h.library_op(op);
+    h.respond(Response::Pick(file.clone()));
+    let digest = slew_file::libraries::sha256(&bytes);
+    assert_eq!(
+        h.search(&format!(
+            "target.wasm {digest} 已同步 plugin-only test.logic"
+        )),
+        1
+    );
+    assert_eq!(h.ws.project().plugin_sources[1].path, "missing.wasm");
+    let dir = h.ws.library_paths().user_dir.unwrap();
+    fs::create_dir(&dir).unwrap();
+    fs::copy(&file, dir.join("logic.WASM")).unwrap();
+    h.library_op(Op::Browse);
+    assert_eq!(
+        h.search(&format!("EXTERNAL tool test.logic 1.0 用户库目录 {digest}")),
+        1
+    );
+    let token = h.first_token();
+    fs::write(dir.join("logic.WASM"), b"changed").unwrap();
+    let before = h.ws.project().clone();
+    h.library_op(Op::Add(token));
+    assert!(h.manager().notice.as_ref().unwrap().contains("changed"));
+    assert_eq!(h.ws.project(), &before);
+}
+
+#[test]
+fn latest_scan_wins_and_install_publication_cannot_be_cancelled_or_overwritten() {
+    use crate::{background::support::TIMEOUT, dialogs::libraries::Busy};
+    let mut h = Harness::default();
+    let (tx, rx) = std::sync::mpsc::channel();
+    h.files
+        .enable_loading(move || {
+            tx.send(std::thread::current().id()).unwrap();
+        })
+        .unwrap();
+    let worker = || {
+        assert_ne!(
+            rx.recv_timeout(TIMEOUT).unwrap(),
+            std::thread::current().id()
+        )
+    };
+    let source = h.config_dir.path("Blocks.lrs");
+    blocks(&source);
+    h.file(FileAction::ManageLibraries);
+    let first = h.manager().stamp;
+    worker();
+    assert!(h.files.load_ready());
+    h.library_op(Op::Browse);
+    assert!(h.manager().stamp.scan_token > first.scan_token);
+    worker();
+    h.respond(Response::Cancel);
+    h.file(FileAction::ManageLibraries);
+    assert_ne!(h.manager().stamp.session_id, first.session_id);
+    worker();
+    assert!(h.files.receive_load(&mut h.ws, &mut h.sim));
+    assert!(matches!(h.manager().page, Page::Project(_)));
+    h.library_op(Op::Browse);
+    worker();
+    assert_eq!(h.manager().busy, Some(Busy::Scanning));
+    assert!(h.files.receive_load(&mut h.ws, &mut h.sim));
+    h.search("not here");
+    h.library_op(Op::Install);
+    h.respond(Response::Cancel);
+    assert!(matches!(h.manager().page, Page::Browse(_)));
+    assert_eq!(h.manager().query(), "not here");
+    h.library_op(Op::Install);
+    h.respond(Response::Pick(source));
+    assert_eq!(h.manager().busy, Some(Busy::Installing));
+    worker();
+    assert!(
+        h.ws.library_paths()
+            .user_dir
+            .unwrap()
+            .join("Blocks.lrs")
+            .exists()
+    );
+    h.respond(Response::Cancel);
+    h.files.cancel_load();
+    h.library_op(Op::Project);
+    assert_eq!(h.manager().busy, Some(Busy::Installing));
+    assert!(h.files.receive_load(&mut h.ws, &mut h.sim));
+    assert_eq!(h.manager().busy, Some(Busy::Scanning));
+    worker();
+    let old_view = h.files.present_dialog(|| unreachable!()).unwrap();
+    h.library_op(Op::Browse);
+    worker();
+    assert!(h.files.receive_load(&mut h.ws, &mut h.sim));
+    let stamp = h.manager().stamp;
+    h.files.answer(
+        (old_view, Response::Cancel),
+        &mut h.ws,
+        &mut h.sim,
+        &mut h.preferences,
+    );
+    assert_eq!(h.manager().stamp, stamp);
+    assert!(
+        h.manager()
+            .notice
+            .as_ref()
+            .unwrap()
+            .contains("Library installed")
+    );
+    assert_eq!(h.manager().match_count(), 0);
+    h.library_op(Op::ClearMatches);
+    assert_eq!(h.manager().match_count(), 1);
+    let token = h.first_token();
+    h.respond(Response::Cancel);
+    h.file(FileAction::ManageLibraries);
+    worker();
+    h.library_op(Op::Browse);
+    worker();
+    assert!(h.files.receive_load(&mut h.ws, &mut h.sim));
+    h.library_op(Op::Add(token));
+    assert!(h.ws.project().circuit_libraries.is_empty());
+    assert!(!h.files.loading());
+    let current = h.first_token();
+    assert!(
+        h.manager()
+            .unique(current, &[current, current], |t| *t)
+            .is_none()
+    );
+    h.search("unrelated query");
+    h.library_op(Op::Add(current));
+    assert!(!h.files.loading());
+    h.search("blocks");
+    h.library_op(Op::Add(current));
+    assert_eq!(h.manager().busy, Some(Busy::Preparing));
+    h.search("hidden while adding");
+    worker();
+    assert!(h.files.receive_load(&mut h.ws, &mut h.sim));
+    assert_eq!(h.manager().busy, Some(Busy::Scanning));
+    worker();
+    assert!(h.files.receive_load(&mut h.ws, &mut h.sim));
+    assert_eq!(h.manager().query(), "hidden while adding");
+    assert_eq!(h.manager().match_count(), 0);
+    assert!(
+        h.manager()
+            .notice
+            .as_ref()
+            .unwrap()
+            .contains("Added Blocks")
+    );
+    assert_eq!(h.ws.project().circuit_libraries.len(), 1);
+    h.respond(Response::Cancel);
+    h.files.shutdown_loading();
+}
 use crate::dialogs::bundle::{Bundle, Op as TransferOp};
 
 impl Harness {

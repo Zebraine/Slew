@@ -256,6 +256,34 @@ impl State {
                 self.recenter();
             }
             self.jobs(u.analysis);
+            // A library scan or mutation completes behind its own dialog.
+            // Merge the last keystroke and scroll, even if typed after submit.
+            if was_loading
+                && u.notify
+                && let Some(HostDialog::Libraries(current)) = &self.panels.host
+            {
+                match self
+                    .session
+                    .dialog(|| ExportPreview::new(self.view.camera, self.m.settings.show_grid))
+                {
+                    Some(HostDialog::Libraries(mut next))
+                        if next.stamp.session_id == current.stamp.session_id =>
+                    {
+                        next.retain_view(current);
+                        if next.list_key().is_some() && next.list_key() == current.list_key() {
+                            self.panels.host = Some(HostDialog::Libraries(next));
+                            self.restore_library_view();
+                        } else {
+                            self.present_host(HostDialog::Libraries(next));
+                        }
+                    }
+                    Some(host) => self.present_host(host),
+                    None => {
+                        self.panels.host = None;
+                        self.edit = None;
+                    }
+                }
+            }
             if self.panels.host.is_none()
                 && let Some(host) = self
                     .session
@@ -385,6 +413,18 @@ impl State {
         self.shell.flush(tx);
         if std::mem::take(&mut self.shell.reset_pointer) {
             tx.cancel_pointer();
+        }
+        if let Some((list, offset)) = self.shell.library_scroll.take()
+            && matches!(self.panels.host, Some(HostDialog::Libraries(_)))
+        {
+            tx.scroll_to_instant(list, 0., offset);
+        }
+        if std::mem::take(&mut self.shell.library_focus)
+            && matches!(self.panels.host, Some(HostDialog::Libraries(_)))
+            && self.edit.is_none()
+            && let Some((scope, key)) = self.panels.ring.target()
+        {
+            tx.focus_in_and_reveal(scope, key, true);
         }
         if let Some(id) = self.shell.initial_focus.take()
             && self.blocked()

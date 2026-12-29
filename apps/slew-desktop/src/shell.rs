@@ -30,6 +30,8 @@ pub struct Shell {
     pub opened: Vec<Dialog>,
     pub cancel: bool,
     pub initial_focus: Option<String>,
+    pub library_scroll: Option<(&'static str, f32)>,
+    pub library_focus: bool,
     pub reset_pointer: bool,
     pub copy: Option<String>,
     pub modal: Option<Modal>,
@@ -120,11 +122,28 @@ impl State {
             _ => None,
         }
         .map(str::to_owned);
+        self.restore_library_view();
         if self.panels.picker().is_some_and(|p| !p.scanned) {
             if self.m.settings.files.file_dialog == slew_editor::FileDialogMode::System {
                 self.shell.native = native::Dialog::Queued;
             } else {
                 self.pick(picker::Op::Refresh)
+            }
+        }
+    }
+    pub fn restore_library_view(&mut self) {
+        let Some(HostDialog::Libraries(m)) = &self.panels.host else {
+            return;
+        };
+        if let Some(list) = m.list_key() {
+            self.shell.library_scroll = Some((list, m.scroll()));
+            if self.edit.is_none() && m.busy.is_none() {
+                self.shell.initial_focus = None;
+                self.panels.ring.active = Some(match m.focus() {
+                    Some(op) => Stop::Respond(Response::Library(op)),
+                    None => Stop::Field(Input::LibraryQuery),
+                });
+                self.shell.library_focus = true;
             }
         }
     }
@@ -373,7 +392,16 @@ impl State {
             // These fields invalidate a selection or a plugin check on change.
             // Keep their shared state intact until validation or focus loss.
             Edit::Panel(Input::Location(_) | Input::Path) => {}
-            Edit::Panel(i) => self.panels.typing(&mut self.m, i, v),
+            Edit::Panel(i) => {
+                if i == Input::LibraryQuery
+                    && let Some(HostDialog::Libraries(m)) = &self.panels.host
+                    && v != m.query()
+                    && let Some(list) = m.list_key()
+                {
+                    self.shell.library_scroll = Some((list, 0.));
+                }
+                self.panels.typing(&mut self.m, i, v)
+            }
             Edit::Catalogue => {
                 self.shell.nav.set_query(self.m.layout.tab, v.to_owned());
             }
@@ -407,6 +435,9 @@ impl State {
     }
     fn focus_field(&mut self, f: Input) {
         let val = match (f, &self.panels.host) {
+            (Input::LibraryQuery, Some(HostDialog::Libraries(m))) => {
+                return self.begin(Edit::Panel(f), m.query().into());
+            }
             (Input::Location(i), Some(HostDialog::Plugins(rows))) => &rows[i].location,
             (Input::ViewZoom, Some(HostDialog::ExportPreview(v))) => &v.zoom,
             (Input::ExportScale, Some(HostDialog::ExportPreview(v))) => &v.scale,
@@ -427,6 +458,12 @@ impl State {
             match p.ring.step(k, mods.shift, field) {
                 Step::Focus(s) => {
                     self.edit = None;
+                    if let Stop::Respond(Response::Library(op)) = s
+                        && op.row().is_some()
+                        && let Some(HostDialog::Libraries(m)) = &mut self.panels.host
+                    {
+                        m.select(op);
+                    }
                     if let Stop::Field(f) = s {
                         self.focus_field(f)
                     }

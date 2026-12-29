@@ -153,6 +153,119 @@ fn native_picker_memory_import_and_export() {
 }
 
 #[test]
+fn library_browser_windows_long_results_and_restores_each_tab_at_narrow_width() {
+    use slew_app::dialogs::libraries::WINDOW;
+    use slew_editor::{Density, UiScale};
+    let temp = Temp::new();
+    let root = temp.0.canonicalize().unwrap();
+    let mut source = Project::default();
+    source.main_circuit_mut().circuit.agent_ids.circuit = Some(100);
+    source.main_circuit_mut().name = "模块 Ω".into();
+    let bytes = slew_file::serialize_native(&source).unwrap();
+    for i in 0..WINDOW + 3 {
+        fs::write(
+            root.join(format!("組件 kit{i:02} {}.lrs", "Ω".repeat(45))),
+            &bytes,
+        )
+        .unwrap();
+    }
+    let mut w = TestWindow::with_state(State::new(None, None));
+    w.until(|s| !s.session.loading());
+    w.rt.state
+        .m
+        .host
+        .libraries
+        .directories
+        .push(root.to_string_lossy().into_owned());
+    w.act(A::File(F::ManageLibraries));
+    w.until(|s| !s.session.loading());
+    assert!(w.rt.a11y_json().contains("This project has no libraries."));
+    w.click("browse");
+    w.until(|s| !s.session.loading());
+    assert!(matches!(&w.rt.state.panels.host,Some(H::Libraries(m)) if m.visible().len()==WINDOW));
+    for language in Language::ALL {
+        for (size, ui_scale, density, theme) in [
+            (
+                (720., 480.),
+                UiScale::P150,
+                Density::Comfortable,
+                ThemeMode::Dark,
+            ),
+            (
+                (1280., 800.),
+                UiScale::P100,
+                Density::Comfortable,
+                ThemeMode::Light,
+            ),
+            (
+                (1600., 1000.),
+                UiScale::P80,
+                Density::Compact,
+                ThemeMode::Dark,
+            ),
+        ] {
+            w.rt.update(|s, _| {
+                s.m.apply_settings(slew_editor::Settings {
+                    language,
+                    ui_scale,
+                    density,
+                    theme,
+                    reduce_motion: true,
+                    ..Default::default()
+                })
+            });
+            w.rt.set_viewport(size, 1.);
+            w.frame(None);
+            w.dialog_shell(&[]);
+            for key in ["browse", "install", "nextPage", "add"] {
+                w.compact_dialog_action(key);
+            }
+            let [x, y, width, height] = w.rt.presented("dialog").unwrap().0;
+            for key in ["librarySearch", "install", "nextPage", "browseList"] {
+                let [left, top, wide, tall] = w.rt.presented(key).unwrap().0;
+                assert!(
+                    left >= x
+                        && top >= y
+                        && left + wide <= x + width + 0.5
+                        && top + tall <= y + height + 0.5
+                        && tall > 10.,
+                    "{key} {size:?} {language:?}: {:?}",
+                    [left, top, wide, tall]
+                );
+            }
+            assert!(
+                w.rt.a11y_json()
+                    .contains(language.translate("Configured directory"))
+            );
+        }
+    }
+    w.rt.update(|_, tx| tx.scroll_to_instant("browseList", 0., 300.));
+    w.frame(None);
+    w.frame(None);
+    assert!(matches!(&w.rt.state.panels.host,Some(H::Libraries(m)) if m.scroll()>250.));
+    w.click("projectLibraries");
+    w.until(|s| !s.session.loading());
+    w.click("browse");
+    w.until(|s| !s.session.loading());
+    w.frame(None);
+    assert!(matches!(&w.rt.state.panels.host,Some(H::Libraries(m)) if m.scroll()>250.));
+    w.click("nextPage");
+    w.frame(None);
+    assert!(
+        matches!(&w.rt.state.panels.host, Some(H::Libraries(m)) if m.visible().len()==3 && m.first()==WINDOW && m.scroll()==0.)
+    );
+    w.replace("librarySearch", "模块 kit00");
+    w.frame(None);
+    assert!(
+        matches!(&w.rt.state.panels.host, Some(H::Libraries(m)) if m.first()==0 && m.match_count()==1)
+    );
+    w.click("clearLibrarySearch");
+    assert!(matches!(&w.rt.state.panels.host, Some(H::Libraries(m)) if m.query().is_empty()));
+    w.click("dismiss");
+    w.close();
+}
+
+#[test]
 fn library_and_bundle_dialogs_keep_canvas_focus_and_native_picker_continuations() {
     use slew_app::dialogs::bundle::Bundle;
     let temp = Temp::new();
@@ -161,6 +274,9 @@ fn library_and_bundle_dialogs_keep_canvas_focus_and_native_picker_continuations(
     source.main_circuit_mut().name = "Reusable".into();
     source.main_circuit_mut().circuit.agent_ids.circuit = Some(901);
     let path = root.join("Parts.lrs");
+    let decoy = root.join("Alternate.lrs");
+    fs::write(&decoy, slew_file::serialize_native(&source).unwrap()).unwrap();
+    fs::write(root.join("broken.lrs"), "invalid").unwrap();
     fs::write(&path, slew_file::serialize_native(&source).unwrap()).unwrap();
     let mut w = TestWindow::with_state(State::new(None, None));
     w.until(|s| !s.session.loading());
@@ -184,12 +300,69 @@ fn library_and_bundle_dialogs_keep_canvas_focus_and_native_picker_continuations(
     w.until(|s| !s.session.loading());
     w.dialog_shell(&[]);
     w.compact_dialog_action("install");
-    assert!(w.rt.a11y_json().contains("Reusable"));
+    let text = w.rt.a11y_json();
+    for value in [
+        "Reusable",
+        "Browse libraries",
+        "Configured directory",
+        "Invalid library",
+    ] {
+        assert!(text.contains(value), "{value}");
+    }
+    let [x, y, width, _] = w.rt.presented("librarySearch").unwrap().0;
+    assert!(x + width < close_x && y < tab_y);
+    w.key(
+        Key::Text("f".into()),
+        Mods {
+            ctrl: true,
+            cmd: true,
+            ..Mods::NONE
+        },
+    );
+    assert!(w.rt.state.edit == Some(Edit::Panel(Input::LibraryQuery)));
+    w.key(Key::Text("PARTS Reusable".into()), Mods::NONE);
+    w.key(Key::Enter, Mods::NONE);
+    assert!(w.rt.state.m.project().circuit_libraries.is_empty());
+    assert!(!w.rt.state.session.loading());
+    assert!(w.rt.a11y_json().contains("Clear search"));
+    w.key(Key::Tab, Mods::NONE);
+    w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("projectLibraries")));
+    w.key(
+        Key::Tab,
+        Mods {
+            shift: true,
+            ..Mods::NONE
+        },
+    );
+    assert!(w.rt.state.edit == Some(Edit::Panel(Input::LibraryQuery)));
+    w.click("install");
+    w.frame(None);
+    assert_eq!(w.rt.file_dialog().unwrap().0, Open);
+    answer(&mut w, None);
+    assert!(
+        matches!(&w.rt.state.panels.host,Some(H::Libraries(m)) if m.query()=="PARTS Reusable" && m.list_key()==Some("browseList") && m.match_count()==1)
+    );
+    w.compact_dialog_action("add");
     w.click("add");
+    assert!(matches!(&w.rt.state.panels.host,Some(H::Libraries(m)) if m.query()=="PARTS Reusable"));
     w.until(|s| !s.session.loading());
     w.dialog_shell(&[]);
+    assert!(
+        matches!(&w.rt.state.panels.host,Some(H::Libraries(m)) if m.query()=="PARTS Reusable" && m.notice.as_ref().unwrap().contains("Added Parts"))
+    );
+    assert_eq!(w.rt.state.m.project().circuit_libraries[0].id, "parts");
+    w.replace("librarySearch", "unmatched 你好");
+    assert!(w.rt.a11y_json().contains("No matching libraries."));
+    assert!(w.rt.presented("add").is_none());
+    w.compact_dialog_action("clearMatches");
+    w.click("clearMatches");
+    assert!(w.rt.presented("add").is_some());
+    w.replace("librarySearch", "PARTS");
     w.click("projectLibraries");
     w.until(|s| !s.session.loading());
+    assert!(
+        matches!(&w.rt.state.panels.host,Some(H::Libraries(m)) if m.query()=="PARTS" && m.match_count()==1)
+    );
     let original = w.rt.state.m.project().clone();
     let bytes = fs::read(&path).unwrap();
     source.main_circuit_mut().name = "Version two".into();
@@ -215,7 +388,22 @@ fn library_and_bundle_dialogs_keep_canvas_focus_and_native_picker_continuations(
         assert_eq!(w.rt.state.m.project(), &original);
     }
     fs::write(&path, bytes).unwrap();
-    w.click("dismiss");
+    w.key(
+        Key::Command('f'),
+        Mods {
+            ctrl: true,
+            cmd: true,
+            ..Mods::NONE
+        },
+    );
+    w.rt.ime(Ime::Preedit("测".into(), None, vec![]));
+    w.key(Key::Escape, Mods::NONE);
+    assert!(matches!(&w.rt.state.panels.host,Some(H::Libraries(m)) if m.query()=="PARTS"));
+    w.rt.ime(Ime::Disabled);
+    w.key(Key::Escape, Mods::NONE);
+    assert!(matches!(&w.rt.state.panels.host,Some(H::Libraries(m)) if m.query().is_empty()));
+    w.key(Key::Escape, Mods::NONE);
+    assert!(w.rt.state.panels.host.is_none());
     w.frame(None);
     let id =
         w.rt.state

@@ -421,6 +421,10 @@ impl Files {
         let Some(mut dialog) = self.dialog.take() else {
             return;
         };
+        if !dialog.accepts_view(&view) {
+            self.dialog = Some(dialog);
+            return;
+        }
         dialog.accept_edits(view);
         if dialog.is_image() {
             self.respond_to_image(dialog, response, preferences, workspace.circuit_name());
@@ -465,6 +469,16 @@ impl Files {
                     self.dialog = Some(Dialog::Plugins(resolution))
                 }
                 Dialog::BundlePicker(_, transfer) => self.dialog = Some(Dialog::Bundle(transfer)),
+                Dialog::Libraries(manager) => {
+                    if self.mutation_pending() {
+                        self.dialog = Some(Dialog::Libraries(manager));
+                    } else {
+                        self.cancel_load();
+                        // Dismissing a post-import scan must not leave newly
+                        // required modules out of the simulation registry.
+                        self.sync_sources(workspace, sim);
+                    }
+                }
                 Dialog::LibraryPicker(_, manager, _) => {
                     self.dialog = Some(Dialog::Libraries(manager))
                 }
@@ -487,6 +501,7 @@ impl Files {
             (Dialog::Libraries(manager), Response::Library(op)) => {
                 self.manage(manager, op, None, workspace, sim)
             }
+            (d @ Dialog::Libraries(_), _) => self.dialog = Some(d),
             (Dialog::LibraryPicker(_, manager, op), Response::Pick(path)) => {
                 self.manage(manager, op, Some(path), workspace, sim)
             }

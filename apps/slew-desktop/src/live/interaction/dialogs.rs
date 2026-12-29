@@ -134,7 +134,37 @@ impl Live {
                 key(rt, Key::End);
             }
             39 => key(rt, Key::Escape),
-            40 => return self.complete(rt),
+            40 => act(rt, Action::File(FileAction::ManageLibraries)),
+            41 => {
+                present(rt, "projectList");
+                click(rt, "browse");
+            }
+            42 => {
+                present(rt, "librarySearch");
+                key(rt, Key::Command('f'));
+            }
+            43 => key(rt, Key::Text("counter".into())),
+            44 => {
+                if rt.state.session.loading() {
+                    return false;
+                }
+                present(rt, "browseList");
+                present(rt, "install");
+                assert!(
+                    matches!(&rt.state.panels.host, Some(HostDialog::Libraries(m)) if m.query() == "counter")
+                );
+                key(rt, Key::Escape);
+            }
+            45 => {
+                assert!(
+                    matches!(&rt.state.panels.host, Some(HostDialog::Libraries(m)) if m.query().is_empty())
+                );
+                key(rt, Key::Escape);
+            }
+            46 => {
+                assert!(rt.state.panels.host.is_none());
+                return self.complete(rt);
+            }
             _ => unreachable!(),
         }
         true

@@ -1,5 +1,5 @@
 use super::*;
-use slew_app::dialogs::libraries::{Kind, Manager, Op, Page, Status};
+use slew_app::dialogs::libraries::{Busy, Manager, Op, Page, WINDOW, origin_label};
 use slew_editor::{
     libraries::{LibraryPin, LibraryUpdatePreview},
     tf,
@@ -9,191 +9,300 @@ fn control(s: &State, t: Theme, caption: &str, key: &str, op: Op) -> El {
     event(s, t, tr(caption), key, E::Respond(R::Library(op)))
 }
 
-pub(super) fn manager(s: &State, t: Theme, m: &Manager) -> DialogSpec {
-    let mut body = stack();
-    let mut panes = stack();
-    if !matches!(m.page, Page::Preview { .. }) {
-        let mut tabs = line().flex_wrap().key("tabs");
-        for (key, name, op, on) in [
-            (
-                "projectLibraries",
-                "Project Libraries",
-                Op::Project,
-                matches!(m.page, Page::Project(_)),
-            ),
-            (
-                "browse",
-                "Browse Global & Bundled Libraries",
-                Op::Browse,
-                matches!(m.page, Page::Browse(_)),
-            ),
-        ] {
-            let mut tab = control(s, t, name, key, op);
-            if on {
-                tab = tab.fill(t.selected);
-            }
-            tabs = tabs.child(tab);
-        }
-        let tool = if matches!(m.page, Page::Project(_)) {
-            control(s, t, "Check Updates", "checkUpdates", Op::Check)
-        } else {
-            control(s, t, "Install Library File…", "install", Op::Install)
-        };
-        panes = panes.child(tabs.child(el().grow(1.)).child(tool));
+fn search(s: &State, t: Theme, m: &Manager, width: f32) -> (f32, El) {
+    let width = width.min(300. * t.scale);
+    let side = t.row.max(28.);
+    // Register the clear action before the text stop so Tab from the
+    // field enters the tabs, even while a query is present.
+    let clear = (!m.query().is_empty()).then(|| {
+        control(s, t, "×", "clearLibrarySearch", Op::ClearSearch)
+            .label(tr("Clear search"))
+            .help(tr("Clear search"))
+            .px(0.)
+            .size(side, side)
+    });
+    let mut tools = row()
+        .key("librarySearchTools")
+        .center_y()
+        .gap(6.)
+        .child(input(
+            s,
+            t,
+            I::LibraryQuery,
+            m.query(),
+            "librarySearch",
+            (width - side - 6.).max(0.),
+        ));
+    if let Some(clear) = clear {
+        tools = tools.child(clear);
     }
-    if let Some(notice) = &m.notice {
-        body = body.child(label(t, notice).key("notice").wrap().color(t.accent_text));
-    }
-    let card = |i| {
-        stack()
-            .key(format!("library{i}"))
-            .padding(10.)
-            .radius(7.)
-            .border(1., t.card_border)
-    };
-    match &m.page {
+    (width, tools)
+}
+
+fn badge(t: Theme, key: &str, caption: &str) -> El {
+    row()
+        .key(key)
+        .fill(t.hover)
+        .radius(6.)
+        .px(8.)
+        .py(4.)
+        .child(label(t, tr(caption)).color(t.accent_text))
+}
+
+fn item(s: &State, t: Theme, m: &Manager, i: usize) -> El {
+    let (token, kind, name, origin, path, status, error, circuits, actions) = match &m.page {
         Page::Project(rows) => {
-            if rows.is_empty() {
-                body = body.child(label(t, tr("This project has no libraries.")).key("empty"));
-            }
-            for (i, r) in rows.iter().enumerate() {
-                let title = if r.name == r.id {
-                    r.id.clone()
-                } else {
-                    format!("{} · {}", r.name, r.id)
-                };
-                let mut item = card(i).child(
-                    line()
-                        .key("title")
-                        .child(
-                            label(t, tr(r.kind.label()))
-                                .key("kind")
-                                .color(t.text_secondary),
-                        )
-                        .child(
-                            label(t, title)
-                                .key("name")
-                                .grow(1.)
-                                .min_w(0.)
-                                .shrink()
-                                .wrap(),
-                        )
-                        .child(label(t, &r.version).key("version"))
-                        .child(
-                            row()
-                                .key("status")
-                                .fill(t.hover)
-                                .radius(6.)
-                                .px(8.)
-                                .py(4.)
-                                .child(label(t, tr(r.status.label())).color(t.accent_text)),
-                        ),
-                );
-                if let Some(error) = &r.error {
-                    item = item.child(label(t, error).key("reason").wrap());
-                }
-                let mut actions = line().flex_wrap().key("actions");
-                if r.status == Status::UpdateAvailable {
-                    actions =
-                        actions.child(control(s, t, "Preview & Update", "preview", Op::Preview(i)));
-                }
-                if matches!(
-                    r.status,
-                    Status::Missing | Status::Offline | Status::Mismatch
-                ) {
-                    actions = actions.child(control(s, t, "Relink…", "relink", Op::Relink(i)));
-                }
-                if r.kind == Kind::Circuit {
-                    actions = actions.child(control(s, t, "Detach", "detach", Op::Detach(i)));
-                }
-                if r.kind == Kind::Circuit || r.status != Status::Synced {
-                    item = item.child(actions);
-                }
-                body = body.child(item);
-            }
+            let r = &rows[i];
+            let name = if r.name == r.id {
+                format!("{} · {}", r.name, r.version)
+            } else {
+                format!("{} · {} {}", r.name, r.id, r.version)
+            };
+            (
+                r.token,
+                r.kind,
+                name,
+                r.origin(),
+                &r.path,
+                r.status.label(),
+                &r.error,
+                &r.circuits,
+                r.actions().collect::<Vec<_>>(),
+            )
         }
         Page::Browse(rows) => {
-            if rows.is_empty() {
-                let empty = tr(
-                    "No libraries found. Add a directory in Settings or install a library file.",
-                );
-                body = body.child(label(t, empty).key("empty").wrap());
-            }
-            for (i, r) in rows.iter().enumerate() {
-                let mut header = line()
-                    .key("title")
-                    .child(
-                        label(t, tr(r.kind.label()))
-                            .key("kind")
-                            .color(t.text_secondary),
-                    )
-                    .child(
-                        label(t, &r.title)
-                            .key("name")
-                            .grow(1.)
-                            .min_w(0.)
-                            .shrink()
-                            .wrap(),
-                    );
-                if r.error.is_none() {
-                    header = header.child(control(s, t, "Add to Project", "add", Op::Add(i)));
-                }
-                let mut item = card(i).child(header).child(
-                    label(t, r.path.to_string_lossy())
-                        .key("path")
-                        .color(t.text_secondary)
-                        .wrap(),
-                );
-                if let Some(error) = &r.error {
-                    item = item.child(label(t, error).key("error").wrap());
-                }
-                if !r.circuits.is_empty() {
-                    item = item.child(
-                        label(t, tf!("Public circuits · {}", r.circuits.join(", ")))
-                            .key("exports")
-                            .wrap(),
-                    );
-                }
-                body = body.child(item);
-            }
+            let r = &rows[i];
+            let (status, actions) = if r.error.is_none() {
+                ("Available", vec![Op::Add(r.token)])
+            } else {
+                ("Invalid library", vec![])
+            };
+            (
+                r.token,
+                r.kind,
+                r.title.clone(),
+                r.authority.origin,
+                &r.path,
+                status,
+                &r.error,
+                &r.circuits,
+                actions,
+            )
         }
-        Page::Preview { name, diff, .. } => {
-            body = body.child(preview_changes(s, t, name, diff));
-        }
+        Page::Preview { .. } => unreachable!(),
+    };
+    let mut card = stack().child(
+        line()
+            .key("title")
+            .flex_wrap()
+            .child(
+                label(t, tr(kind.label()))
+                    .key("kind")
+                    .color(t.text_secondary),
+            )
+            .child(
+                label(t, name)
+                    .key("name")
+                    .grow(1.)
+                    .min_w(0.)
+                    .max_w_full()
+                    .shrink()
+                    .wrap(),
+            )
+            .child(badge(t, "origin", origin_label(origin)))
+            .child(badge(t, "status", status)),
+    );
+    if !path.as_os_str().is_empty() {
+        card = card.child(
+            label(t, path.to_string_lossy())
+                .key("path")
+                .color(t.text_secondary)
+                .wrap(),
+        );
     }
-    if matches!(m.page, Page::Preview { .. }) {
+    if !circuits.is_empty() {
+        card = card.child(
+            label(t, tf!("Public circuits · {}", circuits.join(", ")))
+                .key("exports")
+                .wrap(),
+        );
+    }
+    if let Some(error) = error {
+        card = card.child(label(t, error).key("error").color(t.danger).wrap());
+    }
+    if !actions.is_empty() {
+        card = card.child(
+            action_row(
+                t,
+                actions.into_iter().map(|op| {
+                    let (caption, key) = match op {
+                        Op::Preview(_) => ("Preview & Update", "preview"),
+                        Op::Relink(_) => ("Relink…", "relink"),
+                        Op::Detach(_) => ("Detach", "detach"),
+                        Op::Add(_) => ("Add to Project", "add"),
+                        _ => unreachable!(),
+                    };
+                    control(s, t, caption, key, op)
+                }),
+            )
+            .key("actions"),
+        );
+    }
+    dialog::card(t, &token.widget_key(), card)
+}
+
+fn tabs(s: &State, t: Theme, m: &Manager) -> El {
+    let project = matches!(m.page, Page::Project(_));
+    let mut tabs = line().flex_wrap().key("tabs");
+    for (key, name, op, on) in [
+        (
+            "projectLibraries",
+            "Project Libraries",
+            Op::Project,
+            project,
+        ),
+        ("browse", "Browse libraries", Op::Browse, !project),
+    ] {
+        let mut tab = control(s, t, name, key, op);
+        if on {
+            tab = tab.fill(t.selected);
+        }
+        tabs = tabs.child(tab);
+    }
+    let tool = if project {
+        control(s, t, "Check Updates", "checkUpdates", Op::Check)
+    } else {
+        control(s, t, "Install Library File…", "install", Op::Install)
+    };
+    tabs.child(el().grow(1.)).child(tool)
+}
+
+fn feedback(t: Theme, m: &Manager) -> El {
+    let mut notes = stack().key("libraryFeedback");
+    if let Some(notice) = &m.notice {
+        notes = notes.child(label(t, notice).key("notice").wrap().color(t.accent_text));
+    }
+    if let Some(error) = &m.scan_error {
+        notes = notes.child(
+            label(t, tf!("Library scan failed. {}", error))
+                .key("scanError")
+                .wrap()
+                .color(t.danger),
+        );
+    }
+    notes.max_h(80.).scroll(ScrollSpec::default())
+}
+
+pub(super) fn manager(s: &State, t: Theme, m: &Manager, viewport: [f32; 2]) -> DialogSpec {
+    if let Page::Preview { name, diff, .. } = &m.page {
         let mut actions = footer(
             vec![],
             response("Apply Update", "applyUpdate", R::Library(Op::Apply)),
         );
         actions.leading = Some(control(s, t, "Back", "back", Op::Project));
-        page(
+        let mut body = stack();
+        if m.notice.is_some() {
+            body = body.child(feedback(t, m));
+        }
+        if m.busy.is_some() {
+            body = body.child(label(t, tr("Preparing library…")).key("busy"));
+        }
+        return page(
             "libraryPreview",
             SizeClass::Libraries,
             "Preview & Update",
-            Body::Scroll(body),
+            Body::Scroll(body.child(preview_changes(s, t, name, diff))),
             Some(actions),
-        )
-    } else {
-        let list = if matches!(m.page, Page::Project(_)) {
-            "projectList"
-        } else {
-            "browseList"
-        };
-        panes = panes.child(
-            body.key(list)
-                .grow(1.)
-                .min_h(0.)
-                .scroll(ScrollSpec::default()),
         );
-        page(
-            "libraries",
-            SizeClass::Libraries,
-            "Manage Libraries…",
-            Body::Panes(panes.key("libraries")),
-            None,
-        )
     }
+    let list = m.list_key().unwrap();
+    let tools = search(
+        s,
+        t,
+        m,
+        SizeClass::Libraries.layout(t, viewport).inner_width,
+    );
+    let mut panes = stack().key("libraries").child(tabs(s, t, m));
+    let info = match m.busy {
+        Some(Busy::Scanning) => tr("Scanning libraries…").into(),
+        Some(Busy::Installing) => tr("Installing library…").into(),
+        Some(Busy::Preparing) => tr("Preparing library…").into(),
+        None => tf!("{} of {} libraries", m.match_count(), m.total()),
+    };
+    let mut status = line()
+        .key("libraryStatus")
+        .flex_wrap()
+        .child(label(t, info).key("matchCount").color(t.text_secondary));
+    if m.match_count() > WINDOW {
+        status = status.child(
+            label(
+                t,
+                tf!(
+                    "{}–{} of {}",
+                    m.first() + 1,
+                    m.first() + m.visible().len(),
+                    m.match_count()
+                ),
+            )
+            .key("range"),
+        );
+        if m.first() > 0 {
+            status = status.child(control(s, t, "Previous page", "previousPage", Op::Previous));
+        }
+        if m.first() + WINDOW < m.match_count() {
+            status = status.child(control(s, t, "Next page", "nextPage", Op::Next));
+        }
+    }
+    if !m.query().is_empty() && (m.notice.is_some() || m.match_count() == 0) {
+        status = status.child(el().grow(1.)).child(control(
+            s,
+            t,
+            "Clear search",
+            "clearMatches",
+            Op::ClearMatches,
+        ));
+    }
+    panes = panes.child(status);
+    if m.notice.is_some() || m.scan_error.is_some() {
+        panes = panes.child(feedback(t, m));
+    }
+    let mut body = stack()
+        .key(list)
+        .grow(1.)
+        .min_h(0.)
+        .scroll(ScrollSpec::default())
+        .on_scroll_offset_state(move |s: &mut State, pos, tx| {
+            if let Some(H::Libraries(m)) = &mut s.panels.host
+                && m.list_key() == Some(list)
+                && s.shell.library_scroll.is_none()
+                && m.busy.is_none()
+            {
+                m.scrolled(pos.offset[1]);
+            }
+            tx.live_only();
+        });
+    if m.busy.is_none() && m.match_count() == 0 && (m.scan_error.is_none() || m.total() > 0) {
+        let message = if m.total() > 0 {
+            "No matching libraries."
+        } else if matches!(m.page, Page::Project(_)) {
+            "This project has no libraries."
+        } else {
+            "No libraries found. Add a directory in Settings or install a library file."
+        };
+        body = body.child(label(t, tr(message)).key("empty").wrap());
+    }
+    for &i in m.visible() {
+        body = body.child(item(s, t, m, i));
+    }
+    let mut spec = page(
+        "libraries",
+        SizeClass::Libraries,
+        "Manage Libraries…",
+        Body::Panes(panes.child(body)),
+        None,
+    );
+    spec.header_tools = Some(tools);
+    spec
 }
 
 fn point(p: Option<slew_core::Point>) -> String {

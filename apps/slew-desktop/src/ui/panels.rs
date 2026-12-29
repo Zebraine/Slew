@@ -455,7 +455,7 @@ fn preview(s: &State, t: Theme, v: &slew_app::dialogs::ExportPreview) -> DialogS
         )),
     )
 }
-fn host(s: &State, t: Theme, d: &H) -> DialogSpec {
+fn host(s: &State, t: Theme, d: &H, viewport: [f32; 2]) -> DialogSpec {
     let mut c = stack();
     let (key, title, actions) = match d {
         H::Picker(p)
@@ -464,7 +464,7 @@ fn host(s: &State, t: Theme, d: &H) -> DialogSpec {
         | H::PluginImportPicker { picker: p, .. } => return picker_view(s, t, p),
         H::ExportPreview(v) => return preview(s, t, v),
         H::Bundle(b) => return bundle::panel(s, t, b),
-        H::Libraries(m) => return libraries::manager(s, t, m),
+        H::Libraries(m) => return libraries::manager(s, t, m, viewport),
         H::Plugins(rows) => {
             for (i, row) in rows.iter().enumerate() {
                 c = c
@@ -778,7 +778,7 @@ fn options(s: &State, t: Theme) -> El {
 }
 pub(super) fn spec(s: &State, t: Theme, viewport: [f32; 2]) -> DialogSpec {
     if let Some(d) = &s.panels.host {
-        return host(s, t, d);
+        return host(s, t, d, viewport);
     }
     if let Some(m) = &s.shell.modal {
         return modal(s, t, m);

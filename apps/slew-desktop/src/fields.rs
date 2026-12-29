@@ -142,6 +142,7 @@ pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32)
     }
     let placeholder = tr(match edit {
         Edit::Search | Edit::Catalogue => "Search",
+        Edit::Panel(Input::LibraryQuery) => "Search libraries…",
         Edit::Ports => "Search ports",
         Edit::Panel(Input::Variable(_)) => "Variable name",
         Edit::Panel(Input::Path) => "File name or full path",
@@ -216,7 +217,7 @@ pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32)
         })
         .on_submit(|s: &mut State, tx| s.submit(tx));
     input = match edit {
-        Edit::Search => input.max_len(256),
+        Edit::Search | Edit::Panel(Input::LibraryQuery) => input.max_len(256),
         Edit::Text(_, limit, _) => input.max_len(limit),
         _ => input,
     };
@@ -352,6 +353,40 @@ impl State {
             && (matches!(e.key, Key::Command('f' | 'F'))
                 || ((e.mods.cmd || !crate::MAC && e.mods.ctrl)
                     && matches!(&e.key, Key::Text(v) if v.eq_ignore_ascii_case("f"))));
+        if let Some(HostDialog::Libraries(manager)) = &self.panels.host
+            && manager.list_key().is_some()
+        {
+            let edit = Edit::Panel(Input::LibraryQuery);
+            if find {
+                let query = manager.query().to_owned();
+                self.begin(edit, query);
+                tx.focus("librarySearch", true);
+                return true;
+            }
+            if e.key == Key::Escape && (self.edit == Some(edit) || !manager.query().is_empty()) {
+                if self.edit == Some(edit)
+                    && self
+                        .fields
+                        .model(edit)
+                        .is_some_and(|m| m.preedit().is_some())
+                {
+                    return false;
+                }
+                self.edit = None;
+                self.typed(edit, "");
+                tx.blur();
+                return true;
+            }
+            if self.edit == Some(edit)
+                && e.key == Key::Enter
+                && self
+                    .fields
+                    .model(edit)
+                    .is_none_or(|m| m.preedit().is_none())
+            {
+                return true;
+            }
+        }
         if find && !self.blocked() && self.placement.is_none() && !self.m.editor.simulation.typing()
         {
             if self.edit != Some(Edit::Catalogue) && self.finish_field() {

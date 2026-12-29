@@ -165,10 +165,25 @@ impl Dialog {
         }
     }
 
+    pub(super) fn accepts_view(&self, view: &HostDialog) -> bool {
+        match (self, view) {
+            (Self::Libraries(current), HostDialog::Libraries(view)) => {
+                current.stamp == view.stamp
+                    && current.busy == view.busy
+                    && current.list_key() == view.list_key()
+            }
+            (Self::Libraries(_), _) | (_, HostDialog::Libraries(_)) => false,
+            _ => true,
+        }
+    }
+
     pub(super) fn accept_edits(&mut self, view: HostDialog) {
         match (self, view) {
             (Self::ExportPreview(saved), HostDialog::ExportPreview(edited)) => {
                 *saved = Some(edited)
+            }
+            (Self::Libraries(manager), HostDialog::Libraries(edited)) => {
+                manager.retain_view(&edited)
             }
             (Self::Picker(p), HostDialog::Picker(edited)) => *p = edited,
             (Self::Plugins(resolution), HostDialog::Plugins(rows)) => {
@@ -177,6 +192,8 @@ impl Dialog {
                         row.location = edit.location;
                         row.loaded = None;
                         row.found = None;
+                        row.authority = None;
+                        row.digest = None;
                         row.from_directory = false;
                         // No loaded module and no check result means unverified.
                         row.error = None;

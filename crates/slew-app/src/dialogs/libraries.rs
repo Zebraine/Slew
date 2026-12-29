@@ -1,20 +1,68 @@
-//! Library manager presentation. Only the file worker resolves paths and reads modules.
+//! Only the file worker builds the index. The host edits a small view over
+//! immutable rows and sends opaque tokens back to the authoritative session.
 use slew_editor::libraries::LibraryUpdatePreview;
-use std::path::PathBuf;
+pub use slew_file::libraries::{Authority, Origin};
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    path::PathBuf,
+    sync::Arc,
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stamp {
+    pub session_id: u64,
+    pub scan_token: u64,
+    pub(crate) revision: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowToken {
+    stamp: Stamp,
+    key: u64,
+}
+impl RowToken {
+    pub(crate) fn new(stamp: Stamp, identity: impl Hash) -> Self {
+        let mut hash = DefaultHasher::new();
+        identity.hash(&mut hash);
+        Self {
+            stamp,
+            key: hash.finish(),
+        }
+    }
+
+    /// Presentation keys survive reordering. Commands additionally require
+    /// an exact stamp and a unique match, including in case of a collision.
+    pub fn widget_key(self) -> String {
+        format!("library-{}-{:016x}", self.stamp.session_id, self.key)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
     Project,
     Browse,
     Check,
-    Preview(usize),
+    Preview(RowToken),
     Apply,
-    Detach(usize),
-    Relink(usize),
+    Detach(RowToken),
+    Relink(RowToken),
     Install,
-    Add(usize),
+    Add(RowToken),
+    ClearSearch,
+    ClearMatches,
+    Previous,
+    Next,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+impl Op {
+    pub fn row(self) -> Option<RowToken> {
+        match self {
+            Self::Preview(t) | Self::Detach(t) | Self::Relink(t) | Self::Add(t) => Some(t),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Circuit,
     Plugin,
@@ -25,6 +73,16 @@ impl Kind {
             Self::Circuit => "Circuit",
             Self::Plugin => "Plugin",
         }
+    }
+}
+pub fn origin_label(origin: Origin) -> &'static str {
+    match origin {
+        Origin::Project => "Project",
+        Origin::UserStore => "User store",
+        Origin::ConfiguredDirectory => "Configured directory",
+        Origin::Bundled => "Bundled",
+        Origin::SavedFallback => "Saved fallback",
+        Origin::LegacyFallback => "Legacy fallback",
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,39 +104,265 @@ impl Status {
         }
     }
 }
-#[derive(Clone)]
 pub struct Dependency {
+    pub token: RowToken,
     pub kind: Kind,
     pub id: String,
     pub name: String,
     pub version: String,
     pub status: Status,
     pub error: Option<String>,
+    pub authority: Option<Authority>,
+    pub path: PathBuf,
+    pub circuits: Vec<String>,
+    pub(crate) resolved_digest: Option<String>,
+    pub(crate) index: String,
 }
-#[derive(Clone)]
+impl Dependency {
+    pub fn origin(&self) -> Origin {
+        self.authority
+            .as_ref()
+            .map_or(Origin::Project, |a| a.origin)
+    }
+    pub fn actions(&self) -> impl Iterator<Item = Op> {
+        [
+            (self.status == Status::UpdateAvailable).then_some(Op::Preview(self.token)),
+            matches!(
+                self.status,
+                Status::Missing | Status::Offline | Status::Mismatch
+            )
+            .then_some(Op::Relink(self.token)),
+            (self.kind == Kind::Circuit).then_some(Op::Detach(self.token)),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
 pub struct Available {
+    pub token: RowToken,
+    pub authority: Authority,
     pub kind: Kind,
     pub path: PathBuf,
     pub title: String,
     pub circuits: Vec<String>,
     pub error: Option<String>,
     pub(crate) digest: String,
+    pub(crate) index: String,
 }
 
 #[derive(Clone)]
 pub enum Page {
-    Project(Vec<Dependency>),
-    Browse(Vec<Available>),
+    Project(Arc<[Dependency]>),
+    Browse(Arc<[Available]>),
     Preview {
         id: String,
         name: String,
         digest: String,
-        diff: LibraryUpdatePreview,
+        diff: Arc<LibraryUpdatePreview>,
     },
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Busy {
+    Scanning,
+    Preparing,
+    Installing,
+}
+
+#[derive(Clone, Default)]
+struct Anchor {
+    first: usize,
+    offset: f32,
+    focus: Option<Op>,
+}
+
+#[derive(Clone, Default)]
+struct View {
+    query: String,
+    project: Anchor,
+    browse: Anchor,
+}
+
+pub const WINDOW: usize = 24;
 #[derive(Clone)]
 pub struct Manager {
+    pub stamp: Stamp,
     pub page: Page,
     pub notice: Option<String>,
-    pub(crate) revision: u64,
+    pub scan_error: Option<String>,
+    pub busy: Option<Busy>,
+    view: View,
+    matches: Vec<usize>,
+}
+impl Manager {
+    pub(crate) fn new(session_id: u64) -> Self {
+        Self {
+            stamp: Stamp {
+                session_id,
+                ..Default::default()
+            },
+            page: Page::Project(Default::default()),
+            notice: None,
+            scan_error: None,
+            busy: None,
+            view: View::default(),
+            matches: vec![],
+        }
+    }
+    pub fn query(&self) -> &str {
+        &self.view.query
+    }
+    pub fn search(&mut self, query: &str) {
+        if self.view.query != query {
+            self.view = View {
+                query: query.into(),
+                ..Default::default()
+            };
+            self.filter();
+        }
+    }
+    pub fn list_key(&self) -> Option<&'static str> {
+        match self.page {
+            Page::Project(_) => Some("projectList"),
+            Page::Browse(_) => Some("browseList"),
+            Page::Preview { .. } => None,
+        }
+    }
+    fn anchor(&self) -> &Anchor {
+        if matches!(self.page, Page::Browse(_)) {
+            &self.view.browse
+        } else {
+            &self.view.project
+        }
+    }
+    fn anchor_mut(&mut self) -> &mut Anchor {
+        if matches!(self.page, Page::Browse(_)) {
+            &mut self.view.browse
+        } else {
+            &mut self.view.project
+        }
+    }
+    pub fn scroll(&self) -> f32 {
+        self.anchor().offset
+    }
+    pub fn scrolled(&mut self, offset: f32) {
+        self.anchor_mut().offset = offset;
+    }
+    pub fn select(&mut self, op: Op) {
+        self.anchor_mut().focus = Some(op);
+    }
+    pub fn match_count(&self) -> usize {
+        self.matches.len()
+    }
+    pub fn total(&self) -> usize {
+        match &self.page {
+            Page::Project(rows) => rows.len(),
+            Page::Browse(rows) => rows.len(),
+            Page::Preview { .. } => 0,
+        }
+    }
+    pub fn first(&self) -> usize {
+        self.anchor().first
+    }
+    pub fn visible(&self) -> &[usize] {
+        let first = self.first().min(self.matches.len());
+        &self.matches[first..(first + WINDOW).min(self.matches.len())]
+    }
+    pub(crate) fn turn(&mut self, next: bool) {
+        let i = self.first();
+        let first = if next {
+            i + WINDOW
+        } else {
+            i.saturating_sub(WINDOW)
+        };
+        if first < self.matches.len() {
+            *self.anchor_mut() = Anchor {
+                first,
+                ..Default::default()
+            };
+        }
+    }
+    pub(crate) fn show(&mut self, page: Page) {
+        self.page = page;
+        self.filter();
+    }
+    /// Merge only edits, including ones typed while the worker was running.
+    pub fn retain_view(&mut self, edited: &Self) {
+        if self.stamp.session_id == edited.stamp.session_id {
+            self.view.clone_from(&edited.view);
+            self.filter();
+        }
+    }
+    fn filter(&mut self) {
+        let query = self.view.query.trim().to_lowercase();
+        let terms: Vec<_> = query.split_whitespace().collect();
+        let accepts = |index: &str| terms.iter().all(|term| index.contains(term));
+        self.matches.clear();
+        match &self.page {
+            Page::Project(rows) => self.matches.extend(
+                rows.iter()
+                    .enumerate()
+                    .filter_map(|(i, r)| accepts(&r.index).then_some(i)),
+            ),
+            Page::Browse(rows) => self.matches.extend(
+                rows.iter()
+                    .enumerate()
+                    .filter_map(|(i, r)| accepts(&r.index).then_some(i)),
+            ),
+            Page::Preview { .. } => return,
+        }
+        if self.busy.is_none() && self.first() >= self.matches.len() {
+            self.anchor_mut().first = self.matches.len().saturating_sub(1) / WINDOW * WINDOW;
+        }
+    }
+    pub fn enabled(&self, op: Op) -> bool {
+        match op {
+            Op::ClearSearch | Op::ClearMatches => true,
+            Op::Browse | Op::Project | Op::Check => {
+                matches!(self.busy, None | Some(Busy::Scanning))
+            }
+            _ => self.busy.is_none(),
+        }
+    }
+    /// Rebind keyboard focus by identity only. Never dispatch a re-bound
+    /// command on behalf of a stale click.
+    pub fn focus(&self) -> Option<Op> {
+        let op = self.anchor().focus?;
+        if self.busy.is_some() || self.list_key().is_none() {
+            return None;
+        }
+        let Some(target) = op.row() else {
+            return Some(op);
+        };
+        for &i in self.visible() {
+            match &self.page {
+                Page::Project(rows) if rows[i].token.key == target.key => {
+                    return rows[i]
+                        .actions()
+                        .find(|a| std::mem::discriminant(a) == std::mem::discriminant(&op))
+                        .or_else(|| rows[i].actions().next());
+                }
+                Page::Browse(rows)
+                    if rows[i].token.key == target.key && rows[i].error.is_none() =>
+                {
+                    return Some(Op::Add(rows[i].token));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+    pub(crate) fn unique<'a, T>(
+        &self,
+        token: RowToken,
+        rows: &'a [T],
+        id: impl Fn(&T) -> RowToken,
+    ) -> Option<&'a T> {
+        if token.stamp != self.stamp {
+            return None;
+        }
+        let mut found = rows.iter().enumerate().filter(|(_, row)| id(row) == token);
+        let (index, row) = found.next()?;
+        (found.next().is_none() && self.visible().contains(&index)).then_some(row)
+    }
 }

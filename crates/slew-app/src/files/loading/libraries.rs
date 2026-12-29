@@ -1,5 +1,6 @@
+mod index;
 use super::*;
-use crate::dialogs::libraries::{Available, Dependency, Kind, Manager, Op, Page, Status};
+use crate::dialogs::libraries::{Busy, Kind, Manager, Op, Page, RowToken, Stamp, Status};
 use slew_core::CircuitLibrarySource;
 use slew_editor::libraries::{LibraryStatus, preview_library_update};
 use slew_file::libraries::{self, InstallError, inspect_circuit_library, resolve_circuit_library};
@@ -8,80 +9,16 @@ const CHANGED: &str = "The library changed. Check updates and review it again.";
 const OFFLINE: &str = "The library source is offline. The embedded circuits are still available.";
 
 pub(super) enum Outcome {
-    Show(Manager, Option<Box<Resolution>>),
+    Show(Page, Option<Box<Resolution>>, Option<String>),
+    Installed(String),
     Import(CircuitLibrarySource, Box<Project>),
     Relink(CircuitLibrarySource),
+    Plugin(Box<Resolution>, Vec<PluginSource>, String),
     Review(
         CircuitLibrarySource,
         Box<libraries::ResolvedCircuitLibrary>,
         bool,
     ),
-}
-
-fn checked(
-    source: &CircuitLibrarySource,
-    project: &Project,
-    paths: &LibrarySearchPaths,
-) -> Dependency {
-    let (status, error) = match resolve_circuit_library(source, paths) {
-        Err(_) => (Status::Offline, None),
-        Ok(hit) => match preview_library_update(project, &source.id, &hit.project, &hit.sha256) {
-            Ok(diff) if diff.status == LibraryStatus::Synced => (Status::Synced, None),
-            Ok(_) => (Status::UpdateAvailable, None),
-            Err(message) => (Status::Mismatch, Some(tr(&message).into())),
-        },
-    };
-    Dependency {
-        kind: Kind::Circuit,
-        id: source.id.clone(),
-        name: source.name.clone(),
-        version: source.content_sha256.chars().take(12).collect(),
-        status,
-        error,
-    }
-}
-
-fn discover(path: PathBuf) -> Available {
-    let native = Mode::NativeLibrary.accepts(&path);
-    let result = if native {
-        inspect_circuit_library(&path)
-            .map(|lib| {
-                (
-                    lib.source.name,
-                    lib.source.content_sha256,
-                    lib.circuits.into_iter().map(|c| c.name).collect::<Vec<_>>(),
-                )
-            })
-            .map_err(|e| e.to_string())
-    } else {
-        slew_plugin::store::inspect_wasm_library(&path).map(|(m, digest, _)| {
-            (
-                format!("{} · {} {}", m.name, m.id, m.version),
-                digest,
-                vec![],
-            )
-        })
-    };
-    let mut row = Available {
-        kind: if native { Kind::Circuit } else { Kind::Plugin },
-        path,
-        title: String::new(),
-        circuits: vec![],
-        error: None,
-        digest: String::new(),
-    };
-    match result {
-        Ok((title, digest, circuits)) => {
-            if native && circuits.is_empty() {
-                row.error = Some(tr("No public circuits.").into());
-            }
-            row.title = title;
-            row.digest = digest;
-            row.circuits = circuits;
-        }
-        Err(e) => row.error = Some(tr(&e).into()),
-    }
-    row
 }
 
 fn bind_source(source: CircuitLibrarySource, path: &Path, base: &Path) -> CircuitLibrarySource {
@@ -93,98 +30,121 @@ fn bind_source(source: CircuitLibrarySource, path: &Path, base: &Path) -> Circui
 
 impl Files {
     pub(in crate::files) fn scan_project(&mut self, w: &mut Workspace, sim: &mut impl Host) {
-        self.scan_project_with(w, sim, None);
+        self.loading.session_id += 1;
+        self.dialog = Some(Dialog::Libraries(Box::new(Manager::new(
+            self.loading.session_id,
+        ))));
+        self.refresh_manager(false, None, w, sim);
     }
-    fn scan_project_with(
+
+    fn manager_mut(&mut self) -> &mut Manager {
+        let Some(Dialog::Libraries(manager)) = &mut self.dialog else {
+            unreachable!("mounted manager")
+        };
+        manager
+    }
+
+    pub(super) fn begin_manager(&mut self, phase: Busy) -> Resume {
+        let m = self.manager_mut();
+        m.busy = Some(phase);
+        Resume::Manager(m.stamp, phase)
+    }
+
+    pub(super) fn manager_error(&mut self, error: String) {
+        let m = self.manager_mut();
+        if m.busy.take() == Some(Busy::Scanning) {
+            m.scan_error = Some(error);
+            m.show(match m.page {
+                Page::Browse(_) => Page::Browse(Default::default()),
+                _ => Page::Project(Default::default()),
+            });
+        } else {
+            m.notice = Some(error);
+        }
+    }
+
+    pub(super) fn refresh_manager(
         &mut self,
+        browse: bool,
+        notice: Option<String>,
         w: &mut Workspace,
         sim: &mut impl Host,
-        notice: Option<String>,
     ) {
-        let project = w.project().clone();
-        let revision = w.document_revision();
-        let base = plugins::base(self.storage.path.as_deref());
+        let m = self.manager_mut();
+        m.stamp.revision = w.document_revision();
+        m.stamp.scan_token += 1;
+        let stamp = m.stamp;
+        if notice.is_some() {
+            m.notice = notice;
+        }
+        m.scan_error = None;
+        m.busy = Some(Busy::Scanning);
+        if browse && !matches!(m.page, Page::Browse(_)) {
+            m.show(Page::Browse(Default::default()));
+        } else if !browse && !matches!(m.page, Page::Project(_)) {
+            m.show(Page::Project(Default::default()));
+        }
+        let sync_plugins = self.active_sources != w.project().plugin_sources;
+        let project = (!browse || sync_plugins).then(|| w.project().clone());
+        let document = self.storage.path.clone();
         let library_base = self.storage.library_base.clone();
-        let sync_plugins = self.active_sources != project.plugin_sources;
-        self.schedule(w, sim, Resume::None, move |mut sources, cancel| {
-            sources.paths.project_dir = library_base;
-            let mut rows = vec![];
-            for source in &project.circuit_libraries {
-                cancel.check()?;
-                rows.push(checked(source, &project, &sources.paths));
-            }
-            let resolution = sources.resolve(&project, base, vec![], cancel)?;
-            for row in &resolution.rows {
-                rows.push(Dependency {
-                    kind: Kind::Plugin,
-                    id: row.source.plugin.clone(),
-                    name: row.loaded.as_ref().map_or_else(
-                        || row.source.plugin.clone(),
-                        |lib| lib.manifest().name.clone(),
-                    ),
-                    version: row.source.version.clone(),
-                    status: if row.loaded.is_some() {
-                        Status::Synced
-                    } else if row.mismatch {
-                        Status::Mismatch
-                    } else {
-                        Status::Missing
-                    },
-                    error: row.error.clone(),
-                });
-            }
-            Ok(Prepared::Manager(Outcome::Show(
-                Manager {
-                    revision,
-                    page: Page::Project(rows),
-                    notice,
-                },
-                sync_plugins.then(|| Box::new(resolution)),
-            )))
-        });
+        self.schedule(
+            w,
+            sim,
+            Resume::Manager(stamp, Busy::Scanning),
+            move |mut sources, cancel| {
+                let base = plugins::base(document.as_deref());
+                sources.paths.project_dir = library_base;
+                let result = if browse {
+                    let mut browse_paths = sources.paths.clone();
+                    browse_paths.legacy_fallback_dir = None;
+                    let discovery = libraries::discover(&browse_paths);
+                    let error = discovery
+                        .error
+                        .map(|(p, e)| format!("{} · {e}", p.display()));
+                    let mut rows = vec![];
+                    for file in discovery.files {
+                        cancel.check()?;
+                        rows.push(index::discover(stamp, file, &sources.loader));
+                    }
+                    let resolution = project
+                        .map(|p| sources.resolve(&p, base, vec![], cancel).map(Box::new))
+                        .transpose()?;
+                    Outcome::Show(Page::Browse(rows.into()), resolution, error)
+                } else {
+                    let project = project.expect("project scan");
+                    let mut rows = vec![];
+                    for source in &project.circuit_libraries {
+                        cancel.check()?;
+                        rows.push(index::circuit(stamp, source, &project, &sources.paths));
+                    }
+                    let resolution = sources.resolve(&project, base, vec![], cancel)?;
+                    for row in &resolution.rows {
+                        cancel.check()?;
+                        rows.push(index::plugin(stamp, row));
+                    }
+                    Outcome::Show(
+                        Page::Project(rows.into()),
+                        sync_plugins.then(|| Box::new(resolution)),
+                        None,
+                    )
+                };
+                Ok(Prepared::Manager(result))
+            },
+        );
     }
-    pub(super) fn browse(
-        &mut self,
-        w: &mut Workspace,
-        sim: &mut impl Host,
-        notice: Option<String>,
-    ) {
-        let project = w.project().clone();
-        let revision = w.document_revision();
-        let base = plugins::base(self.storage.path.as_deref());
-        let library_base = self.storage.library_base.clone();
-        let sync_plugins = self.active_sources != project.plugin_sources;
-        self.schedule(w, sim, Resume::None, move |mut sources, cancel| {
-            sources.paths.project_dir = library_base;
-            let mut browse_paths = sources.paths.clone();
-            browse_paths.legacy_fallback_dir = None;
-            let resolution = if sync_plugins {
-                Some(Box::new(sources.resolve(&project, base, vec![], cancel)?))
-            } else {
-                None
-            };
-            let mut rows = vec![];
-            for file in libraries::discover_library_files(&browse_paths) {
-                cancel.check()?;
-                rows.push(discover(file.path));
-            }
-            Ok(Prepared::Manager(Outcome::Show(
-                Manager {
-                    revision,
-                    page: Page::Browse(rows),
-                    notice,
-                },
-                resolution,
-            )))
-        });
-    }
-    fn library_picker(&mut self, manager: Box<Manager>, op: Op, mode: Mode) {
+
+    fn library_picker(&mut self, op: Op, mode: Mode) {
+        let Some(Dialog::Libraries(manager)) = self.dialog.take() else {
+            unreachable!()
+        };
         self.dialog = Some(Dialog::LibraryPicker(
             Picker::new(mode, self.directory.clone(), ""),
             manager,
             op,
         ));
     }
+
     pub(in crate::files) fn manage(
         &mut self,
         manager: Box<Manager>,
@@ -193,46 +153,96 @@ impl Files {
         w: &mut Workspace,
         sim: &mut impl Host,
     ) {
-        if manager.revision != w.document_revision() {
-            self.error(tr("The project changed. Reopen Manage Libraries.").into());
+        let enabled = manager.enabled(op);
+        self.dialog = Some(Dialog::Libraries(manager));
+        if !enabled {
             return;
         }
-        let base = self
-            .storage
-            .library_base
-            .clone()
-            .unwrap_or_else(|| plugins::base(self.storage.path.as_deref()));
-        match (&manager.page, op) {
-            (_, Op::Project | Op::Check) => self.scan_project(w, sim),
-            (_, Op::Browse) => self.browse(w, sim, None),
-            (_, Op::Install) => {
-                let Some(path) = pick else {
-                    return self.library_picker(manager, op, Mode::InstallLibrary);
-                };
-                let Some(dir) = w.library_paths().user_dir else {
-                    return self.error(tr("User configuration directory is unavailable.").into());
-                };
-                let notice = match crate::install_library_file(&path, &dir, false) {
-                    Ok(r) if r.changed => tf!("Library installed at {}", r.path.display()),
-                    Ok(r) => tf!("Already installed at {}", r.path.display()),
-                    Err(InstallError::Conflict(path)) => {
-                        tf!("A different library already exists at {}.", path.display())
-                    }
-                    Err(e) => tf!("Could not install library. {}", tr(&e.to_string())),
-                };
-                self.browse(w, sim, Some(notice))
+        if let Err(error) = self.manager_action(op, pick, w, sim) {
+            self.manager_error(tr(&error).into());
+        }
+    }
+
+    fn manager_action(
+        &mut self,
+        op: Op,
+        pick: Option<PathBuf>,
+        w: &mut Workspace,
+        sim: &mut impl Host,
+    ) -> Result<(), String> {
+        if matches!(op, Op::ClearSearch | Op::ClearMatches) {
+            self.manager_mut().search("");
+            return Ok(());
+        }
+        let base = self.storage.library_base.clone();
+        let document = self.storage.path.clone();
+        let m = self.manager_mut();
+        if m.stamp.revision != w.document_revision() {
+            return Err("The project changed. Reopen Manage Libraries.".into());
+        }
+        if let Some(token) = op.row() {
+            let valid = match &m.page {
+                Page::Project(rows) => m
+                    .unique(token, rows, |r| r.token)
+                    .is_some_and(|row| row.actions().any(|a| a == op)),
+                Page::Browse(rows) => {
+                    matches!(op, Op::Add(_))
+                        && m.unique(token, rows, |r| r.token)
+                            .is_some_and(|row| row.error.is_none())
+                }
+                Page::Preview { .. } => false,
+            };
+            if !valid {
+                return Err(CHANGED.into());
             }
-            (Page::Browse(rows), Op::Add(i)) => {
-                let Some(row) = rows.get(i).filter(|r| r.error.is_none()) else {
-                    return;
+            m.select(op);
+        }
+        match (&m.page, op) {
+            (_, Op::Next | Op::Previous) => m.turn(op == Op::Next),
+            (_, Op::Project | Op::Check | Op::Browse) => {
+                if op == Op::Check {
+                    m.select(op);
+                }
+                self.refresh_manager(op == Op::Browse, None, w, sim)
+            }
+            (Page::Browse(_), Op::Install) => {
+                m.select(op);
+                let Some(path) = pick else {
+                    self.library_picker(op, Mode::InstallLibrary);
+                    return Ok(());
                 };
+                let resume = self.begin_manager(Busy::Installing);
+                self.schedule(w, sim, resume, move |sources, _| {
+                    let dir = sources.paths.user_dir.ok_or_else(|| {
+                        tr("User configuration directory is unavailable.").to_owned()
+                    })?;
+                    let notice = match crate::install_library_file(&path, &dir, false) {
+                        Ok(r) if r.changed => tf!("Library installed at {}", r.path.display()),
+                        Ok(r) => tf!("Already installed at {}", r.path.display()),
+                        Err(InstallError::Conflict(path)) => {
+                            return Err(tf!(
+                                "A different library already exists at {}.",
+                                path.display()
+                            ));
+                        }
+                        Err(e) => {
+                            return Err(tf!("Could not install library. {}", tr(&e.to_string())));
+                        }
+                    };
+                    Ok(Prepared::Manager(Outcome::Installed(notice)))
+                });
+            }
+            (Page::Browse(rows), Op::Add(token)) => {
+                let row = m.unique(token, rows, |r| r.token).ok_or(CHANGED)?;
                 let path = row.path.clone();
                 let digest = row.digest.clone();
                 if row.kind == Kind::Plugin {
                     let notice = tf!("Added {} to project.", row.title);
                     self.load_plugin_checked(path, Some(digest), Some(notice), w, sim);
                 } else {
-                    self.schedule(w, sim, Resume::None, move |_, _| {
+                    let resume = self.begin_manager(Busy::Preparing);
+                    self.schedule(w, sim, resume, move |_, _| {
+                        let base = base.unwrap_or_else(|| plugins::base(document.as_deref()));
                         let lib = inspect_circuit_library(&path)
                             .map_err(|e| tr(&e.to_string()).to_owned())?;
                         if lib.source.content_sha256 != digest {
@@ -245,17 +255,61 @@ impl Files {
                     });
                 }
             }
-            (Page::Project(rows), Op::Relink(i)) => {
-                let Some(row) = rows.get(i) else { return };
-                if row.kind == Kind::Plugin {
-                    return self.repair(w, sim);
-                }
+            (Page::Project(rows), Op::Relink(token)) => {
+                let row = m.unique(token, rows, |r| r.token).ok_or(CHANGED)?;
                 let Some(path) = pick else {
-                    return self.library_picker(manager, op, Mode::NativeLibrary);
+                    let mode = if row.kind == Kind::Plugin {
+                        Mode::Plugin
+                    } else {
+                        Mode::NativeLibrary
+                    };
+                    self.library_picker(op, mode);
+                    return Ok(());
                 };
-                let Some(mut source) = w.project().circuit_libraries.get(i).cloned() else {
-                    return;
-                };
+                if row.kind == Kind::Plugin {
+                    let (id, version) = (row.id.clone(), row.version.clone());
+                    let mut project = w.project().clone();
+                    let resume = self.begin_manager(Busy::Preparing);
+                    self.schedule(w, sim, resume, move |sources, cancel| {
+                        let base = plugins::base(document.as_deref());
+                        let mut resolution = sources.resolve(&project, base, vec![], cancel)?;
+                        let i = resolution
+                            .rows
+                            .iter()
+                            .position(|r| r.source.plugin == id && r.source.version == version)
+                            .ok_or(CHANGED)?;
+                        resolution.rows[i].location = path.to_string_lossy().into_owned();
+                        resolution.recheck(Some(i), cancel);
+                        let checked = &resolution.rows[i];
+                        let path = checked.found.as_deref().ok_or_else(|| {
+                            checked.error.clone().unwrap_or_else(|| tr(CHANGED).into())
+                        })?;
+                        let source = plugins::located(&id, &version, path, &resolution.base);
+                        if let Some(old) = project
+                            .plugin_sources
+                            .iter_mut()
+                            .find(|s| s.plugin == id && s.version == version)
+                        {
+                            *old = source;
+                        } else {
+                            project.plugin_sources.push(source);
+                        }
+                        project.validate()?;
+                        Ok(Prepared::Manager(Outcome::Plugin(
+                            Box::new(resolution),
+                            project.plugin_sources,
+                            id,
+                        )))
+                    });
+                    return Ok(());
+                }
+                let mut source = w
+                    .project()
+                    .circuit_libraries
+                    .iter()
+                    .find(|s| s.id == row.id)
+                    .cloned()
+                    .ok_or(CHANGED)?;
                 let identities: Vec<_> = w
                     .project()
                     .circuits
@@ -264,7 +318,9 @@ impl Files {
                     .filter(|o| o.library_id == source.id && !o.transitive)
                     .map(|o| o.source_circuit_agent_id.clone())
                     .collect();
-                self.schedule(w, sim, Resume::None, move |_, _| {
+                let resume = self.begin_manager(Busy::Preparing);
+                self.schedule(w, sim, resume, move |_, _| {
+                    let base = base.unwrap_or_else(|| plugins::base(document.as_deref()));
                     let lib = inspect_circuit_library(&path)
                         .map_err(|e| tr(&e.to_string()).to_owned())?;
                     if source.content_sha256 != lib.source.content_sha256
@@ -285,59 +341,58 @@ impl Files {
                     ))))
                 });
             }
-            (Page::Project(rows), Op::Detach(i)) => {
-                let Some(row) = rows.get(i).filter(|r| r.kind == Kind::Circuit) else {
-                    return;
-                };
-                let name = row.name.clone();
-                match w.editor.detach_library(&row.id) {
-                    Ok(()) => {
-                        self.scan_project_with(w, sim, Some(tf!("Detached {}.", name)));
-                    }
-                    Err(e) => self.error(tr(&e).into()),
-                }
+            (Page::Project(rows), Op::Detach(token)) => {
+                let row = m.unique(token, rows, |r| r.token).ok_or(CHANGED)?;
+                w.editor.detach_library(&row.id)?;
+                let notice = tf!("Detached {}.", row.name);
+                self.refresh_manager(false, Some(notice), w, sim);
             }
-            (Page::Project(rows), Op::Preview(i)) => {
-                if let Some(row) = rows.get(i).filter(|r| r.status == Status::UpdateAvailable) {
-                    self.review(&row.id, None, w, sim);
-                }
+            (Page::Project(rows), Op::Preview(token)) => {
+                let row = m.unique(token, rows, |r| r.token).ok_or(CHANGED)?;
+                let id = row.id.clone();
+                let digest = row.resolved_digest.clone().ok_or(CHANGED)?;
+                self.review(&id, digest, false, w, sim)?;
             }
             (Page::Preview { id, digest, .. }, Op::Apply) => {
-                self.review(id, Some(digest.clone()), w, sim)
+                let (id, digest) = (id.clone(), digest.clone());
+                self.review(&id, digest, true, w, sim)?;
             }
-            _ => self.dialog = Some(Dialog::Libraries(manager)),
+            _ => return Err(CHANGED.into()),
         }
+        Ok(())
     }
+
     fn review(
         &mut self,
         id: &str,
-        expected: Option<String>,
+        expected: String,
+        apply: bool,
         w: &mut Workspace,
         sim: &mut impl Host,
-    ) {
-        let Some(source) = w
+    ) -> Result<(), String> {
+        let source = w
             .project()
             .circuit_libraries
             .iter()
             .find(|s| s.id == id)
             .cloned()
-        else {
-            return;
-        };
+            .ok_or(CHANGED)?;
         let base = self.storage.library_base.clone();
-        self.schedule(w, sim, Resume::None, move |mut sources, _| {
+        let resume = self.begin_manager(Busy::Preparing);
+        self.schedule(w, sim, resume, move |mut sources, _| {
             sources.paths.project_dir = base;
             let hit = resolve_circuit_library(&source, &sources.paths)
                 .map_err(|_| tr(OFFLINE).to_owned())?;
-            if expected.as_ref().is_some_and(|d| *d != hit.sha256) {
+            if expected != hit.sha256 {
                 return Err(tr(CHANGED).into());
             }
             Ok(Prepared::Manager(Outcome::Review(
                 source,
                 Box::new(hit),
-                expected.is_some(),
+                apply,
             )))
         });
+        Ok(())
     }
 
     pub(super) fn finish_manager(
@@ -347,26 +402,34 @@ impl Files {
         sim: &mut impl Host,
     ) -> Result<(), String> {
         match result {
-            Outcome::Show(manager, resolution) => {
+            Outcome::Show(page, resolution, error) => {
                 if let Some(resolution) = resolution {
                     self.activate_plugins(&resolution, w, sim);
                 }
-                if let Page::Project(rows) = &manager.page {
+                if let Page::Project(rows) = &page {
                     w.host.available_libraries = rows
                         .iter()
                         .filter(|r| r.kind == Kind::Circuit && r.status != Status::Offline)
                         .map(|r| r.id.clone())
                         .collect();
                 }
-                self.dialog = Some(Dialog::Libraries(Box::new(manager)));
+                let m = self.manager_mut();
+                m.busy = None;
+                m.scan_error = error;
+                m.show(page);
             }
+            Outcome::Installed(notice) => self.refresh_manager(true, Some(notice), w, sim),
             Outcome::Import(source, project) => {
                 let id = source.id.clone();
                 let name = source.name.clone();
                 w.editor.import_circuit_library(source, &project, &[])?;
                 w.host.available_libraries.insert(id);
-                self.browse(w, sim, Some(tf!("Added {} to project.", name)));
-                return Ok(());
+                self.refresh_manager(true, Some(tf!("Added {} to project.", name)), w, sim);
+            }
+            Outcome::Plugin(resolution, sources, name) => {
+                w.set_plugin_sources(sources);
+                self.activate_plugins(&resolution, w, sim);
+                self.refresh_manager(false, Some(tf!("Relinked {}.", name)), w, sim);
             }
             Outcome::Relink(source) => {
                 let before = w.editor.snapshot();
@@ -382,17 +445,14 @@ impl Files {
                 w.host.available_libraries.insert(source.id.clone());
                 *old = source;
                 w.editor.record(before);
-                self.scan_project_with(w, sim, Some(tf!("Relinked {}.", name)));
-                return Ok(());
+                self.refresh_manager(false, Some(tf!("Relinked {}.", name)), w, sim);
             }
             Outcome::Review(source, hit, apply) => {
                 if apply {
-                    let name = source.name.clone();
                     w.editor
                         .apply_library_update(&source.id, &hit.project, &hit.sha256, true)
                         .map_err(|e| e.to_string())?;
-                    self.scan_project_with(w, sim, Some(tf!("Updated {}.", name)));
-                    return Ok(());
+                    self.refresh_manager(false, Some(tf!("Updated {}.", source.name)), w, sim);
                 } else {
                     let diff =
                         w.editor
@@ -400,21 +460,17 @@ impl Files {
                     if diff.status == LibraryStatus::Synced {
                         return Err(CHANGED.into());
                     }
-                    let page = Page::Preview {
+                    let m = self.manager_mut();
+                    m.busy = None;
+                    m.show(Page::Preview {
                         id: source.id,
                         name: source.name,
                         digest: hit.sha256,
-                        diff,
-                    };
-                    self.dialog = Some(Dialog::Libraries(Box::new(Manager {
-                        revision: w.document_revision(),
-                        page,
-                        notice: None,
-                    })));
+                        diff: diff.into(),
+                    });
                 }
             }
         }
-        self.sync_sources(w, sim);
         Ok(())
     }
 }

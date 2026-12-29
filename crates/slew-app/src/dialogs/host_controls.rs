@@ -90,7 +90,7 @@ impl Ring {
                 | libraries::Op::Relink(i)
                 | libraries::Op::Detach(i)
                 | libraries::Op::Add(i),
-            )) => format!("library{i}"),
+            )) => i.widget_key(),
             _ => "dialog".into(),
         };
         Some((scope, key.clone()))

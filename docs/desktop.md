@@ -28,9 +28,11 @@ The left explorer separates circuits and components across its two tabs: **Proje
 
 ### Browse & Install
 
-1. Choose **Project → Manage Libraries…** or the **+** beside **Libraries** (on **Project**) or **Plugins** (on **Components**). Select **Browse Global & Bundled Libraries**.
+1. Choose **Project → Manage Libraries…** or the **+** beside **Libraries** (on **Project**) or **Plugins** (on **Components**). Select **Browse libraries**. Badges identify project neighbors, the user store, configured directories and bundled libraries.
 2. Choose **Install Library File…** at the top right to copy a validated `.lrs` or `.wasm` file into your user store. Slew reuses an identical file and reports a conflict if the contents differ. Install any required Wasm files separately.
-3. Choose **Add to Project** on a listed library. The manager stays open and reports each result so you can add several libraries before clicking **Close** at the bottom right. A Wasm module registers its tools under **Components → Plugins**. A circuit library adds read-only snapshots of all public exports, including the helpers they need, under **Project → Libraries**. Transitive helpers stay hidden from the explorer and public exports.
+3. Choose **Add to Project** on a listed library. The manager stays open and reports each result so you can add several libraries before closing with **×**. A Wasm module registers its tools under **Components → Plugins**. A circuit library adds read-only snapshots of all public exports, including the helpers they need, under **Project → Libraries**. Transitive helpers stay hidden from the explorer and public exports.
+
+Use **Ctrl+F** (**Cmd+F** on macOS) to search both tabs. Each word must occur somewhere in the library’s name, identity, status, origin, path, public circuits or tools. The search stays in place across updates and file selection. Press **Esc** to clear it.
 
 Drag a snapshot onto a local circuit to place an instance. Double-click its entry to inspect it. Its read-only banner offers **Detach to Local** to edit an independent copy, or **Open Source** to open the resolved library after handling any unsaved changes. To make all snapshots from one library editable together, choose **Detach** on its **Project Libraries** row.
 

@@ -33,6 +33,7 @@ pub struct DialogState {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Input {
     Query,
+    LibraryQuery,
     ViewZoom,
     ExportScale,
     ThemeColor(slew_editor::theme::ColorSlot),
@@ -114,6 +115,11 @@ impl DialogState {
     pub fn typing(&mut self, model: &mut WorkspaceState, field: Input, text: &str) {
         match field {
             Input::Query => self.settings.search(text),
+            Input::LibraryQuery => {
+                if let Some(HostDialog::Libraries(m)) = &mut self.host {
+                    m.search(text);
+                }
+            }
             Input::ViewZoom | Input::ExportScale => {
                 if let Some(HostDialog::ExportPreview(p)) = &mut self.host {
                     if field == Input::ExportScale {
@@ -192,6 +198,11 @@ impl DialogState {
             }
         }
         match event {
+            Event::Respond(Response::Library(op)) => match &self.host {
+                Some(HostDialog::Libraries(m)) => m.enabled(*op),
+                Some(HostDialog::Plugins(_)) => *op == libraries::Op::Project,
+                _ => false,
+            },
             Event::Picker(op) => self.picker().is_some_and(|p| p.enabled(op)),
             Event::Preview(preview::Op::ChoosePath) => {
                 matches!(&self.host, Some(HostDialog::ExportPreview(v)) if v.validate().is_ok())

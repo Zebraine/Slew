@@ -4,6 +4,7 @@ mod bundle;
 pub(super) use bundle::Transfer;
 mod libraries;
 use super::*;
+use crate::dialogs::libraries::{Busy, Stamp};
 use crate::{
     background::{Cancellation, LatestWorker},
     plugins,
@@ -19,10 +20,12 @@ use slew_plugin::Registry;
 pub(super) struct Loading {
     worker: Option<LatestWorker<Result<Prepared, String>>>,
     pending: Option<(u64, Resume)>,
+    session_id: u64,
 }
 
 // Preserve the continuation of a cancelled recovery or dependency dialog.
 enum Resume {
+    Manager(Stamp, Busy),
     None,
     Recovery(Option<PathBuf>),
     Warnings(Vec<String>),
@@ -187,13 +190,26 @@ impl Files {
             .is_some_and(LatestWorker::ready)
     }
 
+    // A publication may already have succeeded. Only scans can be replaced
+    // while their dialog is mounted, including after the worker has woken us.
+    pub(super) fn mutation_pending(&self) -> bool {
+        matches!(
+            self.loading.pending,
+            Some((_, Resume::Manager(_, Busy::Preparing | Busy::Installing)))
+        )
+    }
     pub fn cancel_load(&mut self) {
+        if self.mutation_pending() {
+            return;
+        }
+
         if let Some(worker) = &self.loading.worker {
             worker.cancel();
         }
         if let Some((_, resume)) = self.loading.pending.take() {
             match resume {
                 Resume::None => {}
+                Resume::Manager(..) => self.dialog = None,
                 Resume::Recovery(cli) => self.prompt_recovery(cli),
                 Resume::Warnings(warnings) => self.import_warnings(warnings),
             }
@@ -212,6 +228,9 @@ impl Files {
         resume: Resume,
         prepare: impl FnOnce(Sources, &Cancellation) -> Result<Prepared, String> + Send + 'static,
     ) -> bool {
+        if self.mutation_pending() {
+            return false;
+        }
         let sources = Sources {
             loader: self.loader.clone(),
             paths: workspace.library_paths(),
@@ -237,8 +256,16 @@ impl Files {
             .loading
             .pending
             .as_ref()
-            .is_some_and(|(revision, _)| *revision != workspace.document_revision())
+            .is_some_and(|(revision, resume)| {
+                *revision != workspace.document_revision()
+                    && !matches!(resume, Resume::Manager(_, Busy::Installing))
+            })
         {
+            if self.mutation_pending() {
+                // A prepared document edit has no side effects before commit.
+                self.loading.pending = None;
+                self.dialog = None;
+            }
             self.cancel_load();
             return true;
         }
@@ -266,9 +293,16 @@ impl Files {
         let Some((_, resume)) = self.loading.pending.take() else {
             return false;
         };
+        if let Resume::Manager(stamp, phase) = resume
+            && !matches!(&self.dialog,Some(Dialog::Libraries(m)) if m.stamp == stamp && m.busy == Some(phase))
+        {
+            return false;
+        }
         match result {
             Err(error) => {
-                if let Resume::Recovery(cli) = resume {
+                if matches!(resume, Resume::Manager(..)) {
+                    self.manager_error(error);
+                } else if let Resume::Recovery(cli) = resume {
                     self.autosave.report(error);
                     self.prompt_recovery(cli);
                 } else {
@@ -287,7 +321,7 @@ impl Files {
             Ok(Prepared::Exported(path, bytes)) => self.publish_export(path, &bytes),
             Ok(Prepared::Manager(result)) => {
                 if let Err(e) = self.finish_manager(result, workspace, sim) {
-                    self.error(tr(&e).into());
+                    self.manager_error(tr(&e).into());
                     return false;
                 }
             }
@@ -319,7 +353,7 @@ impl Files {
                 sim.set_plugins(self.plugins.clone());
                 self.remember_parent(&path);
                 if let Some(notice) = reopen_notice {
-                    self.browse(workspace, sim, Some(notice));
+                    self.refresh_manager(true, Some(notice), workspace, sim);
                 }
             }
             Ok(Prepared::Refresh(resolution)) => {
@@ -592,7 +626,12 @@ impl Files {
         let mut project = workspace.project().clone();
         let mut registry = self.plugins.clone();
         let current = self.storage.path.clone();
-        self.schedule(workspace, sim, Resume::None, move |sources, cancel| {
+        let resume = if reopen_notice.is_some() {
+            self.begin_manager(Busy::Preparing)
+        } else {
+            Resume::None
+        };
+        self.schedule(workspace, sim, resume, move |sources, cancel| {
             let prepare = move |path: &Path| {
                 let bytes = storage::read_file(path, "Choose a regular .wasm file.")?;
                 cancel.check()?;
