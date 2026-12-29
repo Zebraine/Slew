@@ -324,7 +324,7 @@ impl Plan {
         }
         let watch = self.spec.watch.as_deref().unwrap_or(default_watch);
         if let Some(request) = &self.spec.explain_on_failure {
-            request.validate(&project, &runtime)?;
+            request.validate()?;
         }
         let mut bench = Bench {
             project: &project,

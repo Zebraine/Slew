@@ -27,11 +27,25 @@ pub struct Query {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum OnFailure {
     Enabled(bool),
-    Selected(Query),
-    Automatic(Options),
+    Configured {
+        #[serde(default, deserialize_with = "supplied")]
+        target: Option<Value>,
+        #[serde(default)]
+        selection: Selection,
+        #[serde(flatten)]
+        options: Options,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Selection {
+    #[default]
+    Strict,
+    FirstUnmatchedLeaf,
 }
 
 fn argument(field: &str, message: &str) -> Error {
@@ -154,16 +168,9 @@ impl Query {
 }
 
 impl OnFailure {
-    pub(super) fn validate(&self, project: &Project, rt: &Runtime) -> Result<()> {
-        match self {
-            Self::Selected(q) => {
-                q.options.select(project, rt, &q.target)?;
-            }
-            Self::Automatic(options) => {
-                options.validate()?;
-                Scope::resolve(project, &rt.sim, &options.path)?;
-            }
-            _ => (),
+    pub(super) fn validate(&self) -> Result<()> {
+        if let Self::Configured { options, .. } = self {
+            options.validate()?;
         }
         Ok(())
     }
@@ -175,40 +182,18 @@ impl OnFailure {
         failure: &mut Value,
         watch: &[Value],
     ) {
-        if matches!(self, Self::Enabled(false)) {
-            return;
-        }
-        let automatic;
-        let query = if let Self::Selected(query) = self {
-            query
-        } else {
-            let target = failure
-                .get("target")
-                .filter(|_| failure.get("address").is_none())
-                .or_else(|| {
-                    failure["deadline"]["leaves"]
-                        .as_array()?
-                        .iter()
-                        .find(|leaf| leaf["matched"] == false)?
-                        .get("predicate")?
-                        .get("target")
-                })
-                .or_else(|| {
-                    if watch.len() == 1 {
-                        watch.first()
-                    } else {
-                        None
-                    }
-                });
-            let Some(target) = target else {
-                failure["explanation_stop"] = "no_signal_target".into();
-                return;
-            };
-            let mut options = if let Self::Automatic(options) = self {
-                options.clone()
-            } else {
-                Options::default()
-            };
+        let (explicit, selection, mut options) = match self {
+            Self::Enabled(false) => return,
+            Self::Enabled(true) => (None, Selection::Strict, Options::default()),
+            Self::Configured {
+                target,
+                selection,
+                options,
+            } => (target.as_ref(), *selection, options.clone()),
+        };
+        let target = if let Some(target) = explicit {
+            target.clone()
+        } else if failure.get("address").is_none() && failure.get("target").is_some() {
             if options.bits.is_none()
                 && let Some(bits) = failure["differing_bits"]
                     .as_array()
@@ -220,14 +205,43 @@ impl OnFailure {
                         .collect(),
                 );
             }
-            automatic = Query {
-                target: target.clone(),
-                options,
-            };
-            &automatic
+            failure["target"].clone()
+        } else if let Some(leaves) = failure["deadline"]["leaves"].as_array() {
+            let unmatched: Vec<_> = leaves
+                .iter()
+                .enumerate()
+                .filter(|(_, leaf)| leaf["matched"] == false)
+                .map(|(index, leaf)| json!({"index":index,"target":leaf["predicate"]["target"]}))
+                .collect();
+            match unmatched.as_slice() {
+                [] => {
+                    failure["explanation_stop"] = "no_signal_target".into();
+                    return;
+                }
+                [first, rest @ ..]
+                    if rest.is_empty() || matches!(selection, Selection::FirstUnmatchedLeaf) =>
+                {
+                    first["target"].clone()
+                }
+                _ => {
+                    failure["explanation_stop"] = "ambiguous_deadline_leaves".into();
+                    failure["explanation_candidates"] = unmatched.into();
+                    return;
+                }
+            }
+        } else if let [only] = watch {
+            only.clone()
+        } else {
+            failure["explanation_stop"] = if watch.is_empty() {
+                "no_signal_target"
+            } else {
+                "ambiguous_watch_targets"
+            }
+            .into();
+            return;
         };
-        // Keep the primary failure even when automatic selection has no usable signal.
-        match query.execute(rt, project) {
+        // Resolve only after capturing the primary failure, even for an explicit target.
+        match (Query { target, options }).execute(rt, project) {
             Ok(graph) => failure["explanation"] = graph,
             Err(e) => failure["explanation_error"] = json!(e),
         }

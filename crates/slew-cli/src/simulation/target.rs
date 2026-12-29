@@ -245,6 +245,40 @@ impl Target {
     }
 }
 
+fn default_port(circuit: Id, component: &Component) -> Result<usize> {
+    let count = component.local_ports().len();
+    if count == 0 {
+        return Err(Error::new(
+            "invalid_target",
+            "Component has no signal ports.",
+        ));
+    }
+    if count == 1 {
+        return Ok(0);
+    }
+    let mut outputs = (0..count).filter(|&i| component.drives_port(i));
+    if !matches!(component.kind, Kind::Ram | Kind::Splitter)
+        && let Some(index) = outputs.next()
+        && outputs.next().is_none()
+    {
+        return Ok(index);
+    }
+    let candidates: Vec<_> = (0..count)
+        .map(|index| {
+            json!({
+                "index":index, "name":component.port_name(index),
+                "role":component.port_role(index), "bits":component.port_width(index),
+            })
+        })
+        .collect();
+    let mut error = Error::new(
+        "ambiguous_target",
+        "Specify a signal port by name or index.",
+    );
+    error.details = json!({"circuit":circuit,"component":component.id,"candidates":candidates});
+    Err(error)
+}
+
 pub(super) struct Port<'p> {
     pub(super) scope: Scope<'p>,
     pub(super) component: &'p Component,
@@ -276,9 +310,7 @@ impl<'p> Port<'p> {
                     })?
                     .1
             }
-            None => (0..component.local_ports().len())
-                .find(|&i| component.drives_port(i))
-                .unwrap_or(0),
+            None => default_port(scope.def.id, component)?,
         };
         if sim
             .view(&scope.path)

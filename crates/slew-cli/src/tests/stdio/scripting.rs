@@ -145,7 +145,7 @@ with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", m
         assert keyboard["label"] == "Keys" and keyboard["plugin"]["properties"]["capacity"] == "8"
         project.simulation.open()
         snapshot=project.simulation.state()
-        trace=project.simulation.explain("Keys", bits=[0])
+        trace=project.simulation.explain({"label":"Keys","port":"held"}, bits=[0])
         assert any(n["stop"]=="opaque_plugin" for n in trace["nodes"])
         assert project.simulation.state()==snapshot
         project.save()

@@ -843,8 +843,12 @@ def parity(original: sdk.Simulation, rebuilt: sdk.Simulation, main: Sheet) -> No
     if len(keys) != 85 or len(displays) != 16:
         raise ValueError("Unexpected dashboard signal inventory")
     status_indices = [keys.index(k) for k in (1916, 1918, 1925, 1927, 391, 608, 798)]
-    source: list[sdk.Watch] = list(keys)
-    target: list[sdk.Watch] = [main.moved.get(k, main.ids[k]) for k in keys]
+    # Terminal zero selects Q on counters and the first read bus on the register file.
+    source: list[sdk.Watch] = [{"id": k, "port": 0} for k in keys]
+    target: list[sdk.Watch] = [
+        {**main.moved[k], "port": 0} if k in main.moved else {"id": main.ids[k], "port": 0}
+        for k in keys
+    ]
     for k, i in displays:
         source.append({"id": k, "port": i})
         target.append({"id": main.ids[k], "port": i})

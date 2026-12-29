@@ -216,7 +216,7 @@ fn w8_paused_actions_keep_outputs_pending_and_guest_errors_can_be_reset() {
     let prior = s
         .call(
             "simulation_run",
-            json!({"ticks":0,"until":{"target":1,"op":"is_known"}}),
+            json!({"ticks":0,"until":{"target":{"id":1,"port":0},"op":"is_known"}}),
         )
         .unwrap_err();
     assert_eq!(prior.code, "invalid_state");
@@ -384,11 +384,15 @@ fn explain_missing_plugin_reports_the_committed_fault_and_stops() {
     s.call("simulation_open", json!({})).unwrap();
     let before = s.state();
     let graph = s
-        .call("simulation_explain", json!({"target":1,"bits":[0]}))
+        .call(
+            "simulation_explain",
+            json!({"target":{"id":1,"port":0},"bits":[0]}),
+        )
         .unwrap();
     let drive = &graph["nodes"][1];
     assert_eq!(drive["drive"], "E", "{graph}");
     assert_eq!(drive["finding"], "plugin_fault");
     assert_eq!(drive["stop"], "opaque_plugin");
+    assert!(drive["fault"].is_string());
     assert_eq!(s.state(), before);
 }

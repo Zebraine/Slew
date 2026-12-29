@@ -6,6 +6,7 @@ use slew_core::{Component, Gate, Kind, Point, Project};
 use std::{fs, path::Path};
 
 mod electrical;
+mod history;
 mod outcomes;
 
 fn open_project(bytes: &[u8]) -> Session {
@@ -345,7 +346,7 @@ fn breakpoints_use_every_settled_boundary_and_validate_before_ticking() {
     let run = s
         .call(
             "simulation_run",
-            json!({"ticks":10,"until":until,"watch":[" Clock ",2,probe],"sample_every":2}),
+            json!({"ticks":10,"until":until,"watch":[" Clock ",{"id":2,"port":"q"},probe],"sample_every":2}),
         )
         .unwrap();
     assert_eq!(run["stop_reason"], "condition_matched");

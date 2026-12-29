@@ -189,7 +189,7 @@ fn w8_plugin_fault_survives_test_batch_and_checkpoint_errors_until_restore() {
     let fault = &failure.details["fault"];
     assert_eq!(fault["reason"], "plugin");
     assert_eq!(fault["component"], 1);
-    for request in [json!({}), json!({"watch":[1]})] {
+    for request in [json!({}), json!({"watch":[{"id":1,"port":0}]})] {
         let result = s.call("simulation_state", request).unwrap();
         assert_eq!(result["fault"], *fault);
         assert_eq!(result["report"], failure.details["report"]);
