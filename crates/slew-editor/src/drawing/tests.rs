@@ -817,3 +817,43 @@ fn working_revision_invalidates_geometry_for_previews_transactions_and_navigatio
     editor.replace_document(Default::default(), Default::default());
     check(&editor);
 }
+
+#[test]
+fn b3_ram_window_starts_exactly_at_requested_word_and_stops_at_capacity() {
+    let mut ram = Component::new(Kind::Ram, Point::new(200, 100));
+    ram.memory.address_bits = 4;
+    ram.bits = 8;
+    let mut view = SimulationView::default();
+    view.ports.insert(
+        (ram.id, 1),
+        Arc::new(SignalView {
+            binary: "1101".into(),
+            text: "D".into(),
+            tone: SignalTone::High,
+        }),
+    );
+    let contents = view.memories.entry(ram.id).or_default();
+    for i in 0..16 {
+        contents.set(i, 0xA0 + i);
+    }
+    let words = |view: &SimulationView| {
+        let sink = RecordingCanvasSink::default();
+        memory::draw(&painter(&sink), &viewport(), &ram, Rgba8::WHITE, Some(view));
+        sink.take()
+            .into_iter()
+            .filter_map(|op| match op {
+                DrawOp::Text(t) if t.align == Align::RightCenter => Some(t.text),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(words(&view), ["AC", "AD", "AE", "AF"]);
+    view.memory_views.insert(ram.id, 0);
+    assert_eq!(
+        words(&view),
+        ["A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7"]
+    );
+    view.memory_views.insert(ram.id, 13);
+    assert_eq!(words(&view), ["AD", "AE", "AF"]);
+    assert_eq!(view.ports.get(&(ram.id, 1)).unwrap().binary, "1101");
+}

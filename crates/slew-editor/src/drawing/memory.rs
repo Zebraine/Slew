@@ -33,24 +33,43 @@ pub(super) fn draw(
     };
     let address = simulation
         .and_then(|s| s.ports.get(&(c.id, 1)))
-        .and_then(|s| u32::from_str_radix(&s.binary, 2).ok())
-        .unwrap_or(0);
-    let start = (address / 4) * 4;
-    for row in 0..4 {
-        let a = start + row;
+        .and_then(|s| u32::from_str_radix(&s.binary, 2).ok());
+    let window = simulation
+        .filter(|_| c.kind == Kind::Ram)
+        .and_then(|s| s.memory_views.get(&c.id).copied());
+    // Preserve the default zero highlight on an unknown port. An explicit
+    // window highlights only a known live address that falls inside it.
+    let (start, count, active) = match window {
+        Some(start) => (start, 8, address),
+        None => {
+            let address = address.unwrap_or(0);
+            ((address / 4) * 4, 4, Some(address))
+        }
+    };
+    let digits = c.memory.address_bits.div_ceil(4) + c.bits.div_ceil(4);
+    let size = if window.is_some() {
+        // Each column has 45 points for both hex fields and the gap.
+        (64.0 / f32::from(digits)).min(7.0)
+    } else {
+        7.0
+    };
+    for offset in 0..count {
+        let a = start + offset;
         if a >= c.memory_capacity() {
             break;
         }
-        let y = -18 + row as i32 * 11;
-        if a == address {
+        let y = -18 + (offset % 4) as i32 * 11;
+        let left = if offset < 4 { -120 } else { -65 };
+        let right = if window.is_some() { left + 45 } else { -20 };
+        if active == Some(a) {
             p.rect_filled(
-                RectF::from_min_max(at(-125, y - 5), at(-15, y + 5)),
+                RectF::from_min_max(at(left - 5, y - 5), at(right + 5, y + 5)),
                 1.0,
                 p.accent.selected,
             );
         }
         text(
-            -120,
+            left,
             y,
             Align::LeftCenter,
             format!(
@@ -58,7 +77,7 @@ pub(super) fn draw(
                 a,
                 width = c.memory.address_bits.div_ceil(4) as usize
             ),
-            7.0,
+            size,
         );
         let word = contents.map_or(0, |words| words.get(a));
         let word_color = if c.kind == Kind::Ram && contents.is_some() {
@@ -67,10 +86,10 @@ pub(super) fn draw(
             color
         };
         p.text(
-            at(-20, y),
+            at(right, y),
             Align::RightCenter,
             format!("{:0width$X}", word, width = c.bits.div_ceil(4) as usize),
-            Font::monospace(7.0 * z),
+            Font::monospace(size * z),
             word_color,
         );
     }

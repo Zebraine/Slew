@@ -121,6 +121,8 @@ pub struct SimulationView {
     pub matrices: BTreeMap<Id, Vec<Option<bool>>>,
     pub storage: BTreeMap<Id, SignalView>,
     pub memories: BTreeMap<Id, slew_core::MemoryContents>,
+    /// First word in a requested eight-word RAM view. The address port stays live.
+    pub memory_views: BTreeMap<Id, u32>,
     pub wires: SignalMap<Id>,
     pub ports: SignalMap<(Id, usize)>,
     pub inputs: BTreeMap<Id, InputValue>,
