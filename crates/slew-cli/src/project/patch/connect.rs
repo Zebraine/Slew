@@ -2,6 +2,7 @@
 pub(crate) mod bundle;
 use bundle::{Bundle, Lane};
 mod constraints;
+mod dangling;
 mod selective;
 use super::{Aliases, BatchIds, Reference, Scope, circuit, invalid};
 use crate::{
@@ -576,6 +577,7 @@ impl Options {
             change,
             &policy,
             &[input],
+            None,
             false,
             true,
             self.explain == Some(true),
@@ -916,6 +918,12 @@ fn apply_plan(
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Batch {
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    forbid_dangling: Option<bool>,
     #[serde(flatten)]
     avoidance: Avoidance,
     #[serde(
@@ -989,14 +997,19 @@ impl Batch {
         if inputs.is_empty() {
             return Err(field_error("nets", "Supply at least one net."));
         }
+        let mut policy = self.avoidance.resolve(self.policy.clone());
+        if let Some(forbid) = self.forbid_dangling {
+            policy.forbid_dangling = forbid;
+        }
         apply_inputs(
             project,
             owner,
             aliases,
             ids,
             change,
-            &self.avoidance.resolve(self.policy.clone()),
+            &policy,
             &inputs,
+            None,
             true,
             !matches!(self.order, Some(Order::Optimized)),
             self.explain == Some(true),
@@ -1036,6 +1049,7 @@ fn apply_inputs(
     change: &mut super::Change,
     policy: &RoutingPolicy,
     inputs: &[Input<'_>],
+    before: Option<dangling::Before>,
     batch: bool,
     ordered: bool,
     explain: bool,
@@ -1081,6 +1095,7 @@ fn apply_inputs(
         ids,
         change,
         Some(inputs),
+        before,
         batch,
         ordered,
         explain,
@@ -1115,7 +1130,7 @@ pub(super) fn batch(
     ordered: bool,
 ) -> Result<(Value, Value)> {
     plan_batch(
-        project, owner, requests, policy, ids, change, None, true, ordered, false,
+        project, owner, requests, policy, ids, change, None, None, true, ordered, false,
     )
 }
 
@@ -1128,6 +1143,7 @@ fn plan_batch(
     ids: &mut BatchIds,
     change: &mut super::Change,
     inputs: Option<&[Input<'_>]>,
+    before: Option<dangling::Before>,
     batch: bool,
     ordered: bool,
     explain: bool,
@@ -1164,6 +1180,11 @@ fn plan_batch(
         };
         route_error(e, owner, ports, guide)
     })?;
+    let before = match before {
+        Some(before) => before,
+        None => dangling::Before::capture(circuit, owner, ids)?,
+    };
+    let mut ends = std::collections::BTreeMap::new();
     let mut outcomes = Vec::new();
     let (mut wired, mut tunneled, mut already) = (0, 0, 0);
     let (mut wires, mut tunnels) = (0, 0);
@@ -1173,6 +1194,10 @@ fn plan_batch(
         change.value["routing_order"] = json!(order);
     }
     for (index, (request, mut net)) in requests.iter().zip(plan.nets).enumerate() {
+        for &(a, b) in &net.route.wires {
+            ends.entry(a).or_insert(index);
+            ends.entry(b).or_insert(index);
+        }
         let spine = std::mem::take(&mut net.route.spine);
         let route = apply_plan(
             project,
@@ -1228,9 +1253,34 @@ fn plan_batch(
         }
     }
     super::check_limits(project)?;
+    let mut added = Vec::new();
+    let c = &project.circuit(owner).unwrap().circuit;
+    let mut by_net = vec![vec![]; outcomes.len()];
+    let (normalized, additions) = before.additions(c, owner, ids)?;
+    for end in additions {
+        let [x, y] = end.point;
+        if let Some(&i) = ends.get(&slew_core::Point::new(x, y)) {
+            by_net[i].push(end.clone());
+            added.push(end);
+        }
+    }
+    for (i, new) in by_net.iter().enumerate() {
+        let forbid = inputs
+            .and_then(|inputs| inputs[i].controls.forbid_dangling)
+            .unwrap_or(policy.forbid_dangling);
+        if forbid && !new.is_empty() {
+            return Err(dangling::blocked(&normalized, owner, i, &requests[i], new));
+        }
+        outcomes[i]["new_dangling_ends"] = json!(new);
+        outcomes[i]["dangling_ends_added"] = new.len().into();
+    }
+    if inputs.is_some() {
+        change.value["new_dangling_ends"] = json!(added);
+        change.value["dangling_ends_added"] = added.len().into();
+    }
     Ok((
         Value::Array(outcomes),
-        json!({"routed_wire":wired,"routed_tunnel":tunneled,"already_connected":already,
+        json!({"dangling_ends_added":added.len(),"routed_wire":wired,"routed_tunnel":tunneled,"already_connected":already,
         "total_wires_added":wires,"total_tunnels_added":tunnels,"total_crossings":plan.total_crossings}),
     ))
 }

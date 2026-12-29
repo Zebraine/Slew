@@ -76,6 +76,12 @@ pub struct Disconnect {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reroute {
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    forbid_dangling: Option<bool>,
     #[serde(flatten)]
     avoidance: Avoidance,
     #[serde(flatten)]
@@ -489,6 +495,7 @@ impl Reroute {
         let overrides = self.overrides(&snapshot, project, aliases)?;
         snapshot.replay(change);
         let c = circuit(project, owner)?;
+        let mut before = dangling::Before::capture(c, owner, ids)?;
         snapshot.strip(c, ids, &mut change.value, self.replace_tunnels);
         let mut moved = vec![];
         let mut pin_edit = false;
@@ -516,6 +523,7 @@ impl Reroute {
         change.value["moved_components"] = moved.into();
         snapshot.check_placement(c)?;
         let frozen = c.wires.len();
+        before.frozen = frozen;
         let (routed, skipped): (Vec<_>, Vec<_>) = snapshot
             .order
             .iter()
@@ -543,14 +551,19 @@ impl Reroute {
                 }
             })
             .collect::<Vec<_>>();
+        let mut policy = self.avoidance.resolve(self.policy.clone());
+        if let Some(forbid) = self.forbid_dangling {
+            policy.forbid_dangling = forbid;
+        }
         apply_inputs(
             project,
             owner,
             aliases,
             ids,
             change,
-            &self.avoidance.resolve(self.policy.clone()),
+            &policy,
             &inputs,
+            Some(before),
             true,
             matches!(self.order, Order::Request),
             self.explain,

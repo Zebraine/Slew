@@ -31,6 +31,12 @@ pub struct Controls {
         deserialize_with = "crate::supplied",
         skip_serializing_if = "Option::is_none"
     )]
+    pub(super) forbid_dangling: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
     root: Option<Endpoint>,
     #[serde(
         default,

@@ -127,6 +127,8 @@ pub struct RoutingPolicy {
     pub avoid_labels: LabelAvoidance,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub keepouts: Vec<KeepoutRect>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub forbid_dangling: bool,
     pub zero_tunnel: bool,
     pub tunnel_policy: TunnelPolicy,
     pub preset: RoutingPreset,
@@ -160,6 +162,7 @@ impl Default for RoutingPolicy {
         Self {
             avoid_labels: LabelAvoidance::None,
             keepouts: vec![],
+            forbid_dangling: false,
             zero_tunnel: false,
             tunnel_policy: TunnelPolicy::default(),
             preset: RoutingPreset::default(),
