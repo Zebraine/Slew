@@ -131,17 +131,13 @@ fn cli_sweeps_and_finds_the_first_bad_lane() {
         json!({"tool":"project_open","arguments":{"path":path}}),
     )["session_id"];
     let file = path.to_str().unwrap();
-    let proof = super::command(&[
-        "sim",
-        "equiv",
-        file,
-        "--circuit-b",
-        "Other",
-        "--four-state-corners",
-        "false",
-    ]);
+    let proof = super::command(&["sim", "equivalence", file, "--circuit-b", "Other"]);
     assert_eq!(proof["vector_counts"]["binary"], 65536);
-    assert_eq!(proof["seed"], 1);
+    assert_eq!(proof["match"], "labels");
+    assert_eq!(proof["strategy"], "binary");
+    assert_eq!(proof["four_state_corners"], false);
+    assert_eq!(proof["vector_counts"]["corners"], 0);
+    assert!(proof.get("seed").is_none());
     assert_eq!(proof["pairings"]["inputs"][0]["b"], "A");
     assert_eq!(proof["counterexamples"], json!([]));
     let by_label = cli(
@@ -157,6 +153,8 @@ fn cli_sweeps_and_finds_the_first_bad_lane() {
         file,
         "--circuit",
         "Wire",
+        "--strategy",
+        "vectors",
         "--vectors",
         r#"[{"I":0},{"I":"X"},{"I":"E"}]"#,
         "--rows",
@@ -169,12 +167,10 @@ fn cli_sweeps_and_finds_the_first_bad_lane() {
     assert_eq!(abnormal["rows"][0]["inputs"]["I"], "X");
     let multi = super::command(&[
         "sim",
-        "equiv",
+        "equivalence",
         file,
         "--circuit-b",
         "Bug",
-        "--seed",
-        "89",
         "--match",
         "explicit",
         "--pin-map",
@@ -183,7 +179,7 @@ fn cli_sweeps_and_finds_the_first_bad_lane() {
         "3",
     ]);
     assert_eq!(multi["pairings"]["inputs"][0]["b"], "B");
-    assert_eq!(multi["seed"], 89);
+    assert_eq!(multi["match"], "explicit");
     assert_eq!(multi["counterexamples"].as_array().unwrap().len(), 3);
     assert_eq!(multi["counterexamples"][2]["vector_index"], 34);
     assert_eq!(
@@ -197,7 +193,7 @@ fn cli_sweeps_and_finds_the_first_bad_lane() {
     assert_eq!(multi["vector_counts"]["binary"], 35);
     assert_eq!(proof["proof"], "exhaustive", "{proof}");
     assert_eq!(proof["evaluated_vectors"], 65536);
-    let bad = super::command(&["sim", "equiv", file, file, "--circuit-b", "Bug"]);
+    let bad = super::command(&["sim", "equivalence", file, file, "--circuit-b", "Bug"]);
     assert_eq!(bad["equivalent"], false, "{bad}");
     assert_eq!(bad["proof"], "counterexample");
     assert_eq!(bad["evaluated_vectors"], 33);
@@ -211,7 +207,7 @@ fn cli_sweeps_and_finds_the_first_bad_lane() {
         file,
         "--fixed-inputs",
         r#"{"B":3}"#,
-        "--limit",
+        "--max-rows",
         "256",
     ]);
     assert_eq!(slice["free_input_bits"], 8);
@@ -227,6 +223,8 @@ fn cli_sweeps_and_finds_the_first_bad_lane() {
         file,
         "--circuit",
         &slice["circuit"]["id"].to_string(),
+        "--strategy",
+        "vectors",
         "--vectors",
         &json!([{(a_id):"0000000X","B":0},{"A":1,"B":"0000000E"}]).to_string(),
     ]);
@@ -235,7 +233,7 @@ fn cli_sweeps_and_finds_the_first_bad_lane() {
     for corners in [false, true] {
         let result = super::command(&[
             "sim",
-            "equiv",
+            "equivalence",
             file,
             "--circuit-a",
             "Wire",
@@ -254,17 +252,17 @@ fn cli_sweeps_and_finds_the_first_bad_lane() {
         ("simulation_truth_table", json!({}), "resource_limit"),
         (
             "simulation_truth_table",
-            json!({"vectors":[]}),
+            json!({"strategy":"vectors","vectors":[]}),
             "invalid_arguments",
         ),
         (
             "simulation_truth_table",
-            json!({"vectors":[{"A":1}]}),
+            json!({"strategy":"vectors","vectors":[{"A":1}]}),
             "invalid_arguments",
         ),
         (
             "simulation_truth_table",
-            json!({"vectors":[{"A":1,"B":0}],"fixed_inputs":{"A":1}}),
+            json!({"strategy":"vectors","vectors":[{"A":1,"B":0}],"fixed_inputs":{"A":1}}),
             "invalid_arguments",
         ),
         ("circuit_equivalence", json!({}), "invalid_arguments"),
@@ -287,7 +285,7 @@ fn cli_sweeps_and_finds_the_first_bad_lane() {
         ),
         (
             "circuit_equivalence",
-            json!({"circuit_b":"Other","samples":262145}),
+            json!({"circuit_b":"Other","strategy":"sampled","samples":262145}),
             "invalid_arguments",
         ),
     ] {
@@ -343,7 +341,7 @@ fn rooted_read_only_verification_and_sampling() {
     assert_eq!(data["rows"][53]["outputs"]["Sum"]["number"], 8);
     let path = "lumenOS/lumen_soc.lrs";
     let id = open(&mut client, path);
-    let args = json!({"session":id,"circuit_a":"ControlUnit","other_path":path,"circuit_b":"ControlUnit","samples":123,"seed":42});
+    let args = json!({"session":id,"circuit_a":"ControlUnit","other_path":path,"circuit_b":"ControlUnit","strategy":"sampled","four_state_corners":true,"samples":123,"seed":42});
     let proof = client.tool("circuit_equivalence", args);
     let data = &proof["data"];
     assert_eq!(data["proof"], "sampled", "{proof}");
@@ -372,7 +370,7 @@ fn a_rejected_table_releases_admission_and_preserves_the_simulation() {
     );
     let state = json!({"tool":"simulation_state","arguments":{"session":id}});
     let before = cli(&mut c, state.clone());
-    c.send(json!({"tool":"simulation_truth_table","arguments":{"session":id,"vectors":vec![json!({"A":5,"B":3});1024]}}));
+    c.send(json!({"tool":"simulation_truth_table","arguments":{"session":id,"strategy":"vectors","vectors":vec![json!({"A":5,"B":3});1024]}}));
     let error = c.read();
     assert_eq!(error["error"]["code"], "memory_limit");
     assert_eq!(error["error"]["details"]["category"], "batch");
@@ -384,4 +382,385 @@ fn a_rejected_table_releases_admission_and_preserves_the_simulation() {
     assert_eq!(table["rows"][0]["outputs"]["Sum"]["number"], 8);
     assert_eq!(cli(&mut c, state), before);
     c.finish();
+}
+
+fn verification_project() -> (Client, Value, std::path::PathBuf) {
+    let mut project = fixture();
+    for (name, labels) in [
+        ("Blank", ["", "B", "C"]),
+        ("Whitespace", ["  ", "B", "C"]),
+        ("Duplicate", ["A", "A", "C"]),
+        ("Both", ["A", "B", "B"]),
+        ("Named", ["A", "B", "C"]),
+    ] {
+        let id = project.add(name.into()).unwrap();
+        let c = &mut project.circuit_mut(id).unwrap().circuit;
+        pin(c, Point::ZERO, labels[0], 1, false);
+        pin(c, Point::new(0, 100), labels[1], 1, false);
+        pin(c, Point::ZERO, labels[2], 1, true);
+    }
+    for (name, bits, outputs) in [
+        ("Full", 18, 1),
+        ("Over", 19, 1),
+        ("Heavy", 18, 120),
+        ("Wide", 32, 1),
+    ] {
+        let id = project.add(name.into()).unwrap();
+        let c = &mut project.circuit_mut(id).unwrap().circuit;
+        pin(c, Point::ZERO, "A", bits, false);
+        if name == "Wide" {
+            pin(c, Point::new(0, 100), "B", 32, false);
+        }
+        for i in 0..outputs {
+            pin(c, Point::ZERO, &format!("Y{i}"), bits, true);
+        }
+    }
+    let path = std::env::temp_dir().join(format!(
+        "verification-{:016x}.lrs",
+        getrandom::u64().unwrap()
+    ));
+    std::fs::write(&path, super::memory_project::native(project)).unwrap();
+    let mut client = Client::start(&["serve"]);
+    let session = client.data("project_open", json!({"path":path}))["session_id"].take();
+    (client, session, path)
+}
+
+const EQUIVALENCE: &str = "circuit_equivalence";
+const TABLE: &str = "simulation_truth_table";
+
+#[test]
+fn w10_labels_never_fall_back_and_options_are_exclusive() {
+    let (mut c, id, path) = verification_project();
+    for name in ["Blank", "Whitespace", "Duplicate", "Both"] {
+        for (a, b) in [(name, name), (name, "Named"), ("Named", name)] {
+            let args = json!({"session":id,"circuit_a":a,"circuit_b":b,"plan_only":true});
+            let error = tool_error(&c.tool(EQUIVALENCE, args));
+            assert_eq!(error["code"], "interface_mismatch", "{a} vs {b}");
+            assert_eq!(error["details"]["match"], "labels");
+        }
+        let order = c.data(
+            EQUIVALENCE,
+            json!({"session":id,"circuit_a":name,"circuit_b":"Named","match":"order"}),
+        );
+        assert_eq!(order["match"], "order");
+        assert_eq!(order["equivalent"], true);
+    }
+    let explicit = c.data(
+        EQUIVALENCE,
+        json!({"session":id,"circuit_a":"Duplicate","circuit_b":"Named",
+        "match":"explicit","pin_map":{"1":"A","2":"B","C":"C"},"plan_only":true}),
+    );
+    assert_eq!(explicit["match"], "explicit");
+    assert_eq!(explicit["pairings"]["inputs"][1]["b"], "B");
+    for mut args in [
+        json!({"match":"auto"}),
+        json!({"match":"explicit"}),
+        json!({"pin_map":{}}),
+        json!({"match":"order","pin_map":{}}),
+        json!({"samples":1}),
+        json!({"seed":1}),
+        json!({"strategy":"sampled","vectors":[{"I":0}]}),
+        json!({"strategy":"sampled","samples":0}),
+        json!({"strategy":"sampled","samples":262145}),
+        json!({"strategy":"vectors","vectors":[{"I":0}],"samples":1}),
+        json!({"strategy":"vectors","vectors":[{"I":0}],"seed":0}),
+    ] {
+        args["session"] = id.clone();
+        args["circuit_a"] = "Wire".into();
+        args["circuit_b"] = "Wire".into();
+        assert_eq!(
+            tool_error(&c.tool(EQUIVALENCE, args.clone()))["code"],
+            "invalid_arguments",
+            "{args}"
+        );
+    }
+    for args in [
+        json!({"strategy":"sampled"}),
+        json!({"limit":1}),
+        json!({"max_rows":0}),
+        json!({"max_rows":4097}),
+    ] {
+        let mut args = args;
+        args["session"] = id.clone();
+        assert_eq!(
+            tool_error(&c.tool(TABLE, args))["code"],
+            "invalid_arguments"
+        );
+    }
+    c.finish();
+    std::fs::remove_file(path).unwrap();
+}
+
+fn verification_args(tool: &str, id: &Value, circuit: &str, mut args: Value) -> Value {
+    args["session"] = id.clone();
+    if tool == TABLE {
+        args["circuit"] = circuit.into();
+    } else {
+        args["circuit_a"] = circuit.into();
+        args["circuit_b"] = circuit.into();
+    }
+    args
+}
+
+#[test]
+fn w10_preflight_charges_binary_corners_and_work_before_evaluation() {
+    let (mut c, id, path) = verification_project();
+    for tool in [EQUIVALENCE, TABLE] {
+        for (name, corners, count, within_work) in [
+            ("Full", false, 262144, true),
+            ("Full", true, 262146, true),
+            ("Over", false, 524288, true),
+            ("Heavy", false, 262144, false),
+        ] {
+            let mut args = verification_args(
+                tool,
+                &id,
+                name,
+                json!({"plan_only":true,"four_state_corners":corners}),
+            );
+            if tool == TABLE {
+                args["rows"] = "abnormal".into();
+            }
+            let plan = c.data(tool, args.clone());
+            assert_eq!(plan["strategy"], "binary");
+            assert_eq!(plan["max_evaluated"], 262144);
+            assert_eq!(plan["planned_total"], count);
+            assert_eq!(
+                plan["planned_vectors"]["corners"],
+                if corners { 2 } else { 0 }
+            );
+            assert_eq!(plan["within_work_budget"], within_work);
+            assert_eq!(
+                plan["work_estimate"].as_u64().unwrap() <= 512_000_000,
+                within_work
+            );
+            assert_eq!(plan["within_budget"], count <= 262144 && within_work);
+            assert_eq!(plan["evaluated_vectors"], 0);
+            for key in [
+                "equivalent",
+                "rows",
+                "counterexample",
+                "proof",
+                "vector_counts",
+            ] {
+                assert!(plan.get(key).is_none());
+            }
+            args["plan_only"] = false.into();
+            if plan["within_budget"] == false {
+                let error = tool_error(&c.tool(tool, args));
+                assert_eq!(error["code"], "resource_limit");
+                for key in [
+                    "strategy",
+                    "free_input_bits",
+                    "planned_total",
+                    "planned_vectors",
+                    "max_evaluated",
+                    "within_work_budget",
+                ] {
+                    assert_eq!(error["details"][key], plan[key]);
+                }
+            } else {
+                let result = c.data(tool, args);
+                assert_eq!(result["evaluated_vectors"], 262144);
+                if tool == TABLE {
+                    assert_eq!(result["returned_rows"], 0);
+                    assert_eq!(result["truncated"], false);
+                } else {
+                    assert_eq!(result["proof"], "exhaustive");
+                }
+            }
+        }
+        let wide = c.data(
+            tool,
+            verification_args(
+                tool,
+                &id,
+                "Wide",
+                json!({"plan_only":true,"four_state_corners":true}),
+            ),
+        );
+        assert_eq!(wide["planned_vectors"]["binary"], "0x10000000000000000");
+        assert_eq!(wide["planned_total"], "0x10000000000000006");
+        assert_eq!(wide["within_budget"], false);
+    }
+    c.finish();
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn w10_explicit_vectors_validate_in_full_and_obey_both_limits() {
+    let (mut c, id, path) = verification_project();
+    for tool in [EQUIVALENCE, TABLE] {
+        let args = |v| verification_args(tool, &id, "Wire", v);
+        for invalid in [
+            json!({"strategy":"auto"}),
+            json!({"strategy":"vectors"}),
+            json!({"vectors":[{"I":0}]}),
+            json!({"strategy":"vectors","vectors":[]}),
+            json!({"strategy":"vectors","vectors":[{"I":"X"}],"four_state_corners":true}),
+            json!({"max_evaluated":0}),
+            json!({"max_evaluated":262145}),
+            json!({"plan_only":null}),
+        ] {
+            assert_eq!(
+                tool_error(&c.tool(tool, args(invalid)))["code"],
+                "invalid_arguments"
+            );
+        }
+        for plan_only in [true, false] {
+            let mut invalid = args(
+                json!({"strategy":"vectors","plan_only":plan_only,"vectors":[{"I":"X"},{"I":"XE"}]}),
+            );
+            if tool == EQUIVALENCE {
+                invalid["circuit_b"] = "Double".into();
+            }
+            let err = tool_error(&c.tool(tool, invalid));
+            assert_eq!(err["code"], "invalid_arguments");
+            assert_eq!(err["details"]["vector"], 1);
+        }
+        let mut request = args(
+            json!({"strategy":"vectors","max_evaluated":2,"vectors":[{"I":"X"},{"I":1},{"I":"E"}]}),
+        );
+        let error = tool_error(&c.tool(tool, request.clone()));
+        assert_eq!(error["code"], "resource_limit");
+        assert_eq!(error["details"]["planned_total"], 3);
+        request["plan_only"] = true.into();
+        let plan = c.data(tool, request.clone());
+        assert_eq!(
+            plan["planned_vectors"],
+            json!({"binary":0,"corners":0,"samples":0,"explicit_vectors":3})
+        );
+        assert_eq!(plan["within_budget"], false);
+        request["plan_only"] = false.into();
+        request["max_evaluated"] = 3.into();
+        if tool == EQUIVALENCE {
+            let proof = c.data(tool, request);
+            assert_eq!(proof["proof"], "vectors");
+            assert_eq!(proof["vector_counts"], plan["planned_vectors"]);
+            continue;
+        }
+        request["max_rows"] = 1.into();
+        assert_eq!(
+            tool_error(&c.tool(tool, request.clone()))["code"],
+            "resource_limit"
+        );
+        request["rows"] = "abnormal".into();
+        for (limit, truncated) in [(1, true), (2, false)] {
+            request["max_rows"] = limit.into();
+            let result = c.data(tool, request.clone());
+            assert_eq!(result["evaluated_vectors"], 3);
+            assert_eq!(result["returned_rows"], limit);
+            assert_eq!(result["rows"][0]["inputs"]["I"], "X");
+            assert_eq!(result["truncated"], truncated);
+        }
+    }
+    c.finish();
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn w10_shell_reports_exact_plans_and_distinct_coverage() {
+    let (mut c, id, path) = verification_project();
+    let file = path.to_str().unwrap();
+    let table = super::command(&["sim", "truth-table", file, "--plan-only", "--max-rows", "1"]);
+    assert_eq!(table["max_evaluated"], 1);
+    assert_eq!(table["planned_total"], 65536);
+    assert_eq!(table["within_budget"], false);
+    let corners = super::command(&[
+        "sim",
+        "truth-table",
+        file,
+        "--circuit",
+        "Wire",
+        "--four-state-corners",
+        "--rows",
+        "abnormal",
+        "--max-rows",
+        "1",
+        "--max-evaluated",
+        "4",
+    ]);
+    assert_eq!(corners["truncated"], true);
+    assert_eq!(corners["rows"][0]["inputs"]["I"], "X");
+    let sampled = super::command(&[
+        "sim",
+        "equivalence",
+        file,
+        "--circuit-a",
+        "Wire",
+        "--circuit-b",
+        "Wire",
+        "--strategy",
+        "sampled",
+        "--seed",
+        "42",
+        "--samples",
+        "3",
+        "--max-evaluated",
+        "13",
+        "--four-state-corners",
+    ]);
+    assert_eq!(sampled["proof"], "sampled");
+    assert_eq!(sampled["seed"], 42);
+    assert_eq!(sampled["evaluated_vectors"], 13);
+    assert_eq!(
+        sampled["vector_counts"],
+        json!({"binary":8,"corners":2,"samples":3,"explicit_vectors":0})
+    );
+    let plan = super::command(&[
+        "sim",
+        "equivalence",
+        file,
+        "--circuit-a",
+        "Wire",
+        "--circuit-b",
+        "Wire",
+        "--plan-only",
+        "--strategy",
+        "sampled",
+        "--match",
+        "order",
+    ]);
+    assert_eq!(plan["planned_total"], 16392);
+    assert_eq!(plan["match"], "order");
+    assert_eq!(plan["seed"], 1);
+    for (samples, budget) in [(3, 12), (262144, 262144)] {
+        let error = tool_error(&c.tool(EQUIVALENCE, verification_args(EQUIVALENCE, &id, "Wire",
+            json!({"strategy":"sampled","four_state_corners":true,"samples":samples,"max_evaluated":budget}))));
+        assert_eq!(error["code"], "resource_limit");
+        assert_eq!(error["details"]["planned_total"], samples + 10);
+    }
+    let diff = super::command(&[
+        "sim",
+        "equivalence",
+        file,
+        "--circuit-a",
+        "Wire",
+        "--circuit-b",
+        "Double",
+        "--strategy",
+        "vectors",
+        "--vectors",
+        r#"[{"I":"X"},{"I":"E"}]"#,
+    ]);
+    assert_eq!(diff["proof"], "counterexample");
+    assert_eq!(diff["planned_vectors"]["explicit_vectors"], 2);
+    assert_eq!(diff["vector_counts"]["explicit_vectors"], 1);
+    for args in [
+        vec!["truth-table", file, "--limit", "1"],
+        vec!["equivalence", file, file, "--match", "auto"],
+    ] {
+        let out = std::process::Command::new(super::BIN)
+            .arg("sim")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert_eq!(
+            tool_error(&serde_json::from_slice(&out.stdout).unwrap())["code"],
+            "invalid_arguments"
+        );
+    }
+    c.finish();
+    std::fs::remove_file(path).unwrap();
 }

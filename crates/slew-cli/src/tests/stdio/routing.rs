@@ -293,7 +293,7 @@ fn seeded_full_adder_routes_and_simulates_identically_with_one_or_four_workers()
         assert_eq!(result["assertions_passed"], 16);
         let proof = call(
             "circuit_equivalence",
-            json!({"session":id,"other_path":path}),
+            json!({"session":id,"other_path":path,"four_state_corners":true}),
         );
         assert_eq!(proof["equivalent"], true, "{proof}");
         assert_eq!(proof["proof"], "exhaustive");

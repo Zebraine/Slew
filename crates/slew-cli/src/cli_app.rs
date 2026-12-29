@@ -397,11 +397,36 @@ fn render() -> Command {
 }
 
 fn sim() -> Command {
-    let fixed = option(
-        "fixed-inputs",
-        "JSON",
-        "Object mapping input labels or IDs to fixed values",
-    );
+    let evaluation = [
+        option(
+            "fixed-inputs",
+            "JSON",
+            "Object mapping input labels or IDs to fixed values",
+        ),
+        option(
+            "vectors",
+            "JSON",
+            "Array of assignments for all free inputs with --strategy vectors",
+        ),
+        option(
+            "four-state-corners",
+            "BOOL",
+            "Include X and E corners in generated vectors (default false)",
+        )
+        .num_args(0..=1)
+        .default_missing_value("true")
+        .value_parser(value_parser!(bool)),
+        option(
+            "max-evaluated",
+            "N",
+            "Cap all planned vectors combined (1 to 262144)",
+        )
+        .value_parser(value_parser!(u64)),
+        flag(
+            "plan-only",
+            "Validate and estimate the sweep without evaluating inputs",
+        ),
+    ];
     group(command(
         "sim",
         "Run simulations and verify circuit behavior",
@@ -481,64 +506,50 @@ fn sim() -> Command {
         command(
             "truth-table",
             "Evaluate combinational input vectors",
-            "Sweep binary inputs or supply explicit vectors to the 64-lane bit-sliced evaluator.",
+            "Sweep binary inputs or supply explicit vectors. The evaluation budget defaults to\n\
+            --max-rows for all rows and 262144 for abnormal rows.",
             "Example\n  \
-            slew-cli sim truth-table examples/cli/adder.lrs --vectors '[{\"A\":5,\"B\":3}]'",
+            slew-cli sim truth-table examples/cli/adder.lrs --strategy vectors --vectors '[{\"A\":5,\"B\":3}]'",
         )
         .arg(path("FILE", "Combinational project"))
         .arg(circuit("circuit"))
-        .arg(fixed.clone())
+        .args(evaluation.clone())
+        .arg(option("strategy","MODE","Evaluation strategy (default binary)").value_parser(["binary","vectors"]))
         .arg(option("rows","MODE","Emit all rows or only abnormal outputs").value_parser(["all","abnormal"]))
         .arg(option("issues","JSON","Array of x or e output states"))
-        .arg(option(
-            "vectors",
-            "JSON",
-            "Array of assignments for all free inputs",
-        ))
-        .arg(
-            option(
-                "limit",
-                "N",
-                "Maximum exhaustive rows (1 to 4096, default 1024)",
-            )
-            .value_parser(value_parser!(u64)),
-        ),
+        .arg(option("max-rows", "N", "Maximum returned rows (1 to 4096, default 1024)")
+            .value_parser(value_parser!(u64))),
     )
     .subcommand(
         command(
-            "equiv",
+            "equivalence",
             "Compare two combinational circuits",
-            "Check all binary assignments for up to 16 free bits, or sample larger inputs.\n\
+            "Check every binary assignment by default. Choose sampled or vectors explicitly\n\
+            for partial coverage. The total evaluation budget defaults to 262144.\n\
             Choose a second circuit in FILE_A with --circuit-b or supply FILE_B.",
             "Examples\n  \
-            slew-cli sim equiv design.lrs --circuit-a Flat --circuit-b Hierarchy\n  \
-            slew-cli sim equiv before.lrs after.lrs --samples 4096 --seed 1",
+            slew-cli sim equivalence design.lrs --circuit-a Flat --circuit-b Hierarchy\n  \
+            slew-cli sim equivalence before.lrs after.lrs --strategy sampled --samples 4096 --seed 1",
         )
+        .visible_alias("equiv")
         .arg(path("FILE_A", "First project"))
         .arg(path("FILE_B", "Optional second project").required(false))
         .arg(circuit("circuit-a"))
         .arg(circuit("circuit-b").required_unless_present("FILE_B"))
-        .arg(fixed)
-        .arg(option("match","MODE","Pin matching mode").value_parser(["auto","labels","order","explicit"]))
+        .args(evaluation)
+        .arg(option("strategy","MODE","Evaluation strategy (default binary)").value_parser(["binary","sampled","vectors"]))
+        .arg(option("match","MODE","Pin matching mode (default labels)").value_parser(["labels","order","explicit"]))
         .arg(option("pin-map","JSON","Explicit A to B input and output mappings"))
         .arg(option("max-counterexamples","N","Stop after 1 to 256 differences").value_parser(value_parser!(u64)))
         .arg(
             option(
                 "samples",
                 "N",
-                "Random samples for wide circuits (default 16384)",
+                "Random vectors with --strategy sampled (default 16384)",
             )
             .value_parser(value_parser!(u64)),
         )
-        .arg(option("seed", "N", "Sampling seed (default 1)").value_parser(value_parser!(u64)))
-        .arg(
-            option(
-                "four-state-corners",
-                "BOOL",
-                "Include X and E corner cases (default true)",
-            )
-            .value_parser(value_parser!(bool)),
-        ),
+        .arg(option("seed", "N", "Sampling seed (default 1)").value_parser(value_parser!(u64))),
     )
 }
 

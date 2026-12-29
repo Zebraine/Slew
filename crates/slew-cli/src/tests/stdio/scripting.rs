@@ -1223,7 +1223,7 @@ with s.managed() as ctx,ctx.client.create("review.lrs") as p:
     sim=p.simulation
     assert sim.truth_table("Unit",rows="abnormal")["rows"]==[]
     proof=sim.equivalence("Unit","Unit",match="explicit",pin_map={"A":"A","Y":"Y"},max_counterexamples=2)
-    assert proof["equivalent"] and proof["seed"]==1
+    assert proof["equivalent"] and proof["match"]=="explicit"
     sim.open()
     obs={"issues":["x","e","width_mismatch"],"scope":"subtree","limit":4}
     assert "issues" in sim.state(observe=obs)

@@ -55,14 +55,23 @@ impl<'a> Inputs<'a> {
             .collect()
     }
 
-    pub fn explicit(&self, columns: &mut [Vec<Signal>], lane: usize, map: &Vector) -> Result<()> {
-        let mut values = self.fixed.clone();
-        assign(self.pins, &self.lookup, &mut values, map)?;
+    // Reuse one scratch assignment even when every pin is fixed. Clear only
+    // free entries, so validation work scales with the supplied vector data.
+    fn explicit(&self, values: &mut [Option<Signal>], map: &Vector, index: usize) -> Result<()> {
         for &i in &self.free {
-            columns[i][lane] = values[i]
-                .ok_or_else(|| Error::invalid(format!("Missing input {}.", self.keys[i])))?;
+            values[i] = None;
         }
-        Ok(())
+        assign(self.pins, &self.lookup, values, map)
+            .and_then(|()| {
+                if let Some(&i) = self.free.iter().find(|&&i| values[i].is_none()) {
+                    return Err(Error::invalid(format!("Missing input {}.", self.keys[i])));
+                }
+                Ok(())
+            })
+            .map_err(|mut e| {
+                e.details["vector"] = index.into();
+                e
+            })
     }
 
     // First free pin occupies the least significant bits of the row index.
@@ -99,56 +108,165 @@ fn assign(
 
 pub(super) struct Sweep<'a> {
     inputs: &'a Inputs<'a>,
+    strategy: Strategy,
+    four_state_corners: bool,
     binary: usize,
     corners: usize,
     samples: usize,
     seed: u64,
+    vectors: &'a [Vector],
+    scratch: Vec<Option<Signal>>,
 }
 
 impl<'a> Sweep<'a> {
-    pub fn new(inputs: &'a Inputs<'a>, samples: usize, seed: u64, four: bool) -> Self {
+    pub fn new(
+        inputs: &'a Inputs<'a>,
+        strategy: Strategy,
+        vectors: Option<&'a [Vector]>,
+        samples: Option<usize>,
+        seed: Option<u64>,
+        four_state_corners: bool,
+    ) -> Result<Self> {
+        if strategy != Strategy::Sampled && (samples.is_some() || seed.is_some()) {
+            return Err(Error::invalid(
+                "samples and seed require the sampled strategy.",
+            ));
+        }
+        if (strategy == Strategy::Vectors) != vectors.is_some()
+            || vectors.is_some_and(|v| v.is_empty() || four_state_corners)
+        {
+            return Err(Error::invalid(
+                "Supply nonempty vectors only with the vectors strategy and no generated corners.",
+            ));
+        }
+        let samples = if strategy == Strategy::Sampled {
+            let count = samples.unwrap_or(DEFAULT_SAMPLES);
+            if !(1..=MAX_EVALUATED).contains(&count) {
+                return Err(Error::invalid("samples must be in 1..=262144."));
+            }
+            count
+        } else {
+            0
+        };
         let n = inputs.free.len();
-        let corners = if !four || n == 0 {
+        let corners = if !four_state_corners || n == 0 {
             0
         } else if n == 1 {
             2
         } else {
             2 + 2 * n
         };
-        let (binary, samples) = if inputs.free_bits <= 16 {
-            (1 << inputs.free_bits, 0)
-        } else {
+        let binary = match strategy {
+            // Saturate only for admission. Wide plans retain the exact count on the wire.
+            Strategy::Binary => 1usize
+                .checked_shl(inputs.free_bits as u32)
+                .unwrap_or(usize::MAX),
+            Strategy::Sampled if n == 0 => 1,
             // Zero, ones, both alternating masks, sign bits, walking one
             // and zero, then each individual pin at -1 with the rest zero.
-            (5 + 2 * inputs.free_bits + n, samples)
+            Strategy::Sampled => 5 + 2 * inputs.free_bits + n,
+            Strategy::Vectors => 0,
         };
-        Self {
+        let vectors = vectors.unwrap_or_default();
+        let mut scratch = inputs.fixed.clone();
+        // Validate even the suffix after a potential early counterexample.
+        // Re-decode for execution rather than retaining a second vector matrix.
+        for (index, map) in vectors.iter().enumerate() {
+            inputs.explicit(&mut scratch, map, index)?;
+        }
+        Ok(Self {
             inputs,
+            strategy,
+            four_state_corners,
             binary,
             corners,
             samples,
-            seed,
-        }
-    }
-    pub fn len(&self) -> usize {
-        self.binary + self.corners + self.samples
-    }
-    pub fn counts(&self, n: usize) -> Value {
-        json!({"binary":n.min(self.binary),"corners":n.saturating_sub(self.binary).min(self.corners),
-            "samples":n.saturating_sub(self.binary+self.corners).min(self.samples)})
-    }
-    pub fn proof(&self) -> &'static str {
-        if self.samples == 0 {
-            "exhaustive"
-        } else {
-            "sampled"
-        }
+            seed: seed.unwrap_or(1),
+            vectors,
+            scratch,
+        })
     }
 
-    pub fn fill(&mut self, columns: &mut [Vec<Signal>], lane: usize, row: usize) {
-        if self.samples == 0 && row < self.binary {
+    pub fn len(&self) -> usize {
+        self.binary
+            .saturating_add(self.corners + self.samples + self.vectors.len())
+    }
+
+    pub fn counts(&self, n: usize) -> Value {
+        let binary = n.min(self.binary);
+        let corners = (n - binary).min(self.corners);
+        let samples = (n - binary - corners).min(self.samples);
+        let explicit_vectors = n - binary - corners - samples;
+        json!({ "binary": binary, "corners": corners, "samples": samples, "explicit_vectors": explicit_vectors })
+    }
+
+    pub fn plan(
+        &self,
+        a: &CombinationalModel,
+        b: Option<&CombinationalModel>,
+        max_evaluated: usize,
+        row_limit: Option<usize>,
+        plan_only: bool,
+    ) -> Result<Value> {
+        if !(1..=MAX_EVALUATED).contains(&max_evaluated) {
+            return Err(Error::invalid("max_evaluated must be in 1..=262144."));
+        }
+        let count = self.len();
+        let work = |model: &CombinationalModel| model.batch_work(count.min(LANES));
+        let per_batch = work(a).saturating_add(b.map_or(0, work));
+        let work_estimate = per_batch.saturating_mul(count.div_ceil(LANES));
+        let within_work_budget = work_estimate <= MAX_WORK;
+        let within_rows = row_limit.is_none_or(|limit| count <= limit);
+        let within_budget = count <= max_evaluated && within_rows && within_work_budget;
+        let mut planned_vectors = self.counts(count);
+        let mut planned_total = json!(count);
+        if self.strategy == Strategy::Binary && self.inputs.free_bits >= usize::BITS as usize {
+            planned_vectors["binary"] = wide_count(self.inputs.free_bits, 0);
+            planned_total = wide_count(self.inputs.free_bits, self.corners);
+            planned_vectors["corners"] = self.corners.into();
+        }
+        let mut report = json!({
+            "engine":"bitslice64", "plan_only":plan_only, "strategy":self.strategy,
+            "four_state_corners":self.four_state_corners,
+            "free_input_bits":self.inputs.free_bits, "total_input_bits":self.inputs.total_bits,
+            "max_evaluated":max_evaluated, "evaluated_vectors":0,
+            "planned_total":planned_total, "planned_vectors":planned_vectors,
+            "within_budget":within_budget, "work_estimate":work_estimate,
+            "within_work_budget":within_work_budget,
+        });
+        if self.strategy == Strategy::Sampled {
+            report["seed"] = self.seed.into();
+        }
+        if !plan_only && !within_budget {
+            let message = if count > max_evaluated {
+                "Planned vectors exceed max_evaluated."
+            } else if !within_rows {
+                "Returning all rows would exceed max_rows."
+            } else {
+                "Evaluation exceeds the work budget. Reduce the vectors, samples or free inputs."
+            };
+            if let Some(limit) = row_limit {
+                report["max_rows"] = limit.into();
+            }
+            let mut error = Error::new("resource_limit", message);
+            error.details = report;
+            return Err(error);
+        }
+        Ok(report)
+    }
+
+    pub fn fill(&mut self, columns: &mut [Vec<Signal>], lane: usize, row: usize) -> Result<()> {
+        if self.strategy == Strategy::Vectors {
+            self.inputs
+                .explicit(&mut self.scratch, &self.vectors[row], row)?;
+            for &i in &self.inputs.free {
+                columns[i][lane] = self.scratch[i].expect("validated free input");
+            }
+            return Ok(());
+        }
+        if self.strategy == Strategy::Binary && row < self.binary {
             self.inputs.binary(columns, lane, row);
-            return;
+            return Ok(());
         }
         let mut offset = 0;
         for (j, &i) in self.inputs.free.iter().enumerate() {
@@ -200,7 +318,19 @@ impl<'a> Sweep<'a> {
             };
             offset += usize::from(width);
         }
+        Ok(())
     }
+}
+
+// JSON numbers in serde_json::Value stop at u64. Hex keeps 2^bits plus
+// the small corner count exact and takes linear time even for very wide buses.
+fn wide_count(bits: usize, corners: usize) -> Value {
+    if bits < 64 {
+        return json!((1u64 << bits) + corners as u64);
+    }
+    let high = 1 << (bits % 4);
+    let digits = bits / 4;
+    format!("0x{high:x}{corners:0digits$x}").into()
 }
 
 fn splitmix64(state: &mut u64) -> u64 {
@@ -236,7 +366,8 @@ mod tests {
         ];
         let inputs = Inputs::new(&pins, Some(BTreeMap::from([("3".into(), json!("E"))]))).unwrap();
         let mut columns = inputs.columns();
-        let mut sweep = Sweep::new(&inputs, 1, 1, true);
+        let mut sweep =
+            Sweep::new(&inputs, Strategy::Sampled, None, Some(1), Some(1), true).unwrap();
         for (index, a, b) in [
             (4, 0x8000_0000, 4),
             (36, 0x8000_0000, 0),
@@ -246,14 +377,14 @@ mod tests {
             (76, 0, 7),
             (83, 0x8902_5cc1, 7),
         ] {
-            sweep.fill(&mut columns, 0, index);
+            sweep.fill(&mut columns, 0, index).unwrap();
             assert_eq!(
                 inputs.row(&columns, 0),
                 json!({"A":a,"B":b,"3":"E"}),
                 "{index}"
             );
         }
-        sweep.fill(&mut columns, 0, 80);
+        sweep.fill(&mut columns, 0, 80).unwrap();
         assert_eq!(
             inputs.row(&columns, 0),
             json!({"A":"E".repeat(32),"B":0,"3":"E"})

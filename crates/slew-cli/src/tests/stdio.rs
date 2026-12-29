@@ -127,6 +127,7 @@ fn progressive_help_covers_every_command() {
         "sim run",
         "sim test",
         "sim truth-table",
+        "sim equivalence",
         "sim equiv",
         "convert",
         "render",

@@ -247,9 +247,25 @@ fn sim(service: &mut Service, args: &ArgMatches) -> Result<Value> {
     if cmd == "test" {
         return test(service, args);
     }
-    let file = path(args, if cmd == "equiv" { "FILE_A" } else { "FILE" });
+    let file = path(
+        args,
+        if cmd == "equivalence" {
+            "FILE_A"
+        } else {
+            "FILE"
+        },
+    );
     let session = open(service, file)?;
     let mut fields = json!({"session":session});
+    if matches!(cmd, "truth-table" | "equivalence") {
+        if let Some(strategy) = args.get_one::<String>("strategy") {
+            fields["strategy"] = json!(strategy);
+        }
+        if let Some(corners) = args.get_one::<bool>("four-state-corners") {
+            fields["four_state_corners"] = (*corners).into();
+        }
+        fields["plan_only"] = args.get_flag("plan-only").into();
+    }
     let (tool, structured, numbers): (_, &[_], &[_]) = match cmd {
         "run" => {
             service.call(Request::SimulationOpen {
@@ -281,10 +297,10 @@ fn sim(service: &mut Service, args: &ArgMatches) -> Result<Value> {
             (
                 "simulation_truth_table",
                 &["fixed-inputs", "vectors", "issues"],
-                &["limit"],
+                &["max-rows", "max-evaluated"],
             )
         }
-        "equiv" => {
+        "equivalence" => {
             if let Some(mode) = args.get_one::<String>("match") {
                 fields["match"] = json!(mode);
             }
@@ -299,13 +315,10 @@ fn sim(service: &mut Service, args: &ArgMatches) -> Result<Value> {
                     .ok_or_else(|| Error::invalid("Expected a UTF-8 project path."))?
                     .into();
             }
-            if let Some(corners) = args.get_one::<bool>("four-state-corners") {
-                fields["four_state_corners"] = (*corners).into();
-            }
             (
                 "circuit_equivalence",
-                &["fixed-inputs", "pin-map"],
-                &["samples", "seed", "max-counterexamples"],
+                &["fixed-inputs", "pin-map", "vectors"],
+                &["samples", "seed", "max-counterexamples", "max-evaluated"],
             )
         }
         _ => unreachable!(),
