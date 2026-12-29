@@ -27,3 +27,24 @@ fn export_scissors_the_scene_at_the_scaled_viewport_origin_without_resampling() 
         assert!(export::render(&sink, rect(0., 0., 8192., 8192.), &ops).is_err());
     }
 }
+
+#[test]
+fn physical_frame_does_not_round_fractional_logical_size_twice() {
+    use slew_editor::{Editor, Settings, appearance::AppearanceEditor};
+    use slew_render::export::{BackgroundMode, ExportFrame, ExportScene, OutputSize};
+    let editor: Editor = Editor::default();
+    let capture = ExportScene::capture(&editor, &AppearanceEditor::default(), Settings::default());
+    let size = OutputSize::new(1001, 577).unwrap();
+    let frame = ExportFrame::contain([42., -5.], [741., 306.], 0.74, size).unwrap();
+    let mut policy = capture.matched(1.25);
+    policy.background = BackgroundMode::Transparent;
+    policy.show_grid = false;
+    policy.show_origin = false;
+    let proof = capture.render(frame, policy, Default::default()).unwrap();
+    let image = image::load_from_memory(&proof.png().unwrap())
+        .unwrap()
+        .into_rgba8();
+    assert_eq!(image.dimensions(), size.dimensions());
+    assert_eq!(image[(1000, 576)].0, [0; 4]);
+    assert_eq!(proof.pixels().data(), image.as_raw());
+}

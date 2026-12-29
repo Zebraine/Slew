@@ -19,6 +19,9 @@ use std::{
 };
 
 const REF_EM: f32 = 48.;
+pub(crate) const LABEL_LIMIT: &str = "Document label exceeds the font size or text budget";
+pub(crate) const GLYPH_LIMIT: &str = "Document label exceeds the glyph budget";
+pub(crate) const MASK_LIMIT: &str = "Document label exceeds the mask budget";
 const LODS: &[f32] = &[
     4., 6., 8., 9., 10., 11., 12., 12.5, 14., 15., 16., 17.5, 18., 20., 21., 24., 28., 30., 32.,
     40., 48., 60., 72., 96., 128., 192., 256., 384., 512., 768., 1024.,
@@ -278,7 +281,7 @@ impl GlyphCache {
             let image = self.swash.get_image_uncached(fonts, key);
             let cost = image.as_ref().map_or(0, |image| image.data.len());
             if cost > budget::GLYPHS {
-                return Err("Document label exceeds the glyph budget");
+                return Err(GLYPH_LIMIT);
             }
             if self.bytes + cost > budget::GLYPHS || self.swash.image_cache.len() >= 4096 {
                 self.swash.image_cache.clear();
@@ -548,10 +551,10 @@ impl TextSystem {
         )
     }
 
-    fn exact(op: &TextOp, scale: f32) -> Result<f32, &'static str> {
+    pub(crate) fn exact(op: &TextOp, scale: f32) -> Result<f32, &'static str> {
         let exact = op.font.size * scale;
         if !(exact > 0. && exact <= 1024.) || op.text.len() > 262144 {
-            return Err("Document label exceeds the font size or text budget");
+            return Err(LABEL_LIMIT);
         }
         Ok(exact)
     }
@@ -636,7 +639,7 @@ impl TextSystem {
                 };
                 work += image.data.len() as u64 * (1 + bold as u64 + u64::from(edge != 0));
                 if work > 64 * 1024 * 1024 {
-                    return Err("Document label exceeds the glyph budget");
+                    return Err(GLYPH_LIMIT);
                 }
                 self.glyphs.swash.with_pixels(
                     &mut fonts,
@@ -680,7 +683,7 @@ impl TextSystem {
         if right >= left {
             let (w, h) = (right.abs_diff(left) + 1, bottom.abs_diff(top) + 1);
             if u64::from(w) * u64::from(h) > 4 * 1024 * 1024 {
-                return Err("Document label exceeds the mask budget");
+                return Err(MASK_LIMIT);
             }
             // The ink can be very wide or tall even for small masks. No
             // individual upload should depend on the GPU's maximum side.

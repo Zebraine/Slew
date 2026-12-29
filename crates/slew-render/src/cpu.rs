@@ -18,7 +18,7 @@ use tiny_skia::{
 /// clipping. Nested clips use rectangle intersections, not a stack of masks.
 pub const MAX_PIXELS: u64 = 32 * 1024 * 1024;
 
-const MAX_SIDE: u32 = 32_768;
+pub const MAX_SIDE: u32 = 32_768;
 
 pub fn dimensions(viewport: RectF, scale: f32) -> (u32, u32) {
     let size = viewport.size() * scale;
