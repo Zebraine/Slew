@@ -661,6 +661,15 @@ fn b3_summary_projects_the_same_bounded_traversal_and_recent_history() {
     }
     assert_eq!(short["history"]["capture_enabled"], true);
     assert_eq!(short["truncated"], false);
+    let expanded = sim
+        .call(
+            "simulation_explain",
+            json!({"target":1,"expand_budget":true}),
+        )
+        .unwrap();
+    assert!(expanded["budget_attempts"].as_u64().unwrap() > 1);
+    assert_eq!(expanded["truncated"], false);
+    assert_eq!(expanded["nodes"], full["nodes"]);
     assert_eq!(short["boundaries"].as_array().unwrap().len(), 1);
     let stop = &short["boundaries"][0];
     assert_eq!(stop["stop"], "floating_input");
@@ -717,4 +726,46 @@ fn b3_summary_on_failure_keeps_storage_evidence_and_history() {
     assert_eq!(graph["boundaries"][0]["stop"], "storage");
     assert_eq!(graph["history"]["target_transitions"][1]["after"], "0010");
     assert!(graph.get("nodes").is_none());
+}
+
+#[test]
+fn c1_explanation_grows_exhausted_budgets_only_up_to_explicit_caps() {
+    let mut p = Project::default();
+    let root = &mut p.main_circuit_mut().circuit;
+    let mut pos = Point::new(400, 0);
+    for _ in 0..5 {
+        let mut gate = component(Kind::Gate(Gate::Not), pos.x, pos.y);
+        gate.bits = 16;
+        pos = gate.ports()[1];
+        root.add_component(gate);
+    }
+    let mut sim = session(&native(p));
+    let initial = sim.state();
+    let mut opts = json!({"target":1,"detail":"summary"});
+    let limited = sim.call("simulation_explain", opts.clone()).unwrap();
+    assert_eq!(limited["truncation"], json!(["max_nodes"]));
+    assert_eq!(limited["node_count"], 128);
+    assert!(limited.get("budget_attempts").is_none());
+    opts["expand_budget"] = true.into();
+    let expanded = sim.call("simulation_explain", opts.clone()).unwrap();
+    assert_eq!(expanded["budget_attempts"], 2);
+    assert_eq!(expanded["max_depth"], 12);
+    assert_eq!(expanded["max_nodes"], 256);
+    assert_eq!(expanded["truncated"], false);
+    assert!(expanded["node_count"].as_u64().unwrap() > 128);
+    opts["max_nodes"] = 140.into();
+    let capped = sim.call("simulation_explain", opts.clone()).unwrap();
+    assert_eq!(capped["budget_attempts"], 2);
+    assert_eq!(capped["node_count"], 140);
+    assert_eq!(capped["truncated"], true);
+    opts["max_depth"] = 0.into();
+    let capped = sim.call("simulation_explain", opts.clone()).unwrap();
+    assert_eq!(capped["budget_attempts"], 1);
+    assert_eq!(capped["truncation"], json!(["max_depth"]));
+    opts["expand_budget"] = Value::Null;
+    assert_eq!(
+        sim.call("simulation_explain", opts).unwrap_err().code,
+        "invalid_arguments"
+    );
+    assert_eq!(sim.state(), initial);
 }

@@ -277,7 +277,7 @@ assert set(typing.get_args(sdk.ExplainDetail)) == {"full", "summary"}
 assert "alias" in sdk.CaptureWatch.__optional_keys__ and "alias" not in sdk.SignalTarget.__optional_keys__
 assert "display_name" in sdk.EdgeSignalSummary.__required_keys__
 assert sdk.MemoryView.__required_keys__ == {"target","address"}
-assert sdk.SignalExplanationSummary.__optional_keys__ == {"suggested_budget","history"}
+assert sdk.SignalExplanationSummary.__optional_keys__ == {"suggested_budget","history","budget_attempts"}
 assert set(typing.get_args(sdk.SnapshotDetail)) == {"full","topology","summary"}
 assert set(typing.get_args(sdk.SynthesisStyle)) == {"standard","compact"}
 assert "kind" in sdk.TargetDict.__optional_keys__
@@ -3309,6 +3309,10 @@ with s.managed() as ctx, ctx.client.create("targets.lrs") as project:
     pin = {"label": "Data", "kind": "Pin"}
     assert sim.state([pin])["watch"][0]["number"] == 1
     assert sim.state()["capture"]["mode"] == "full_scan"
+    assert sim.explain(pin, detail="summary", expand_budget=True)["budget_attempts"] == 1
+    options: s.OnFailure = {"expand_budget": True, "detail": "summary"}
+    failed = sim.test([s.step.assert_signal(pin,"eq",1)], explain_on_failure=options)
+    assert failed["failure"]["explanation"]["budget_attempts"] == 1
     steps = [s.step.set_input("Data", 1, kind="Pin"), s.step.assert_signal(pin, "eq", 1)]
     assert sim.batch([{"steps": steps}])["cases"][0]["passed"]
 "#,

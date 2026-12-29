@@ -3537,10 +3537,11 @@ class ExplanationHistory(TypedDict):
     related_transitions: list[HistoryTransition]
 
 
-class _RecentHistory(TypedDict, total=False):
-    """Present only when recent history was requested."""
+class _ExplanationExtras(TypedDict, total=False):
+    """Optional recent history and automatic traversal attempt count."""
 
     history: ExplanationHistory
+    budget_attempts: int
 
 
 class TopologyDetail(TypedDict):
@@ -3865,6 +3866,10 @@ class ExplanationOptions(TypedDict, total=False):
     bits: Sequence[int]
     max_depth: int
     max_nodes: int
+    expand_budget: bool
+
+
+OnFailure: TypeAlias = bool | ExplanationOptions
 
 
 class ExplanationNode(TypedDict):
@@ -3902,7 +3907,7 @@ ExplanationEdge = TypedDict(
 )
 
 
-class _Explanation(_RecentHistory):
+class _Explanation(_ExplanationExtras):
     """Target, runtime position and traversal limits shared by both projections."""
 
     resolved_target: ResolvedSignal
@@ -9915,7 +9920,7 @@ class TestCase(_Steps, total=False):
     capture: CaptureConfig
     report: bool
     observe: ObserveRequest
-    explain_on_failure: bool | ExplanationOptions
+    explain_on_failure: OnFailure
     name: str
     checkpoint: str
     circuit: Selector
@@ -9991,12 +9996,13 @@ class Simulation:
         *,
         bits: Sequence[int] | None = None,
         path: Sequence[Selector] | None = None,
-        max_depth: int = 12,
-        max_nodes: int = 128,
+        max_depth: int | None = None,
+        max_nodes: int | None = None,
+        expand_budget: bool = False,
         history: ExplainHistoryMode = "none",
         detail: Literal["full"] = "full",
     ) -> SignalExplanation:
-        """Trace committed bits as a full upstream graph."""
+        """Trace committed bits. With expand_budget, explicit maxima cap retries."""
 
     @overload
     def explain(
@@ -10005,12 +10011,13 @@ class Simulation:
         *,
         bits: Sequence[int] | None = None,
         path: Sequence[Selector] | None = None,
-        max_depth: int = 12,
-        max_nodes: int = 128,
+        max_depth: int | None = None,
+        max_nodes: int | None = None,
+        expand_budget: bool = False,
         history: ExplainHistoryMode = "none",
         detail: Literal["summary"],
     ) -> SignalExplanationSummary:
-        """Group stop nodes and findings without returning the full graph."""
+        """Group stops and findings. With expand_budget, explicit maxima cap retries."""
 
     def explain(
         self,
@@ -10018,8 +10025,9 @@ class Simulation:
         *,
         bits: Sequence[int] | None = None,
         path: Sequence[Selector] | None = None,
-        max_depth: int = 12,
-        max_nodes: int = 128,
+        max_depth: int | None = None,
+        max_nodes: int | None = None,
+        expand_budget: bool = False,
         history: ExplainHistoryMode = "none",
         detail: ExplainDetail = "full",
     ) -> SignalExplanation | SignalExplanationSummary:
@@ -10033,6 +10041,7 @@ class Simulation:
                 path=path,
                 max_depth=max_depth,
                 max_nodes=max_nodes,
+                expand_budget=expand_budget or None,
                 history=history,
                 detail=None if detail == "full" else detail,
             ),
@@ -10206,7 +10215,7 @@ class Simulation:
         reset: bool | None = None,
         auto_settle: bool | None = None,
         setup: Sequence[TestStep] | None = None,
-        explain_on_failure: bool | ExplanationOptions | None = None,
+        explain_on_failure: OnFailure | None = None,
         trace_window: int | None = None,
         watch: Sequence[Watch] | None = None,
         vcd: VcdConfig | None = None,
@@ -10245,7 +10254,7 @@ class Simulation:
         auto_settle: bool | None = None,
         watch: Sequence[Watch] | None = None,
         fail_fast: bool = False,
-        explain_on_failure: bool | ExplanationOptions | None = None,
+        explain_on_failure: OnFailure | None = None,
         trace_window: int | None = None,
         results: Literal["all", "failures"] | None = None,
         report: bool = False,

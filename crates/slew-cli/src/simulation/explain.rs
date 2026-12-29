@@ -29,6 +29,8 @@ pub struct Options {
     max_depth: Option<usize>,
     #[serde(default, deserialize_with = "supplied")]
     max_nodes: Option<usize>,
+    #[serde(default)]
+    expand_budget: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -147,26 +149,56 @@ impl Query {
     pub(crate) fn execute(&self, rt: &Runtime, project: &Project) -> Result<Value> {
         let port = self.options.select(project, rt, &self.target)?;
         let sim = &rt.sim;
-        let depth = self.options.max_depth.unwrap_or(12);
-        let limit = self.options.max_nodes.unwrap_or(128);
+        // With automatic expansion an explicit maximum is a hard ceiling.
+        // Grow only exhausted dimensions. At most two doublings per dimension
+        // reach the engine's limits from the default traversal.
+        let expand = self.options.expand_budget;
+        let depth_cap = self.options.max_depth.unwrap_or(MAX_DEPTH);
+        let node_cap = self.options.max_nodes.unwrap_or(MAX_NODES);
+        let (mut depth, mut limit) = if expand {
+            (12.min(depth_cap), 128.min(node_cap))
+        } else {
+            (
+                self.options.max_depth.unwrap_or(12),
+                self.options.max_nodes.unwrap_or(128),
+            )
+        };
         let bits = self
             .options
             .bits
             .clone()
             .unwrap_or_else(|| (0..port.read(sim).width()).collect());
-        let graph = sim
-            .explain(
-                &port.scope.path,
-                (port.component.id, port.port),
-                &bits,
-                depth,
-                limit,
-            )
-            .map_err(Error::invalid)?;
+        let mut attempts = 0;
+        let graph = loop {
+            attempts += 1;
+            let graph = sim
+                .explain(
+                    &port.scope.path,
+                    (port.component.id, port.port),
+                    &bits,
+                    depth,
+                    limit,
+                )
+                .map_err(Error::invalid)?;
+            let grow_depth = depth < depth_cap && graph.truncated.contains("max_depth");
+            let grow_nodes = limit < node_cap && graph.truncated.contains("max_nodes");
+            if !expand || !(grow_depth || grow_nodes) {
+                break graph;
+            }
+            if grow_depth {
+                depth = (depth * 2).min(depth_cap);
+            }
+            if grow_nodes {
+                limit = (limit * 2).min(node_cap);
+            }
+        };
         let mut data = json!({"resolved_target":port.resolved(),"bits":bits,"tick":sim.ticks(),"step":sim.steps()-rt.step_origin,
             "pending_count":sim.pending_count(),"pending":sim.pending_count()!=0,"settled":sim.is_settled(),
             "max_depth":depth,"max_nodes":limit,
             "truncated":!graph.truncated.is_empty(),"truncation":graph.truncated});
+        if expand {
+            data["budget_attempts"] = attempts.into();
+        }
         match self.options.detail {
             Detail::Full => full(&mut data, &graph),
             Detail::Summary => summary(&mut data, &graph, depth, limit),
