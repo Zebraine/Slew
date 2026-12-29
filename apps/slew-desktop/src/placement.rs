@@ -10,6 +10,7 @@ const SLOP: f32 = 4.;
 #[derive(Clone, Copy)]
 pub struct Placement {
     pub symbol: Symbol,
+    pub revision: u64,
     pub at: Option<[f32; 2]>,
 }
 impl Placement {
@@ -21,7 +22,7 @@ impl Placement {
             .then(|| s.m.editor.snap(s.view.world(pos), 7. / s.view.camera.zoom))
     }
     fn commit(self, s: &mut State) {
-        if s.blocked() || s.art() || s.popup.is_some() {
+        if self.revision != s.m.document_revision() || s.blocked() || s.art() || s.popup.is_some() {
             return;
         }
         let Some(at) = self.at.and_then(|pos| Self::snapped(s, pos)) else {
@@ -68,7 +69,11 @@ pub fn source(s: &State, b: El, symbol: Symbol) -> El {
         .on_drag(move |s: &mut State, d, tx| {
             tx.instant();
             if d.phase == Phase::Down {
-                s.placement = Some(Placement { symbol, at: None });
+                s.placement = Some(Placement {
+                    symbol,
+                    at: None,
+                    revision: s.m.document_revision(),
+                });
                 return;
             }
             if d.cancelled() {

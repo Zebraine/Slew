@@ -246,6 +246,14 @@ impl State {
         if let Some(u) = self.session.synchronize(&mut self.m, trigger, req, layout) {
             self.host.set_title(u.title);
             self.doc = u.document;
+            // Catalogue drags use indices into the current tool shelves.
+            if self
+                .placement
+                .is_some_and(|drag| drag.revision != self.m.document_revision())
+            {
+                self.placement = None;
+                self.shell.reset_pointer = true;
+            }
             if u.replaced {
                 self.edit = None;
                 self.ime.unmark();

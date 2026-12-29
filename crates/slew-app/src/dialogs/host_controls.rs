@@ -5,6 +5,7 @@ pub struct Ring {
     stops: std::cell::RefCell<Vec<(Stop, String)>>,
     pub active: Option<Stop>,
     issue: Option<usize>,
+    library_confirmation: bool,
 }
 #[derive(Clone, PartialEq)]
 pub enum Stop {
@@ -23,6 +24,7 @@ pub enum Stop {
 impl Ring {
     pub fn new(dialog: &HostDialog) -> Self {
         use slew_editor::SnapshotState;
+        let library_confirmation = matches!(dialog, HostDialog::Libraries(m) if matches!(m.page, libraries::Page::Removal { .. }));
         let active = match dialog {
             HostDialog::Recovery(r) if matches!(r.state, SnapshotState::Available { .. }) => {
                 Some(Stop::Respond(Response::Recover))
@@ -32,6 +34,7 @@ impl Ring {
                     .clone()
                     .unwrap_or_else(|| tr("Damaged recovery snapshot").into()),
             )),
+            _ if library_confirmation => Some(Stop::Respond(Response::Cancel)),
             d if d.picker().is_some() => None,
             HostDialog::Unsaved
             | HostDialog::ConfirmLegacy(_)
@@ -44,6 +47,7 @@ impl Ring {
         };
         Self {
             active,
+            library_confirmation,
             ..Default::default()
         }
     }
@@ -85,12 +89,12 @@ impl Ring {
         let stops = self.stops.borrow();
         let (_, key) = stops.iter().find(|(s, _)| s == active)?;
         let scope = match active {
-            Stop::Respond(Response::Library(
-                libraries::Op::Preview(i)
-                | libraries::Op::Relink(i)
-                | libraries::Op::Detach(i)
-                | libraries::Op::Add(i),
-            )) => i.widget_key(),
+            Stop::Respond(Response::Library(op))
+                if !self.library_confirmation
+                    && let Some(token) = op.row() =>
+            {
+                token.widget_key()
+            }
             _ => "dialog".into(),
         };
         Some((scope, key.clone()))
@@ -146,7 +150,10 @@ impl Ring {
                                 | Response::Import
                                 | Response::Bundle(bundle::Op::Import | bundle::Op::Export)
                                 | Response::Library(
-                                    libraries::Op::Apply | libraries::Op::Detach(_)
+                                    libraries::Op::Apply
+                                        | libraries::Op::Detach(_)
+                                        | libraries::Op::Remove(_)
+                                        | libraries::Op::ConfirmRemove(_)
                                 )
                         )
                 )

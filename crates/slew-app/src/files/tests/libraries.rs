@@ -786,3 +786,334 @@ fn portable_bundle_reopens_with_live_wasm_in_local_and_global_modes() {
         );
     }
 }
+
+impl Harness {
+    fn sync_sources(&mut self) {
+        self.files.sync_sources(&mut self.ws, &mut self.sim);
+    }
+
+    fn removal(&self) -> &crate::dialogs::libraries::Removal {
+        let Page::Removal { impact, .. } = &self.manager().page else {
+            panic!("expected a removal confirmation")
+        };
+        impact
+    }
+
+    fn assert_plugin_available(&mut self, probe: &Project, expected: bool) {
+        let count = usize::from(expected);
+        assert_eq!(self.files.plugins.manifests().count(), count);
+        assert_eq!(
+            self.ws.explorer(LayoutTab::Components, "").plugins.len(),
+            count
+        );
+        // Ask the actual host to run a separate circuit with this tool. Empty
+        // projects cannot expose a stale simulator registry on their own.
+        self.sim.synchronize(probe, probe.main);
+        self.sim.settle().unwrap();
+        assert_eq!(self.sim.plugin_failures().is_empty(), expected);
+        if expected {
+            let id = probe.main_circuit().circuit.components[0].id;
+            assert_eq!(
+                self.sim
+                    .view(&[])
+                    .unwrap()
+                    .port_value(id, 0)
+                    .unwrap()
+                    .number(),
+                Some(1)
+            );
+        }
+    }
+}
+
+#[test]
+fn remove_native_keeps_filter_disk_and_checkpoint_and_round_trips_both_versions() {
+    let mut h = Harness::default();
+    let dir = h.ws.library_paths().user_dir.unwrap();
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("Blocks.lrs");
+    blocks(&file);
+    let original = fs::read(&file).unwrap();
+    h.add_library(&file);
+    let document = h.config_dir.path("Saved.lrs");
+    h.file(FileAction::SaveAs);
+    h.respond(Response::Pick(document.clone()));
+    let check_version = |version: u16| {
+        let bytes = fs::read(&document).unwrap();
+        assert_eq!(bytes[4..6], version.to_be_bytes());
+        let reopened = slew_file::parse_native(&bytes).unwrap();
+        assert_eq!(slew_file::serialize_native(&reopened).unwrap(), bytes);
+        assert_eq!(reopened.uses_v2_features(), version == 2);
+    };
+    check_version(2);
+    let before = h.ws.project().clone();
+    let revision = h.ws.document_revision();
+    h.file(FileAction::ManageLibraries);
+    assert_eq!(h.search("blocks"), 1);
+    let token = h.first_token();
+    let session = h.manager().stamp.session_id;
+    h.library_op(Op::Remove(token));
+    assert!(h.removal().removable());
+    let view = h.files.present_dialog(|| unreachable!()).unwrap();
+    assert_eq!(view.escape(), Some(Response::Cancel));
+    h.respond(view.escape().unwrap());
+    assert_eq!(h.manager().focus(), Some(Op::Remove(h.first_token())));
+    assert_eq!(h.ws.document_revision(), revision);
+    assert!(!h.files.present(&h.ws).dirty);
+    let fresh = h.first_token();
+    h.library_op(Op::Remove(token));
+    assert!(matches!(h.manager().page, Page::Project(_)));
+    h.library_op(Op::Remove(fresh));
+    h.library_op(Op::ConfirmRemove(token));
+    assert_eq!(h.ws.project(), &before);
+    h.library_op(Op::ConfirmRemove(fresh));
+    assert_eq!(h.manager().stamp.session_id, session);
+    assert_eq!(h.manager().query(), "blocks");
+    assert_eq!(h.manager().match_count(), 0);
+    assert!(
+        h.manager()
+            .notice
+            .as_ref()
+            .unwrap()
+            .contains("Removed Blocks")
+    );
+    assert!(h.ws.host.available_libraries.is_empty());
+    assert!(h.ws.explorer(LayoutTab::Circuits, "").libraries.is_empty());
+    assert!(h.files.present(&h.ws).dirty);
+    h.ws.editor.undo();
+    h.sync_sources();
+    assert_eq!(h.ws.project(), &before);
+    assert!(h.ws.host.available_libraries.contains("blocks"));
+    assert_eq!(h.manager().match_count(), 1);
+    assert!(!h.files.present(&h.ws).dirty);
+    h.ws.editor.redo();
+    h.sync_sources();
+    assert_eq!(h.manager().match_count(), 0);
+    h.respond(Response::Cancel);
+    h.file(FileAction::Save);
+    check_version(1);
+    assert_eq!(fs::read(file).unwrap(), original);
+}
+
+#[test]
+fn stale_native_confirmation_cannot_remove_new_uses_and_whole_detach_is_undoable() {
+    let mut h = Harness::default();
+    let dir = h.ws.library_paths().user_dir.unwrap();
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("Blocks.lrs");
+    blocks(&path);
+    h.add_library(&path);
+    let bytes = fs::read(&path).unwrap();
+    h.file(FileAction::ManageLibraries);
+    let stale = h.first_token();
+    h.library_op(Op::Remove(stale));
+    let id = h.ws.project().named("Blocks::Public block").unwrap().id;
+    h.ws.editor
+        .set_tool(slew_editor::editor::Tool::Place(Kind::Subcircuit(id)));
+    h.ws.editor.place(Point::new(140, 140));
+    h.ws.editor
+        .session
+        .circuit
+        .add_wire(Point::new(80, 140), Point::new(140, 140))
+        .unwrap();
+    h.ws.editor.sync_project();
+    let before = h.ws.project().clone();
+    let revision = h.ws.document_revision();
+    h.library_op(Op::ConfirmRemove(stale));
+    assert!(h.manager().notice.as_ref().unwrap().contains("changed"));
+    assert_eq!(h.ws.document_revision(), revision);
+    h.respond(Response::Cancel);
+    let token = h.first_token();
+    h.library_op(Op::Remove(token));
+    assert_eq!(h.removal().usage().instances, 1);
+    assert!(!h.manager().enabled(Op::ConfirmRemove(token)));
+    assert!(h.manager().enabled(Op::Detach(token)));
+    h.library_op(Op::ConfirmRemove(token));
+    assert_eq!(h.ws.document_revision(), revision);
+    h.library_op(Op::Detach(token));
+    let detached = h.ws.project().clone();
+    assert!(detached.circuit_libraries.is_empty());
+    assert!(detached.circuits.iter().all(|d| !d.is_read_only()));
+    for def in &before.circuits {
+        assert_eq!(detached.circuit(def.id).unwrap().circuit, def.circuit);
+    }
+    h.respond(Response::Cancel);
+    h.ws.editor.undo();
+    h.sync_sources();
+    assert_eq!(h.ws.project(), &before);
+    assert!(h.ws.host.available_libraries.contains("blocks"));
+    h.ws.editor.redo();
+    h.sync_sources();
+    assert_eq!(h.ws.project(), &detached);
+    assert!(h.ws.host.available_libraries.is_empty());
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn unused_synced_plugin_removal_refreshes_simulation_tools_and_fallback_on_history() {
+    let mut h = Harness::default();
+    let (probe, bytes) = crate::tests::support::plugins::fixture("test.removal", 1);
+    let dir = h.config_dir.path("fallback");
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("missing.wasm");
+    fs::write(&path, &bytes).unwrap();
+    h.ws.host.fallback_directory = Some(dir);
+    let mut project = Project::default();
+    project.plugin_sources.clone_from(&probe.plugin_sources);
+    h.ws.replace_project(project.clone());
+    h.files.storage.bind(h.ws.editor.session.checkpoint());
+    h.file(FileAction::ManageLibraries);
+    assert_eq!(h.library_status(), Status::Synced);
+    assert_eq!(h.ws.host.fallback_sources, project.plugin_sources);
+    h.assert_plugin_available(&probe, true);
+    h.ws.apply_action(Action::Plugin(0, 0));
+    let token = h.first_token();
+    h.library_op(Op::Remove(token));
+    assert!(h.removal().removable());
+    h.respond(Response::Cancel);
+    assert!(!h.files.present(&h.ws).dirty);
+    let token = h.first_token();
+    h.library_op(Op::Remove(token));
+    h.library_op(Op::ConfirmRemove(token));
+    assert!(h.files.present(&h.ws).dirty);
+    assert_eq!(h.ws.editor.tool, slew_editor::editor::Tool::Select);
+    assert!(h.ws.host.fallback_sources.is_empty());
+    assert!(h.ws.project().plugin_sources.is_empty());
+    assert_eq!(h.manager().total(), 0);
+    h.assert_plugin_available(&probe, false);
+    h.respond(Response::Cancel);
+    h.ws.editor.undo();
+    h.sync_sources();
+    assert_eq!(h.ws.project(), &project);
+    assert!(!h.files.present(&h.ws).dirty);
+    assert_eq!(h.ws.host.fallback_sources, project.plugin_sources);
+    h.assert_plugin_available(&probe, true);
+    h.ws.editor.redo();
+    h.sync_sources();
+    assert!(h.ws.host.fallback_sources.is_empty());
+    h.assert_plugin_available(&probe, false);
+    assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn missing_and_inferred_plugin_instances_offer_relink_instead_of_removal() {
+    use crate::dialogs::libraries::Removal;
+    for explicit in [true, false] {
+        let mut h = Harness::default();
+        let (mut project, bytes) = crate::tests::support::plugins::fixture("test.blocked", 1);
+        if !explicit {
+            project.plugin_sources.clear();
+        }
+        h.ws.replace_project(project.clone());
+        h.file(FileAction::ManageLibraries);
+        let token = h.first_token();
+        h.library_op(Op::Remove(token));
+        let Removal::Plugin(impact) = h.removal() else {
+            panic!()
+        };
+        assert_eq!(impact.explicit, explicit);
+        assert_eq!(impact.usage.parents[0].targets["Plugin-only tool"].len(), 1);
+        assert!(!h.manager().enabled(Op::ConfirmRemove(token)));
+        assert!(!h.manager().enabled(Op::Detach(token)));
+        assert!(h.manager().enabled(Op::Relink(token)));
+        h.library_op(Op::ConfirmRemove(token));
+        assert_eq!(h.ws.project(), &project);
+        assert!(!h.ws.editor.can_undo());
+        let path = h.config_dir.path("repair.wasm");
+        fs::write(&path, &bytes).unwrap();
+        h.library_op(Op::Relink(token));
+        h.respond(Response::Pick(path.clone()));
+        assert_eq!(h.library_status(), Status::Synced);
+        h.assert_plugin_available(&project, true);
+        let token = h.first_token();
+        h.library_op(Op::Remove(token));
+        assert!(!h.removal().removable());
+        assert!(!h.manager().enabled(Op::Relink(token)));
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn removing_snapshot_with_inferred_tool_drops_only_its_runtime_dependency() {
+    let mut h = Harness::default();
+    let dir = h.ws.library_paths().user_dir.unwrap();
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("Blocks.lrs");
+    let (probe, bytes) = crate::tests::support::plugins::fixture("test.helper", 1);
+    fs::write(dir.join("helper.wasm"), &bytes).unwrap();
+    let mut upstream = blocks(&path);
+    let helper = upstream.named("hidden").unwrap().id;
+    let c = &mut upstream.circuit_mut(helper).unwrap().circuit;
+    let id = c.add_component(probe.main_circuit().circuit.components[0].clone());
+    c.agent_ids.items.insert(id, 301);
+    fs::write(&path, slew_file::serialize_native(&upstream).unwrap()).unwrap();
+    h.add_library(&path);
+    assert!(h.ws.project().plugin_sources.is_empty());
+    h.assert_plugin_available(&probe, true);
+    h.file(FileAction::ManageLibraries);
+    assert_eq!(h.search("test.helper"), 1);
+    h.library_op(Op::Remove(h.first_token()));
+    assert_eq!(h.removal().usage().parents[0].name, "Blocks::hidden");
+    h.respond(Response::Cancel);
+    assert_eq!(h.search("blocks"), 1);
+    let token = h.first_token();
+    h.library_op(Op::Remove(token));
+    h.library_op(Op::ConfirmRemove(token));
+    h.assert_plugin_available(&probe, false);
+    h.respond(Response::Cancel);
+    h.ws.editor.undo();
+    h.sync_sources();
+    assert!(h.ws.project().plugin_sources.is_empty());
+    h.assert_plugin_available(&probe, true);
+    h.ws.editor.redo();
+    h.sync_sources();
+    h.assert_plugin_available(&probe, false);
+}
+
+#[test]
+fn history_supersedes_pending_removal_scan_and_dismissing_still_refreshes_the_host() {
+    use crate::background::support::TIMEOUT;
+    let mut h = Harness::default();
+    let dir = h.ws.library_paths().user_dir.unwrap();
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("available.wasm");
+    let (probe, bytes) = crate::tests::support::plugins::fixture("test.pending", 1);
+    fs::write(&path, &bytes).unwrap();
+    h.add_library(&path);
+    let (tx, rx) = std::sync::mpsc::channel();
+    h.files
+        .enable_loading(move || tx.send(()).unwrap())
+        .unwrap();
+    let ready = || rx.recv_timeout(TIMEOUT).unwrap();
+    h.file(FileAction::ManageLibraries);
+    ready();
+    assert!(h.files.receive_load(&mut h.ws, &mut h.sim));
+    let session = h.manager().stamp.session_id;
+    assert_eq!(h.search("test.pending"), 1);
+    let token = h.first_token();
+    h.library_op(Op::Remove(token));
+    h.library_op(Op::ConfirmRemove(token));
+    ready();
+    // Undo before consuming the scanner's now obsolete registry.
+    h.ws.editor.undo();
+    assert!(h.files.receive_load(&mut h.ws, &mut h.sim));
+    ready();
+    assert!(h.files.receive_load(&mut h.ws, &mut h.sim));
+    assert_eq!(h.manager().stamp.session_id, session);
+    assert_eq!(h.manager().query(), "test.pending");
+    assert_eq!(h.manager().match_count(), 1);
+    h.assert_plugin_available(&probe, true);
+
+    h.ws.editor.redo();
+    h.sync_sources();
+    ready();
+    h.respond(Response::Cancel);
+    assert!(h.files.dialog.is_none());
+    assert!(h.files.suspends_simulation());
+    ready();
+    assert!(h.files.receive_load(&mut h.ws, &mut h.sim));
+    assert!(!h.files.busy());
+    h.assert_plugin_available(&probe, false);
+    assert_eq!(fs::read(path).unwrap(), bytes);
+    h.files.shutdown_loading();
+}

@@ -1,5 +1,7 @@
 use super::*;
-use slew_app::dialogs::libraries::{Busy, Manager, Op, Page, WINDOW, origin_label};
+use slew_app::dialogs::libraries::{
+    Busy, Manager, Op, Page, Removal, RowToken, WINDOW, origin_label,
+};
 use slew_editor::{
     libraries::{LibraryPin, LibraryUpdatePreview},
     tf,
@@ -89,7 +91,7 @@ fn item(s: &State, t: Theme, m: &Manager, i: usize) -> El {
                 actions,
             )
         }
-        Page::Preview { .. } => unreachable!(),
+        Page::Preview { .. } | Page::Removal { .. } => unreachable!(),
     };
     let mut card = stack().child(
         line()
@@ -138,6 +140,7 @@ fn item(s: &State, t: Theme, m: &Manager, i: usize) -> El {
                     let (caption, key) = match op {
                         Op::Preview(_) => ("Preview & Update", "preview"),
                         Op::Relink(_) => ("Relink…", "relink"),
+                        Op::Remove(_) => ("Remove from Project…", "removeLibrary"),
                         Op::Detach(_) => ("Detach", "detach"),
                         Op::Add(_) => ("Add to Project", "add"),
                         _ => unreachable!(),
@@ -194,6 +197,9 @@ fn feedback(t: Theme, m: &Manager) -> El {
 }
 
 pub(super) fn manager(s: &State, t: Theme, m: &Manager, viewport: [f32; 2]) -> DialogSpec {
+    if let Page::Removal { token, impact, .. } = &m.page {
+        return removal(s, t, m, *token, impact);
+    }
     if let Page::Preview { name, diff, .. } = &m.page {
         let mut actions = footer(
             vec![],
@@ -303,6 +309,137 @@ pub(super) fn manager(s: &State, t: Theme, m: &Manager, viewport: [f32; 2]) -> D
     );
     spec.header_tools = Some(tools);
     spec
+}
+
+fn removal(s: &State, t: Theme, m: &Manager, token: RowToken, impact: &Removal) -> DialogSpec {
+    let mut body = stack().key("removal");
+    if m.notice.is_some() {
+        body = body.child(feedback(t, m));
+    }
+    let blocked = !impact.removable();
+    let mut secondary = vec![if blocked {
+        response("Back", "cancel", R::Cancel)
+    } else {
+        cancel()
+    }];
+    let (name, detail, explanation, dictionary) = match impact {
+        Removal::Circuit(c) => {
+            if blocked {
+                secondary.push(response(
+                    "Detach to Local",
+                    "detachLocal",
+                    R::Library(Op::Detach(token)),
+                ));
+            }
+            (
+                &c.name,
+                tf!(
+                    "Circuit library · {} · Public exports {} · Helpers {}",
+                    c.id,
+                    c.exports,
+                    c.helpers
+                ),
+                if blocked {
+                    "Removing these snapshots would break existing connections. Detach to Local makes the entire library editable and keeps all instances and wires. Helpers may become visible. You can undo the detach."
+                } else {
+                    "This removes all embedded snapshots of this library from this project. Files on disk stay unchanged. Use Undo to restore the snapshots."
+                },
+                None,
+            )
+        }
+        Removal::Plugin(p) => {
+            if m.enabled(Op::Relink(token)) {
+                secondary.push(response(
+                    "Relink…",
+                    "relinkPlugin",
+                    R::Library(Op::Relink(token)),
+                ));
+            }
+            let dictionary =
+                s.m.libraries
+                    .iter()
+                    .find(|l| l.manifest.id == p.id && l.manifest.version == p.version)
+                    .map(|l| &l.presentation);
+            (
+                &p.name,
+                tf!("Wasm plugin · {} · Version {}", p.id, p.version),
+                if blocked {
+                    "Remove the listed instances before removing this plugin. Detaching a circuit keeps its plugin instances."
+                } else {
+                    "This removes only the plugin registration from this project. The module file stays unchanged. Use Undo to restore the registration."
+                },
+                dictionary,
+            )
+        }
+    };
+    body = body
+        .child(label(t, name).wrap().key("name").color(t.accent_text))
+        .child(label(t, detail).key("identity").wrap())
+        .child(label(t, tr(explanation)).key("effect").wrap());
+    if matches!(impact, Removal::Plugin(p) if !p.explicit) {
+        body = body.child(
+            label(
+                t,
+                tr("This dependency comes from instances and has no saved registration."),
+            )
+            .key("inferred")
+            .wrap(),
+        );
+    }
+    if blocked {
+        body = body.child(
+            label(
+                t,
+                tf!(
+                    "Removal blocked · Instances in use {}",
+                    impact.usage().instances
+                ),
+            )
+            .key("blocked")
+            .color(t.danger)
+            .wrap(),
+        );
+        for parent in &impact.usage().parents {
+            let count = parent.targets.values().map(Vec::len).sum::<usize>();
+            let mut card = stack().child(
+                label(
+                    t,
+                    tf!("{} · #{} · Instances {}", parent.name, parent.parent, count),
+                )
+                .key("parent")
+                .wrap(),
+            );
+            for (i, (target, ids)) in parent.targets.iter().enumerate() {
+                let name = slew_editor::plugins::text(dictionary, target);
+                let ids = ids
+                    .iter()
+                    .map(|id| format!("#{id}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                card = card.child(
+                    label(t, format!("{name} · {ids}"))
+                        .key(format!("target{i}"))
+                        .wrap(),
+                );
+            }
+            body = body.child(dialog::card(t, &format!("parent{}", parent.parent), card));
+        }
+    }
+    let actions = footer(
+        secondary,
+        response(
+            "Remove from Project",
+            "confirmRemove",
+            R::Library(Op::ConfirmRemove(token)),
+        ),
+    );
+    page(
+        "libraryRemoval",
+        SizeClass::Libraries,
+        "Remove from Project",
+        Body::Scroll(body),
+        Some(actions),
+    )
 }
 
 fn point(p: Option<slew_core::Point>) -> String {

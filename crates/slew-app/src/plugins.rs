@@ -12,10 +12,57 @@ use slew_plugin::{Plugin, Registry, store::resolve_candidates};
 #[cfg(test)]
 mod tests;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::OnceLock,
 };
+
+/// The registry and circuit availability belong to one document dependency
+/// set. An embedded helper can be the sole source of a Wasm requirement.
+#[derive(Default, PartialEq, Eq)]
+pub(crate) struct Dependencies {
+    circuits: Vec<slew_core::CircuitLibrarySource>,
+    explicit: Vec<PluginSource>,
+    inferred: BTreeSet<(String, String)>,
+}
+
+impl Dependencies {
+    // File commands prepare additions themselves. Ordinary canvas edits
+    // can only drop dependencies (notably the last inferred instance).
+    pub fn may_have_lost_sources(&self, project: &Project) -> bool {
+        !self.inferred.is_empty()
+            || self.explicit.len() > project.plugin_sources.len()
+            || self.circuits.len() > project.circuit_libraries.len()
+    }
+
+    pub fn capture(project: &Project) -> Self {
+        let explicit = project
+            .plugin_sources
+            .iter()
+            .map(|s| (&s.plugin, &s.version))
+            .collect::<BTreeSet<_>>();
+        let mut inferred = BTreeSet::new();
+        for component in project
+            .circuits
+            .iter()
+            .flat_map(|d| &d.circuit.components)
+            .filter_map(|c| c.plugin.as_ref())
+        {
+            let identity = (&component.plugin, &component.version);
+            if !explicit.contains(&identity) {
+                inferred.insert(identity);
+            }
+        }
+        Self {
+            circuits: project.circuit_libraries.clone(),
+            explicit: project.plugin_sources.clone(),
+            inferred: inferred
+                .into_iter()
+                .map(|(id, version)| (id.clone(), version.clone()))
+                .collect(),
+        }
+    }
+}
 
 #[derive(Clone, Default)]
 pub(crate) struct PluginLoader {

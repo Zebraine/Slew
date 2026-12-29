@@ -126,3 +126,43 @@ impl WorkspaceExt for WorkspaceState {
         self.replace_project(Project::single("main", circuit));
     }
 }
+
+impl WorkspaceState {
+    pub(crate) fn inspect_library_removal(
+        &self,
+        row: &crate::dialogs::libraries::Dependency,
+    ) -> Result<crate::dialogs::libraries::Removal, String> {
+        use crate::dialogs::libraries::{Kind, Removal};
+        use slew_editor::libraries::{
+            inspect_remove_circuit_library, inspect_remove_plugin_source,
+        };
+        match row.kind {
+            Kind::Circuit => {
+                inspect_remove_circuit_library(self.project(), &row.id).map(Removal::Circuit)
+            }
+            Kind::Plugin => {
+                let mut impact =
+                    inspect_remove_plugin_source(self.project(), &row.id, &row.version)?;
+                impact.name.clone_from(&row.name);
+                Ok(Removal::Plugin(impact))
+            }
+        }
+    }
+
+    pub(crate) fn remove_project_library(
+        &mut self,
+        impact: &crate::dialogs::libraries::Removal,
+    ) -> Result<(), String> {
+        use crate::dialogs::libraries::Removal;
+        let active = self.active_circuit();
+        match impact {
+            Removal::Circuit(c) => self.editor.remove_circuit_library(&c.id)?,
+            Removal::Plugin(p) => self.editor.remove_plugin_source(&p.id, &p.version)?,
+        }
+        if self.active_circuit() != active {
+            self.appearance = Default::default();
+            self.editor.simulation.plugin_arguments.clear();
+        }
+        Ok(())
+    }
+}

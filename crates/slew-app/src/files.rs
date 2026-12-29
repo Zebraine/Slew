@@ -7,7 +7,7 @@ mod settings;
 mod tests;
 
 use crate::dialogs::{Format, Mode, Picker, Response};
-use crate::plugins::{PluginLoader, Resolution};
+use crate::plugins::{Dependencies, PluginLoader, Resolution};
 use crate::simulation::Host;
 use crate::storage::{self, SaveMode, Storage};
 use crate::workspace::{Workspace, WorkspaceExt};
@@ -29,7 +29,8 @@ pub struct Files {
     loader: PluginLoader,
     loading: loading::Loading,
     pub plugins: slew_plugin::Registry,
-    active_sources: Vec<slew_core::plugin::PluginSource>,
+    active_sources: Dependencies,
+    checked_revision: Option<u64>,
     pub storage: Storage,
     pub(crate) autosave: crate::recovery::Autosave,
     dialog: Option<Dialog>,
@@ -45,7 +46,8 @@ impl Default for Files {
             loading: Default::default(),
             loader: PluginLoader::default(),
             plugins: Default::default(),
-            active_sources: vec![],
+            active_sources: Default::default(),
+            checked_revision: None,
             storage: Storage::new(),
             autosave: Default::default(),
             dialog: None,
@@ -93,10 +95,17 @@ impl Files {
     pub fn busy(&self) -> bool {
         self.loading() || self.dialog.is_some()
     }
+    pub(crate) fn needs_source_check(&self, w: &Workspace) -> bool {
+        self.checked_revision != Some(w.document_revision())
+            && (w.editor.session.checkpoint() != w.document_revision()
+                || self.active_sources.may_have_lost_sources(w.project()))
+    }
     pub fn suspends_simulation(&self) -> bool {
-        self.dialog
-            .as_ref()
-            .is_some_and(|dialog| !dialog.is_settings() && !dialog.is_image())
+        self.refreshing_sources()
+            || self
+                .dialog
+                .as_ref()
+                .is_some_and(|dialog| !dialog.is_settings() && !dialog.is_image())
     }
     pub fn present(&self, workspace: &Workspace) -> DocumentView {
         DocumentView {
@@ -159,8 +168,8 @@ impl Files {
         workspace: &mut Workspace,
         sim: &mut impl Host,
     ) {
-        self.active_sources
-            .clone_from(&workspace.project().plugin_sources);
+        self.active_sources = Dependencies::capture(workspace.project());
+        self.checked_revision = Some(workspace.document_revision());
         self.plugins = resolution.registry();
         workspace.host.fallback_sources = resolution
             .rows
@@ -322,7 +331,8 @@ impl Files {
             NextDocument::New => {
                 self.autosave.finish_document();
                 self.plugins = Default::default();
-                self.active_sources.clear();
+                self.active_sources = Default::default();
+                self.checked_revision = None;
                 self.storage = Storage::new();
                 workspace.replace_project(Default::default());
                 self.storage.bind(workspace.editor.session.checkpoint());
@@ -472,6 +482,12 @@ impl Files {
                 Dialog::Libraries(manager) => {
                     if self.mutation_pending() {
                         self.dialog = Some(Dialog::Libraries(manager));
+                    } else if matches!(
+                        manager.page,
+                        crate::dialogs::libraries::Page::Removal { .. }
+                    ) {
+                        self.dialog = Some(Dialog::Libraries(manager));
+                        self.refresh_manager(false, None, workspace, sim);
                     } else {
                         self.cancel_load();
                         // Dismissing a post-import scan must not leave newly

@@ -1,6 +1,6 @@
 //! Only the file worker builds the index. The host edits a small view over
 //! immutable rows and sends opaque tokens back to the authoritative session.
-use slew_editor::libraries::LibraryUpdatePreview;
+use slew_editor::libraries::{CircuitRemoval, LibraryUpdatePreview, PluginRemoval, Usage};
 pub use slew_file::libraries::{Authority, Origin};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
@@ -44,6 +44,8 @@ pub enum Op {
     Check,
     Preview(RowToken),
     Apply,
+    Remove(RowToken),
+    ConfirmRemove(RowToken),
     Detach(RowToken),
     Relink(RowToken),
     Install,
@@ -56,7 +58,12 @@ pub enum Op {
 impl Op {
     pub fn row(self) -> Option<RowToken> {
         match self {
-            Self::Preview(t) | Self::Detach(t) | Self::Relink(t) | Self::Add(t) => Some(t),
+            Self::Preview(t)
+            | Self::Remove(t)
+            | Self::ConfirmRemove(t)
+            | Self::Detach(t)
+            | Self::Relink(t)
+            | Self::Add(t) => Some(t),
             _ => None,
         }
     }
@@ -133,6 +140,7 @@ impl Dependency {
             )
             .then_some(Op::Relink(self.token)),
             (self.kind == Kind::Circuit).then_some(Op::Detach(self.token)),
+            Some(Op::Remove(self.token)),
         ]
         .into_iter()
         .flatten()
@@ -150,8 +158,31 @@ pub struct Available {
     pub(crate) index: String,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Removal {
+    Circuit(CircuitRemoval),
+    Plugin(PluginRemoval),
+}
+impl Removal {
+    pub fn usage(&self) -> &Usage {
+        match self {
+            Self::Circuit(c) => &c.usage,
+            Self::Plugin(p) => &p.usage,
+        }
+    }
+
+    pub fn removable(&self) -> bool {
+        self.usage().instances == 0 && !matches!(self, Self::Plugin(p) if !p.explicit)
+    }
+}
+
 #[derive(Clone)]
 pub enum Page {
+    Removal {
+        token: RowToken,
+        rows: Arc<[Dependency]>,
+        impact: Arc<Removal>,
+    },
     Project(Arc<[Dependency]>),
     Browse(Arc<[Available]>),
     Preview {
@@ -225,7 +256,7 @@ impl Manager {
         match self.page {
             Page::Project(_) => Some("projectList"),
             Page::Browse(_) => Some("browseList"),
-            Page::Preview { .. } => None,
+            Page::Preview { .. } | Page::Removal { .. } => None,
         }
     }
     fn anchor(&self) -> &Anchor {
@@ -256,7 +287,7 @@ impl Manager {
     }
     pub fn total(&self) -> usize {
         match &self.page {
-            Page::Project(rows) => rows.len(),
+            Page::Project(rows) | Page::Removal { rows, .. } => rows.len(),
             Page::Browse(rows) => rows.len(),
             Page::Preview { .. } => 0,
         }
@@ -299,7 +330,7 @@ impl Manager {
         let accepts = |index: &str| terms.iter().all(|term| index.contains(term));
         self.matches.clear();
         match &self.page {
-            Page::Project(rows) => self.matches.extend(
+            Page::Project(rows) | Page::Removal { rows, .. } => self.matches.extend(
                 rows.iter()
                     .enumerate()
                     .filter_map(|(i, r)| accepts(&r.index).then_some(i)),
@@ -315,8 +346,32 @@ impl Manager {
             self.anchor_mut().first = self.matches.len().saturating_sub(1) / WINDOW * WINDOW;
         }
     }
+    pub fn removal_row(&self) -> Option<&Dependency> {
+        let Page::Removal { token, rows, .. } = &self.page else {
+            return None;
+        };
+        self.unique(*token, rows, |r| r.token)
+    }
+
     pub fn enabled(&self, op: Op) -> bool {
+        if let Page::Removal { token, impact, .. } = &self.page {
+            return self.busy.is_none()
+                && op.row() == Some(*token)
+                && match op {
+                    Op::ConfirmRemove(_) => impact.removable(),
+                    Op::Detach(_) => {
+                        matches!(impact.as_ref(), Removal::Circuit(_)) && !impact.removable()
+                    }
+                    Op::Relink(_) => self.removal_row().is_some_and(|row| {
+                        row.kind == Kind::Plugin
+                            && !impact.removable()
+                            && row.actions().any(|a| a == op)
+                    }),
+                    _ => false,
+                };
+        }
         match op {
+            Op::ConfirmRemove(_) => false,
             Op::ClearSearch | Op::ClearMatches => true,
             Op::Browse | Op::Project | Op::Check => {
                 matches!(self.busy, None | Some(Busy::Scanning))

@@ -9,7 +9,12 @@ const CHANGED: &str = "The library changed. Check updates and review it again.";
 const OFFLINE: &str = "The library source is offline. The embedded circuits are still available.";
 
 pub(super) enum Outcome {
-    Show(Page, Option<Box<Resolution>>, Option<String>),
+    Show {
+        page: Page,
+        resolution: Option<Box<Resolution>>,
+        available: Option<std::collections::BTreeSet<String>>,
+        error: Option<String>,
+    },
     Installed(String),
     Import(CircuitLibrarySource, Box<Project>),
     Relink(CircuitLibrarySource),
@@ -63,7 +68,13 @@ impl Files {
         }
     }
 
-    pub(super) fn refresh_manager(
+    pub(super) fn refresh_after_history(&mut self, w: &mut Workspace, sim: &mut impl Host) {
+        let browse = matches!(self.manager_mut().page, Page::Browse(_));
+        let notice = tr("The project changed. The library list was refreshed.").into();
+        self.refresh_manager(browse, Some(notice), w, sim);
+    }
+
+    pub(in crate::files) fn refresh_manager(
         &mut self,
         browse: bool,
         notice: Option<String>,
@@ -84,7 +95,7 @@ impl Files {
         } else if !browse && !matches!(m.page, Page::Project(_)) {
             m.show(Page::Project(Default::default()));
         }
-        let sync_plugins = self.active_sources != w.project().plugin_sources;
+        let sync_plugins = self.active_sources != Dependencies::capture(w.project());
         let project = (!browse || sync_plugins).then(|| w.project().clone());
         let document = self.storage.path.clone();
         let library_base = self.storage.library_base.clone();
@@ -107,10 +118,19 @@ impl Files {
                         cancel.check()?;
                         rows.push(index::discover(stamp, file, &sources.loader));
                     }
+                    let available = project
+                        .as_ref()
+                        .map(|p| sources.available(p, sources.paths.project_dir.clone(), cancel))
+                        .transpose()?;
                     let resolution = project
                         .map(|p| sources.resolve(&p, base, vec![], cancel).map(Box::new))
                         .transpose()?;
-                    Outcome::Show(Page::Browse(rows.into()), resolution, error)
+                    Outcome::Show {
+                        page: Page::Browse(rows.into()),
+                        resolution,
+                        available,
+                        error,
+                    }
                 } else {
                     let project = project.expect("project scan");
                     let mut rows = vec![];
@@ -123,11 +143,17 @@ impl Files {
                         cancel.check()?;
                         rows.push(index::plugin(stamp, row));
                     }
-                    Outcome::Show(
-                        Page::Project(rows.into()),
-                        sync_plugins.then(|| Box::new(resolution)),
-                        None,
-                    )
+                    let available = rows
+                        .iter()
+                        .filter(|r| r.kind == Kind::Circuit && r.status != Status::Offline)
+                        .map(|r| r.id.clone())
+                        .collect();
+                    Outcome::Show {
+                        page: Page::Project(rows.into()),
+                        resolution: sync_plugins.then(|| Box::new(resolution)),
+                        available: Some(available),
+                        error: None,
+                    }
                 };
                 Ok(Prepared::Manager(result))
             },
@@ -190,12 +216,29 @@ impl Files {
                         && m.unique(token, rows, |r| r.token)
                             .is_some_and(|row| row.error.is_none())
                 }
+                Page::Removal {
+                    token: reviewed, ..
+                } => token == *reviewed && m.removal_row().is_some() && m.enabled(op),
                 Page::Preview { .. } => false,
             };
             if !valid {
                 return Err(CHANGED.into());
             }
-            m.select(op);
+            if matches!(op, Op::Remove(_) | Op::ConfirmRemove(_) | Op::Detach(_)) {
+                w.commands().finish_edit();
+                if m.stamp.revision != w.document_revision() {
+                    return Err("The project changed. Reopen Manage Libraries.".into());
+                }
+            }
+            if m.list_key().is_some() {
+                m.select(op);
+            }
+        }
+        // Relink from a blocked plugin returns to the same project list.
+        if let Page::Removal { rows, .. } = &m.page
+            && matches!(op, Op::Relink(_))
+        {
+            m.show(Page::Project(rows.clone()));
         }
         match (&m.page, op) {
             (_, Op::Next | Op::Previous) => m.turn(op == Op::Next),
@@ -341,8 +384,31 @@ impl Files {
                     ))))
                 });
             }
-            (Page::Project(rows), Op::Detach(token)) => {
+            (Page::Project(rows), Op::Remove(token)) => {
                 let row = m.unique(token, rows, |r| r.token).ok_or(CHANGED)?;
+                let impact = w.inspect_library_removal(row)?;
+                m.notice = None;
+                m.show(Page::Removal {
+                    token,
+                    rows: rows.clone(),
+                    impact: impact.into(),
+                });
+            }
+            (Page::Removal { impact, .. }, Op::ConfirmRemove(_)) => {
+                let row = m.removal_row().ok_or(CHANGED)?;
+                // The retained impact is for presentation only. The editor
+                // checks the live graph again after finishing pending edits.
+                w.remove_project_library(impact)?;
+                let notice = tf!("Removed {} from this project.", row.name);
+                self.refresh_manager(false, Some(notice), w, sim);
+            }
+            (Page::Project(rows) | Page::Removal { rows, .. }, Op::Detach(token)) => {
+                let row = m.unique(token, rows, |r| r.token).ok_or(CHANGED)?;
+                if let Page::Removal { impact, .. } = &m.page
+                    && w.inspect_library_removal(row)? != **impact
+                {
+                    return Err(CHANGED.into());
+                }
                 w.editor.detach_library(&row.id)?;
                 let notice = tf!("Detached {}.", row.name);
                 self.refresh_manager(false, Some(notice), w, sim);
@@ -402,16 +468,17 @@ impl Files {
         sim: &mut impl Host,
     ) -> Result<(), String> {
         match result {
-            Outcome::Show(page, resolution, error) => {
+            Outcome::Show {
+                page,
+                resolution,
+                available,
+                error,
+            } => {
                 if let Some(resolution) = resolution {
                     self.activate_plugins(&resolution, w, sim);
                 }
-                if let Page::Project(rows) = &page {
-                    w.host.available_libraries = rows
-                        .iter()
-                        .filter(|r| r.kind == Kind::Circuit && r.status != Status::Offline)
-                        .map(|r| r.id.clone())
-                        .collect();
+                if let Some(available) = available {
+                    w.host.available_libraries = available;
                 }
                 let m = self.manager_mut();
                 m.busy = None;

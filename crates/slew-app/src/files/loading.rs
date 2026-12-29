@@ -26,6 +26,7 @@ pub(super) struct Loading {
 // Preserve the continuation of a cancelled recovery or dependency dialog.
 enum Resume {
     Manager(Stamp, Busy),
+    Refresh,
     None,
     Recovery(Option<PathBuf>),
     Warnings(Vec<String>),
@@ -58,7 +59,7 @@ enum Prepared {
     Library(PathBuf, Box<LibraryImport>, Resolution),
     Plugin(PathBuf, Registry, Vec<PluginSource>, Option<String>),
     Repair(Resolution),
-    Refresh(Resolution),
+    Refresh(Resolution, std::collections::BTreeSet<String>),
     Checked(Box<Resolution>, bool),
 }
 
@@ -82,15 +83,14 @@ impl Sources {
         Ok(resolution)
     }
 
-    fn document(
-        self,
-        storage: Storage,
-        project: Project,
-        warnings: Vec<String>,
+    fn available(
+        &self,
+        project: &Project,
+        library_base: Option<PathBuf>,
         cancel: &Cancellation,
-    ) -> Result<Box<Document>, String> {
+    ) -> Result<std::collections::BTreeSet<String>, String> {
         let mut paths = self.paths.clone();
-        paths.project_dir = storage.library_base.clone();
+        paths.project_dir = library_base;
         let mut available = std::collections::BTreeSet::new();
         for source in &project.circuit_libraries {
             cancel.check()?;
@@ -98,6 +98,17 @@ impl Sources {
                 available.insert(source.id.clone());
             }
         }
+        Ok(available)
+    }
+
+    fn document(
+        self,
+        storage: Storage,
+        project: Project,
+        warnings: Vec<String>,
+        cancel: &Cancellation,
+    ) -> Result<Box<Document>, String> {
+        let available = self.available(&project, storage.library_base.clone(), cancel)?;
         let resolution = self.resolve(
             &project,
             plugins::base(storage.path.as_deref()),
@@ -183,6 +194,10 @@ impl Files {
         self.loading.pending.is_some()
     }
 
+    pub(super) fn refreshing_sources(&self) -> bool {
+        matches!(self.loading.pending, Some((_, Resume::Refresh)))
+    }
+
     pub fn load_ready(&self) -> bool {
         self.loading
             .worker
@@ -208,7 +223,7 @@ impl Files {
         }
         if let Some((_, resume)) = self.loading.pending.take() {
             match resume {
-                Resume::None => {}
+                Resume::None | Resume::Refresh => {}
                 Resume::Manager(..) => self.dialog = None,
                 Resume::Recovery(cli) => self.prompt_recovery(cli),
                 Resume::Warnings(warnings) => self.import_warnings(warnings),
@@ -261,6 +276,15 @@ impl Files {
                     && !matches!(resume, Resume::Manager(_, Busy::Installing))
             })
         {
+            if workspace.editor.session.checkpoint() != workspace.document_revision()
+                && let Some(Dialog::Libraries(m)) = &self.dialog
+                && m.busy == Some(Busy::Scanning)
+            {
+                // A restored checkpoint supersedes the running scan. Keep
+                // the same session and reject the superseded worker result.
+                self.refresh_after_history(workspace, sim);
+                return true;
+            }
             if self.mutation_pending() {
                 // A prepared document edit has no side effects before commit.
                 self.loading.pending = None;
@@ -347,8 +371,8 @@ impl Files {
             Ok(Prepared::Plugin(path, registry, sources, reopen_notice)) => {
                 self.plugins = registry;
                 workspace.set_plugin_sources(sources);
-                self.active_sources
-                    .clone_from(&workspace.project().plugin_sources);
+                self.active_sources = Dependencies::capture(workspace.project());
+                self.checked_revision = Some(workspace.document_revision());
                 workspace.libraries = self.plugins.libraries().collect();
                 sim.set_plugins(self.plugins.clone());
                 self.remember_parent(&path);
@@ -356,7 +380,8 @@ impl Files {
                     self.refresh_manager(true, Some(notice), workspace, sim);
                 }
             }
-            Ok(Prepared::Refresh(resolution)) => {
+            Ok(Prepared::Refresh(resolution, available)) => {
+                workspace.host.available_libraries = available;
                 self.finish_resolution(resolution, false, workspace, sim)
             }
             Ok(Prepared::Repair(resolution)) => {
@@ -536,34 +561,45 @@ impl Files {
         });
     }
 
-    // Undo and redo can restore dependency metadata without a file command.
-    // Resolve that exact set again before the new simulation context runs.
+    // Check once per published revision. A history restore can change only
+    // circuit sources or inferred plugin identities. Reuse the manager scan
+    // when mounted, otherwise publish availability and registry together.
     pub(crate) fn sync_sources(&mut self, workspace: &mut Workspace, sim: &mut impl Host) {
-        if self.busy()
-            || self.allow_close
-            || self.active_sources == workspace.project().plugin_sources
-        {
+        let revision = workspace.document_revision();
+        if self.allow_close || self.checked_revision == Some(revision) || self.loading() {
             return;
         }
-        self.resolve_project(workspace, sim, Prepared::Refresh);
+        if let Some(Dialog::Libraries(m)) = &self.dialog {
+            if m.stamp.revision != revision {
+                self.refresh_after_history(workspace, sim);
+            }
+            return;
+        }
+        if self.dialog.is_some() {
+            return;
+        }
+        if self.active_sources == Dependencies::capture(workspace.project()) {
+            self.checked_revision = Some(revision);
+            return;
+        }
+        let project = workspace.project().clone();
+        let current = self.storage.path.clone();
+        let library_base = self.storage.library_base.clone();
+        self.schedule(workspace, sim, Resume::Refresh, move |sources, cancel| {
+            let available = sources.available(&project, library_base, cancel)?;
+            let resolution =
+                sources.resolve(&project, plugins::base(current.as_deref()), vec![], cancel)?;
+            Ok(Prepared::Refresh(resolution, available))
+        });
     }
 
     pub(super) fn repair(&mut self, workspace: &mut Workspace, sim: &mut impl Host) {
-        self.resolve_project(workspace, sim, Prepared::Repair);
-    }
-
-    fn resolve_project(
-        &mut self,
-        workspace: &mut Workspace,
-        sim: &mut impl Host,
-        prepare: fn(Resolution) -> Prepared,
-    ) {
         let project = workspace.project().clone();
         let current = self.storage.path.clone();
         self.schedule(workspace, sim, Resume::None, move |sources, cancel| {
             sources
                 .resolve(&project, plugins::base(current.as_deref()), vec![], cancel)
-                .map(prepare)
+                .map(Prepared::Repair)
         });
     }
 

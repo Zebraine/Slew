@@ -468,6 +468,7 @@ fn remove_internal_closure_preserves_geometry_history_and_resets_removed_root() 
     editor.switch_circuit(id);
     editor.session.context.appearance_mode = true;
     editor.select_all();
+    editor.copy();
     let selection = editor.session.selection.clone();
     assert!(!selection.is_empty());
     editor.remove_circuit_library("blocks").unwrap();
@@ -482,6 +483,11 @@ fn remove_internal_closure_preserves_geometry_history_and_resets_removed_root() 
     assert!(editor.session.context.path.is_empty());
     assert!(!editor.session.context.appearance_mode);
     assert!(editor.session.selection.is_empty());
+    // The clipboard includes a reference to the removed private helper.
+    assert!(!editor.can_paste());
+    editor.paste();
+    assert!(editor.project_error.take().is_some());
+    assert_eq!(editor.session.checkpoint(), removed);
     editor.undo();
     assert_eq!(editor.session.project, before);
     assert_eq!(editor.session.checkpoint(), checkpoint);

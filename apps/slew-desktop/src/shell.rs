@@ -108,6 +108,7 @@ impl State {
         }
     }
     pub fn present_host(&mut self, h: HostDialog) {
+        self.placement = None;
         self.popup = None;
         self.edit = None;
         self.ime.unmark();
@@ -461,6 +462,7 @@ impl State {
                     if let Stop::Respond(Response::Library(op)) = s
                         && op.row().is_some()
                         && let Some(HostDialog::Libraries(m)) = &mut self.panels.host
+                        && m.list_key().is_some()
                     {
                         m.select(op);
                     }

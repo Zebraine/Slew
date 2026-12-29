@@ -285,9 +285,7 @@ impl DesktopSession {
                 self.files.request(action, m, &mut self.simulator);
             }
             let completed = self.files.receive_load(m, &mut self.simulator);
-            // File transactions resolve their own dependencies. Only a restored
-            // history checkpoint can change them outside that command boundary.
-            if m.editor.session.checkpoint() != m.document_revision() {
+            if self.files.needs_source_check(m) {
                 self.files.sync_sources(m, &mut self.simulator);
             }
             if self.files.allow_close {

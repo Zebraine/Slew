@@ -505,3 +505,176 @@ fn library_and_bundle_dialogs_keep_canvas_focus_and_native_picker_continuations(
     );
     w.close();
 }
+
+#[test]
+fn project_removal_guards_keyboard_and_restores_native_and_wasm_libraries() {
+    use slew_editor::{Density, UiScale};
+    let temp = Temp::new();
+    let root = temp.0.canonicalize().unwrap();
+    let mut source = Project::default();
+    source.main_circuit_mut().name = "Reusable".into();
+    source.main_circuit_mut().circuit.agent_ids.circuit = Some(901);
+    let file = root.join("Parts.lrs");
+    let bytes = slew_file::serialize_native(&source).unwrap();
+    fs::write(&file, &bytes).unwrap();
+    let plugin = root.join("tools.wasm");
+    let wasm = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../plugins/input/input.wasm"
+    ));
+    fs::write(&plugin, wasm).unwrap();
+    let mut w = TestWindow::with_state(State::new(None, None));
+    w.until(|s| !s.session.loading());
+    w.rt.state.m.settings.files.file_dialog = FileDialogMode::System;
+    request(&mut w, F::LoadPlugin, Open);
+    answer(&mut w, Some(plugin.clone()));
+    w.until(|s| !s.session.loading());
+    assert_eq!(w.rt.state.m.libraries.len(), 1);
+    w.rt.state
+        .m
+        .host
+        .libraries
+        .directories
+        .push(root.to_string_lossy().into_owned());
+    w.act(A::File(F::ManageLibraries));
+    w.until(|s| !s.session.loading());
+    w.click("browse");
+    w.until(|s| !s.session.loading());
+    w.replace("librarySearch", "Parts.lrs");
+    w.click("add");
+    w.until(|s| !s.session.loading());
+    w.click("projectLibraries");
+    w.until(|s| !s.session.loading());
+    let before = w.rt.state.m.project().clone();
+    let target = before.named("Parts::Reusable").unwrap().id;
+    for escape in [false, true] {
+        w.compact_dialog_action("removeLibrary");
+        w.click("removeLibrary");
+        w.frame(None);
+        w.dialog_shell(&["cancel", "confirmRemove"]);
+        w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("cancel")));
+        assert!(w.rt.a11y_json().contains("Public exports 1"));
+        w.key(Key::Tab, Mods::NONE);
+        w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("confirmRemove")));
+        w.key(Key::Enter, Mods::NONE);
+        w.dialog_shell(&["cancel", "confirmRemove"]);
+        if escape {
+            w.key(Key::Escape, Mods::NONE);
+        } else {
+            w.click("dismiss");
+        }
+        w.until(|s| !s.session.loading());
+        assert!(matches!(&w.rt.state.panels.host, Some(H::Libraries(m))
+            if m.list_key()==Some("projectList") && m.query()=="Parts.lrs" && m.match_count()==1));
+        assert_eq!(w.rt.state.m.project(), &before);
+        w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("removeLibrary")));
+    }
+    w.click("removeLibrary");
+    w.click("confirmRemove");
+    w.until(|s| !s.session.loading());
+    assert!(w.rt.a11y_json().contains("Removed Parts"));
+    assert!(w.rt.state.m.project().circuit_libraries.is_empty());
+    assert_eq!(w.rt.state.m.libraries.len(), 1);
+    w.click("dismiss");
+    w.act(A::Command(C::Undo));
+    w.until(|s| !s.session.loading());
+    assert_eq!(w.rt.state.m.project(), &before);
+    w.act(A::File(F::ManageLibraries));
+    w.until(|s| !s.session.loading());
+    w.replace("librarySearch", "tools.wasm");
+    w.click("removeLibrary");
+    w.dialog_shell(&["cancel", "confirmRemove"]);
+    assert!(w.rt.a11y_json().contains("Wasm plugin"));
+    w.click("confirmRemove");
+    w.until(|s| !s.session.loading());
+    assert!(w.rt.state.m.libraries.is_empty());
+    assert!(w.rt.state.m.project().plugin_sources.is_empty());
+    w.click("dismiss");
+    w.act(A::Command(C::Undo));
+    w.until(|s| !s.session.loading());
+    assert_eq!(w.rt.state.m.project(), &before);
+    assert_eq!(w.rt.state.m.libraries.len(), 1);
+
+    w.act(A::Tool(Tool::Place(Kind::Subcircuit(target))));
+    w.rt.update(|s, _| {
+        s.m.editor.place(Point::new(120, 100));
+        s.sync(Trigger::Workspace);
+    });
+    let placed = w.rt.state.m.project().clone();
+    w.act(A::File(F::ManageLibraries));
+    w.until(|s| !s.session.loading());
+    w.replace("librarySearch", "Parts");
+    w.click("removeLibrary");
+    w.frame(None);
+    assert!(w.rt.a11y_json().contains("Instances in use 1"));
+    assert!(
+        w.rt.elements()
+            .iter()
+            .any(|n| n.key.as_deref() == Some("confirmRemove") && n.disabled)
+    );
+    w.key(Key::Tab, Mods::NONE);
+    w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("detachLocal")));
+    w.key(Key::Enter, Mods::NONE);
+    assert_eq!(w.rt.state.m.project(), &placed);
+    for language in Language::ALL {
+        for (size, scale, density, theme) in [
+            (
+                (720., 480.),
+                UiScale::P150,
+                Density::Comfortable,
+                ThemeMode::Dark,
+            ),
+            (
+                (1280., 800.),
+                UiScale::P100,
+                Density::Comfortable,
+                ThemeMode::Light,
+            ),
+            (
+                (1600., 1000.),
+                UiScale::P80,
+                Density::Compact,
+                ThemeMode::Dark,
+            ),
+        ] {
+            w.rt.update(|s, _| {
+                s.m.apply_settings(slew_editor::Settings {
+                    language,
+                    ui_scale: scale,
+                    density,
+                    theme,
+                    reduce_motion: true,
+                    ..Default::default()
+                })
+            });
+            w.rt.set_viewport(size, 1.);
+            w.frame(None);
+            w.dialog_shell(&["cancel", "detachLocal", "confirmRemove"]);
+            assert!(
+                w.rt.a11y_json()
+                    .contains(language.translate("Detach to Local"))
+            );
+        }
+    }
+    w.rt.update(|s, _| s.m.apply_settings(Default::default()));
+    w.frame(None);
+    w.click("detachLocal");
+    w.until(|s| !s.session.loading());
+    assert_eq!(w.rt.state.m.project().main_circuit(), placed.main_circuit());
+    assert!(
+        !w.rt
+            .state
+            .m
+            .project()
+            .circuit(target)
+            .unwrap()
+            .is_read_only()
+    );
+    w.click("dismiss");
+    w.act(A::Command(C::Undo));
+    w.until(|s| !s.session.loading());
+    assert_eq!(w.rt.state.m.project(), &placed);
+    assert_eq!(fs::read(file).unwrap(), bytes);
+    assert_eq!(fs::read(plugin).unwrap(), wasm);
+    w.close();
+}

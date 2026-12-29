@@ -153,15 +153,77 @@ impl Live {
                 assert!(
                     matches!(&rt.state.panels.host, Some(HostDialog::Libraries(m)) if m.query() == "counter")
                 );
-                key(rt, Key::Escape);
+                // The counter fixture is its own project-neighbor library.
+                // Exercise removal only for that unambiguous native match.
+                if let Some(HostDialog::Libraries(m)) = &rt.state.panels.host
+                    && let slew_app::dialogs::libraries::Page::Browse(rows) = &m.page
+                    && let [i] = m.visible()
+                    && Some(&rows[*i].path) == rt.state.doc.path.as_ref()
+                    && rows[*i].error.is_none()
+                    && rt.state.m.project().circuit_libraries.is_empty()
+                {
+                    click(rt, "add");
+                } else {
+                    key(rt, Key::Escape);
+                    self.step = 50;
+                }
             }
             45 => {
+                if rt.state.session.loading() {
+                    return false;
+                }
+                assert_eq!(rt.state.m.project().circuit_libraries.len(), 1);
+                click(rt, "projectLibraries");
+            }
+            46 => {
+                if rt.state.session.loading() {
+                    return false;
+                }
+                click(rt, "removeLibrary");
+            }
+            47 => {
+                present(rt, "cancel");
+                present(rt, "confirmRemove");
+                key(rt, Key::Tab);
+            }
+            48 => key(rt, Key::Enter),
+            49 => {
+                assert_eq!(rt.state.m.project().circuit_libraries.len(), 1);
+                click(rt, "confirmRemove");
+            }
+            50 => {
+                if rt.state.session.loading() {
+                    return false;
+                }
+                assert!(rt.state.m.project().circuit_libraries.is_empty());
+                present(rt, "notice");
+                key(rt, Key::Escape);
+            }
+            51 => {
                 assert!(
                     matches!(&rt.state.panels.host, Some(HostDialog::Libraries(m)) if m.query().is_empty())
                 );
                 key(rt, Key::Escape);
             }
-            46 => {
+            52 => {
+                assert!(rt.state.panels.host.is_none());
+                if !rt.state.doc.dirty {
+                    return self.complete(rt);
+                }
+                act(rt, Action::Command(Command::Undo));
+            }
+            53 => {
+                if rt.state.session.loading() {
+                    return false;
+                }
+                assert_eq!(rt.state.m.project().circuit_libraries.len(), 1);
+                act(rt, Action::Command(Command::Undo));
+                eprintln!("library removal and undo complete");
+            }
+            54 => {
+                if rt.state.session.loading() {
+                    return false;
+                }
                 assert!(rt.state.panels.host.is_none());
                 return self.complete(rt);
             }

@@ -36,6 +36,10 @@ Use **Ctrl+F** (**Cmd+F** on macOS) to search both tabs. Each word must occur so
 
 Drag a snapshot onto a local circuit to place an instance. Double-click its entry to inspect it. Its read-only banner offers **Detach to Local** to edit an independent copy, or **Open Source** to open the resolved library after handling any unsaved changes. To make all snapshots from one library editable together, choose **Detach** on its **Project Libraries** row.
 
+Choose **Remove from Project…** on a **Project Libraries** row to review the impact. Removing an unused circuit library removes its embedded exports and helpers. Removing an unused Wasm plugin clears only the selected version’s registration. Both changes support **Undo** and leave files on disk untouched. **Esc** or **×** returns to the filtered list.
+
+When circuits still use a library, the review lists the parent circuits and instance IDs. Choose **Back** to edit those instances or **Detach to Local** to keep the complete circuit library as editable local definitions with the same connections. Detaching preserves Wasm instances. Remove all instances of a plugin before removing its registration. If a plugin is missing or incompatible, use **Relink…** to locate a matching module.
+
 ### Review changes
 
 In **Project → Manage Libraries…**, choose **Check Updates** at the top right of **Project Libraries**. The badges indicate what you can do next.
