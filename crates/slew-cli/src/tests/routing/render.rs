@@ -417,3 +417,21 @@ fn visual_inspection_uses_unit_scene_text_and_optional_runtime_badges() {
     assert_eq!(&crop["visual_inspection"], on);
     assert_eq!(render(&mut b, json!({}))["sha256"], plain["sha256"]);
 }
+
+#[test]
+fn inspecting_outer_wire_badges_does_not_change_auto_fit() {
+    let mut b = Board::new();
+    b.patch(json!([
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[0,0],"properties":{"bits":8}},
+        {"op":"add_raw_wire","circuit":1,"from":[0,0],"to":[0,200]}
+    ]),false).unwrap();
+    b.call("simulation_open", json!({})).unwrap();
+    let plain = render(&mut b, json!({}));
+    let inspected = render(&mut b, json!({"inspect_visuals":true}));
+    assert_eq!(inspected["world_viewport"], plain["world_viewport"]);
+    assert_eq!(inspected["sha256"], plain["sha256"]);
+    assert_eq!(
+        inspected["visual_inspection"]["wire_text_collisions"][0]["text"],
+        "00"
+    );
+}

@@ -239,24 +239,7 @@ pub fn render_project_png_with_fonts(
         }
     };
     i18n::with_language(settings.language, || {
-        // Measure at unit zoom before framing. Grid geometry alone misses labels,
-        // rotated artwork and dynamic plugin ink. Keep the background out of this pass.
-        let crop = options.viewport.or_else(|| {
-            options.world_bounds.map(|rect| {
-                let rect = rect.expand(options.padding);
-                // A point or axis-aligned line can be requested with zero padding.
-                rect.shrink2(Vec2F::new(
-                    if rect.width() == 0. { -0.5 } else { 0. },
-                    if rect.height() == 0. { -0.5 } else { 0. },
-                ))
-            })
-        });
-        let mut visual_inspection = None;
-        let bounds = if let Some(bounds) = crop
-            && !options.inspect_visuals
-        {
-            bounds
-        } else {
+        let unit_frame = |margin: f32| {
             let mut rect = RectF::EMPTY;
             if let Some((_, appearance)) = &symbol {
                 let (a, b) = appearance.bounds();
@@ -273,32 +256,37 @@ pub fn render_project_png_with_fonts(
             if rect == RectF::EMPTY {
                 rect = RectF::from_center_size(PointF::ZERO, Vec2F::new(320., 200.));
             }
-            // Include value badges centered on the outermost wires, even
-            // when the final image is a crop or uses a different zoom.
-            let clip = if options.inspect_visuals {
-                rect.expand(64.)
-            } else {
-                rect
-            };
-            let unit = Viewport {
-                rect: clip,
+            let rect = rect.expand(margin);
+            Viewport {
+                rect,
                 camera: Camera {
                     zoom: 1.,
-                    offset: -clip.min.to_vec(),
+                    offset: -rect.min.to_vec(),
                 },
-            };
-            draw(&unit);
-            if options.inspect_visuals {
-                visual_inspection = Some(visuals::inspect(&sink, circuit));
             }
+        };
+        // Measure at unit zoom before framing. Grid geometry alone misses labels,
+        // rotated artwork and dynamic plugin ink. Keep the background out of this pass.
+        let bounds = options.viewport.unwrap_or_else(|| {
+            if let Some(rect) = options.world_bounds {
+                let rect = rect.expand(options.padding);
+                // A point or axis-aligned line can be requested with zero padding.
+                return rect.shrink2(Vec2F::new(
+                    if rect.width() == 0. { -0.5 } else { 0. },
+                    if rect.height() == 0. { -0.5 } else { 0. },
+                ));
+            }
+            let unit = unit_frame(0.);
+            let mut rect = unit.rect;
+            draw(&unit);
             overlay::draw(&sink, &unit, options.theme, &options.overlays, |_, _| {});
             let scene = sink.take();
             for op in &scene {
                 rect = rect.union(op.bounds(&sink));
             }
             sink.recycle(scene);
-            crop.unwrap_or_else(|| rect.expand(options.padding))
-        };
+            rect.expand(options.padding)
+        });
         let (frame, width, height) = options.frame(bounds)?;
         let viewport = frame.rect;
         let world_viewport = RectF::from_min_max(
@@ -344,6 +332,12 @@ pub fn render_project_png_with_fonts(
         let png = cpu::render_sized(&sink, viewport, &sink.take(), width, height, options.scale)?
             .encode_png()
             .map_err(|e| e.to_string())?;
+        // Include outermost wire badges without letting the extra clip
+        // margin influence auto-fit, the emitted pixels or overlay counts.
+        let visual_inspection = options.inspect_visuals.then(|| {
+            draw(&unit_frame(64.));
+            visuals::inspect(&sink, circuit)
+        });
         Ok(RenderedImage {
             png,
             width,
