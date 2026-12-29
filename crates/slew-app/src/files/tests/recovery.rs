@@ -394,6 +394,37 @@ fn clear_failure_rolls_back_only_the_disclosed_setting_and_allows_retry() {
 }
 
 #[test]
+fn startup_close_preserves_the_unowned_pair_and_allows_immediate_handoff() {
+    let temp = Temp::new();
+    let dir = temp.path("recovery");
+    let mut source = Workspace::default();
+    source.replace_project(dirty_project());
+    let mut owner = Files::with_recovery(Some(dir.clone()));
+    checkpoint(&mut owner, &source);
+    drop(owner);
+    let pair = || ["current.lrs", "current.json"].map(|name| fs::read(dir.join(name)).unwrap());
+    let original = pair();
+
+    let mut sim = Simulator::default();
+    let mut observer = Files::with_recovery(Some(dir.clone()));
+    let mut w = Workspace::default();
+    observer.startup(None, &mut w, &mut sim);
+    assert!(matches!(observer.dialog, Some(Dialog::Recovery { .. })));
+    assert!(!observer.autosave.view().owned);
+    observer.request(FileAction::Close, &mut w, &mut sim);
+    assert!(observer.allow_close);
+    assert_eq!(pair(), original);
+
+    let mut next = Files::with_recovery(Some(dir.clone()));
+    next.startup(None, &mut w, &mut sim);
+    let prompt = next.dialog.take().unwrap();
+    next.respond(prompt, Response::Recover, &mut w, &mut sim);
+    assert!(next.autosave.view().owned && next.present(&w).dirty);
+    assert_eq!(w.project(), source.project());
+    assert_eq!(pair(), original);
+}
+
+#[test]
 fn foreign_recover_keeps_the_same_dialog_document_and_paused_simulator() {
     let tmp = Temp::new();
     let dir = tmp.path("recovery");
