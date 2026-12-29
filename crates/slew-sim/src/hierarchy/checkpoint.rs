@@ -231,6 +231,10 @@ impl Simulator {
             + self.values.capacity() * size_of::<Value>()
             + self.resolution.buffer_bytes()
             + self.changed_nets.buffer_bytes()
+            + self
+                .changes
+                .as_ref()
+                .map_or(0, |changes| changes.buffer_bytes())
             + self.dense.as_ref().map_or(0, |d| d.buffer_bytes())
             + self
                 .stable_plan
@@ -328,6 +332,7 @@ impl ProjectSimulator {
             *self = Self::from_checkpoint(checkpoint, checkpoint.template().registry())?;
             return Ok(());
         }
+        self.clear_signal_changes();
         self.audio_events.clear();
         self.views = views::Views::default();
         let snapshot = &checkpoint.0;

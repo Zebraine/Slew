@@ -431,6 +431,10 @@ impl Compiler {
 }
 
 impl CompiledCircuit {
+    pub(crate) fn hidden_slot(&self, index: usize) -> usize {
+        self.0.hidden[index]
+    }
+
     pub(crate) fn output_slots(&self) -> impl Iterator<Item = (Port, usize)> + '_ {
         self.0.outputs.iter().map(|(&port, &slot)| (port, slot))
     }

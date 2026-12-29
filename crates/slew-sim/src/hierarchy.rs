@@ -1,4 +1,5 @@
 //! Isolated circuit instances linked by directional, four-state interface signals.
+pub(crate) mod changes;
 mod checkpoint;
 pub mod explain;
 pub use checkpoint::{ProjectCheckpoint, Savepoint};
@@ -236,6 +237,7 @@ impl ProjectSimulator {
         if self.plugins.same(&plugins) {
             return;
         }
+        self.clear_signal_changes();
         self.materialize_views();
         self.links = links::Cache::default();
         self.stable_active = false;
@@ -324,6 +326,7 @@ impl ProjectSimulator {
             return false;
         }
         self.audio_events.clear();
+        self.clear_signal_changes();
         self.materialize_views();
         self.links = links::Cache::default();
         let same_root = self.root == root;
@@ -518,6 +521,9 @@ impl ProjectSimulator {
         self.audio_events.clear();
         for state in self.states.values_mut() {
             state.sim.reset_devices();
+            if let Some(changes) = &mut state.sim.changes {
+                changes.reset();
+            }
         }
         self.progress.reset();
         self.limited = false;

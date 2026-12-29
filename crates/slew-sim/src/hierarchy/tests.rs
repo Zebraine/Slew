@@ -541,6 +541,66 @@ fn lazy_children_are_cached_per_pass_and_checkpointed_without_prior_reads() {
 }
 
 #[test]
+fn drained_changes_match_committed_nets_including_lazy_children() {
+    let mut project = Project::default();
+    let (child, _, _) = inverter(&mut project, "child", 4);
+    let part = project.instance(child, Point::new(200, 100)).unwrap();
+    let root = &mut project.main_circuit_mut().circuit;
+    let id = root.add_component(part);
+    let mut pin = Component::new(Kind::Pin, Point::new(170, 100));
+    pin.bits = 4;
+    pin.pin.three_state = true;
+    let input = root.add_component(pin);
+    root.add_component(Component::new(Kind::Ground, Point::new(400, 100)));
+    let mut sim = ProjectSimulator::default();
+    sim.synchronize(&project, project.main);
+    let paths: [&[Id]; 2] = [&[id], &[]];
+    let full = |sim: &ProjectSimulator| {
+        paths.map(|path| {
+            sim.view(path)
+                .unwrap()
+                .signal_nets()
+                .map(|n| n.value)
+                .collect::<Vec<_>>()
+        })
+    };
+    let mut previous = full(&sim);
+    let prefixes = [(paths[0], previous[0].len()), (paths[1], previous[1].len())];
+    sim.track_signal_changes(&prefixes).unwrap();
+    assert_eq!(sim.settle().unwrap().inlined_instances, 1);
+    let mut compare = |sim: &mut ProjectSimulator| {
+        let mut seen = std::collections::BTreeSet::new();
+        sim.drain_signal_changes(|instance, net, value, ports| {
+            assert!(seen.insert((instance, net)));
+            assert!(!ports.is_empty());
+            previous[instance][net] = value;
+        });
+        assert_eq!(sim.views.cached().count(), 0);
+        assert_eq!(previous, full(sim));
+        sim.drain_signal_changes(|_, _, _, _| panic!("duplicate after drain"));
+        seen.len()
+    };
+    compare(&mut sim);
+    let saved = sim.checkpoint().unwrap();
+    sim.set_input(input, 5);
+    sim.step_batch().unwrap();
+    assert_eq!(compare(&mut sim), 4);
+    sim.set_input_unknown_at(&[], input);
+    sim.settle().unwrap();
+    sim.set_input(input, 7);
+    sim.settle().unwrap();
+    assert_eq!(compare(&mut sim), 4);
+    sim.reset();
+    sim.settle().unwrap();
+    compare(&mut sim);
+    sim.restore(&saved).unwrap();
+    sim.track_signal_changes(&prefixes).unwrap();
+    sim.set_input_unknown_at(&[], input);
+    sim.settle().unwrap();
+    compare(&mut sim);
+}
+
+#[test]
 fn held_segments_are_charged_to_live_and_checkpoint_storage() {
     let mut p = Project::default();
     p.main_circuit_mut().circuit.add_component(Component::new(

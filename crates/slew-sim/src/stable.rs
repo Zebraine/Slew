@@ -364,13 +364,26 @@ impl Simulator {
             .as_ref()
             .filter(|_| plan.materialized)
             .map(|d| d.dirty_inputs.as_slice());
+        if !plan.materialized
+            && let Some(changes) = &mut self.changes
+        {
+            changes.refresh_children();
+        }
         let evaluated = plan
             .evaluator
-            .evaluate_bound(dirty, |index, width| {
-                self.resolution
-                    .drive(plan.template.input_drivers[index])
-                    .unwrap_or_else(|| Value::filled(width, Bit::Unknown))
-            })
+            .evaluate_bound(
+                dirty,
+                |slot| {
+                    if let Some(changes) = &mut self.changes {
+                        changes.slot(slot);
+                    }
+                },
+                |index, width| {
+                    self.resolution
+                        .drive(plan.template.input_drivers[index])
+                        .unwrap_or_else(|| Value::filled(width, Bit::Unknown))
+                },
+            )
             .expect("runtime drive widths match compiled topology");
         if !evaluated && plan.materialized {
             return 0;
@@ -419,6 +432,9 @@ impl Simulator {
     }
 
     fn record_commit(&mut self) {
+        if let Some(changes) = &mut self.changes {
+            changes.commit(&self.changed_nets.items);
+        }
         let plan = self.stable_plan.as_mut().unwrap().as_mut().unwrap();
         // A hierarchy closure can commit several batches before sampling.
         // Keep their union; the final batch alone can omit a clock or reset.

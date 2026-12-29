@@ -122,7 +122,8 @@ impl Evaluator {
         &mut self,
         mut read: impl FnMut(Port) -> Option<Value>,
     ) -> Result<(), EvaluationError> {
-        self.run(|_, port, _| read(port), true, None).map(|_| ())
+        self.run(|_, port, _| read(port), true, None, |_| {})
+            .map(|_| ())
     }
 
     /// Validate every boundary drive, then evaluate only affected instructions.
@@ -133,7 +134,7 @@ impl Evaluator {
         &mut self,
         mut read: impl FnMut(Port) -> Option<Value>,
     ) -> Result<bool, EvaluationError> {
-        self.run(|_, port, _| read(port), false, None)
+        self.run(|_, port, _| read(port), false, None, |_| {})
     }
 
     /// Read in CompiledCircuit::input_ports order. Width validation and queue
@@ -141,9 +142,15 @@ impl Evaluator {
     pub(crate) fn evaluate_bound(
         &mut self,
         dirty: Option<&[usize]>,
+        changed: impl FnMut(usize),
         mut read: impl FnMut(usize, u8) -> Value,
     ) -> Result<bool, EvaluationError> {
-        self.run(|index, _, width| Some(read(index, width)), false, dirty)
+        self.run(
+            |index, _, width| Some(read(index, width)),
+            false,
+            dirty,
+            changed,
+        )
     }
 
     fn run(
@@ -151,6 +158,7 @@ impl Evaluator {
         mut read: impl FnMut(usize, Port, u8) -> Option<Value>,
         force: bool,
         dirty: Option<&[usize]>,
+        mut changed: impl FnMut(usize),
     ) -> Result<bool, EvaluationError> {
         let full = force || !self.valid;
         let mut refreshed = full;
@@ -178,6 +186,7 @@ impl Evaluator {
             if old != value {
                 refreshed = true;
                 if !full {
+                    changed(slot);
                     self.queue
                         .changed(&self.program.consumers[slot], old, value);
                 }
@@ -202,6 +211,7 @@ impl Evaluator {
                     &mut self.values,
                     &mut self.scratch,
                     |slot, old, new| {
+                        changed(slot);
                         if self.program.output_ports[slot].is_some() {
                             self.changed.push(slot);
                         }

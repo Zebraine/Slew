@@ -25,6 +25,16 @@ impl WorkSet {
             self.items.push(index);
         }
     }
+    pub fn insert_if_present(&mut self, index: usize) {
+        if index < self.marked.len() {
+            self.insert(index);
+        }
+    }
+    pub fn fill(&mut self) {
+        self.marked.fill(true);
+        self.items.clear();
+        self.items.extend(0..self.marked.len());
+    }
     pub fn contains(&self, index: usize) -> bool {
         self.marked[index]
     }

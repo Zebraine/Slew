@@ -204,6 +204,23 @@ impl Network {
         }
     }
 
+    pub(crate) fn mark_driver_nets(&self, driver: usize, dirty: &mut WorkSet) {
+        for &bit in &self.driver_bits[driver] {
+            for &net in &self.bit_nets[bit] {
+                dirty.insert_if_present(net);
+            }
+        }
+    }
+
+    pub(crate) fn projected_value(&self, net: usize, read: impl Fn(usize, u8) -> Bit) -> Value {
+        Value::from_bits(
+            self.nets[net]
+                .bits
+                .iter()
+                .map(|&bit| self.resolve_bit_with(bit, &read)),
+        )
+    }
+
     /// A parent needs one problem per affected net, without the child's
     /// target lists or a persistent copy of every resolved bus.
     pub fn projected_problems(
