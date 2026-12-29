@@ -47,6 +47,7 @@
 //! See [`StableContract`] for mandatory Stable execution and [`StateTransition`]
 //! for explicit cache promises. These capabilities are independent of saved tools.
 pub mod audio;
+pub mod catalog_meta;
 pub mod frame;
 pub mod interaction;
 pub mod presentation;

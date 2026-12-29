@@ -50,6 +50,7 @@ fn check_binary(bytes: &[u8]) -> Result<()> {
 pub struct Plugin {
     module: Module,
     manifest: Manifest,
+    catalog_meta: Option<slew_plugin_api::catalog_meta::CatalogMeta>,
     presentation: slew_plugin_api::presentation::Presentation,
     reconfiguration: slew_plugin_api::reconfiguration::Policy,
     interaction: slew_plugin_api::interaction::Interaction,
@@ -93,9 +94,19 @@ impl Plugin {
             instance.wall_clock.as_ref(),
         )?;
         wall_clock.validate(&manifest)?;
+        let catalog_meta = if let Some(export) = &instance.catalog_meta {
+            let meta: slew_plugin_api::catalog_meta::CatalogMeta =
+                metadata::read(&mut instance.store, &instance.memory, FUEL, Some(export))
+                    .map_err(|e| format!("Invalid catalog metadata: {e}"))?;
+            meta.validate(&manifest)?;
+            Some(meta)
+        } else {
+            None
+        };
         Ok(Self {
             module,
             manifest,
+            catalog_meta,
             presentation,
             reconfiguration,
             interaction,
@@ -138,6 +149,9 @@ impl Plugin {
             interaction: self.interaction.clone(),
         }
     }
+    pub fn catalog_meta(&self) -> Option<&slew_plugin_api::catalog_meta::CatalogMeta> {
+        self.catalog_meta.as_ref()
+    }
     pub fn wall_clock(&self) -> &slew_plugin_api::wall_clock::WallClock {
         &self.wall_clock
     }
@@ -164,6 +178,7 @@ impl Plugin {
     }
 }
 pub struct Instance {
+    catalog_meta: Option<TypedFunc<(), u64>>,
     ui: Option<TypedFunc<(), u64>>,
     interaction: Option<TypedFunc<(), u64>>,
     reconfiguration: Option<TypedFunc<(), u64>>,
@@ -191,6 +206,13 @@ impl Instance {
         let frame = frame::FrameApi::load(&instance, &mut store)?;
         Ok(Self {
             ui: presentation::load(&instance, &mut store)?,
+            catalog_meta: metadata::load(
+                &instance,
+                &mut store,
+                slew_plugin_api::catalog_meta::VERSION_EXPORT,
+                slew_plugin_api::catalog_meta::DATA_EXPORT,
+                slew_plugin_api::catalog_meta::VERSION,
+            )?,
             interaction: metadata::load(
                 &instance,
                 &mut store,
@@ -330,6 +352,14 @@ impl Registry {
     }
     pub fn manifests(&self) -> impl Iterator<Item = &Manifest> {
         self.entries.values().map(|p| p.manifest())
+    }
+    pub fn catalog_meta(
+        &self,
+        component: &Component,
+    ) -> Option<&slew_plugin_api::catalog_meta::ToolMeta> {
+        let plugin = self.plugin(component).ok()?;
+        plugin.check_component(component).ok()?;
+        plugin.catalog_meta()?.tool(&component.tool.id)
     }
     pub fn has_component(&self, component: &Component) -> bool {
         self.plugin(component)

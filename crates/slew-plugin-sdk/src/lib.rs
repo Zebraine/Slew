@@ -49,6 +49,9 @@ pub fn reconfiguration(value: api::reconfiguration::Policy) -> u64 {
 pub fn interaction(value: api::interaction::Interaction) -> u64 {
     metadata(&value)
 }
+pub fn catalog_meta(value: api::catalog_meta::CatalogMeta) -> u64 {
+    metadata(&value)
+}
 pub fn wall_clock(value: api::wall_clock::WallClock) -> u64 {
     metadata(&value)
 }
@@ -100,6 +103,16 @@ macro_rules! export_plugin_body {
         #[allow(unsafe_code)]
         #[unsafe(no_mangle)]
         pub extern "C" fn slew_audio_call(length: u32) -> u64 { $crate::audio::call(length, $audio) }
+    };
+    (@extension catalog_meta, $catalog:path) => {
+        #[cfg(target_arch = "wasm32")]
+        #[allow(unsafe_code)]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn slew_catalog_meta_version() -> u32 { $crate::api::catalog_meta::VERSION }
+        #[cfg(target_arch = "wasm32")]
+        #[allow(unsafe_code)]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn slew_catalog_meta() -> u64 { $crate::catalog_meta($catalog()) }
     };
     (@extension wall_clock, $clock:path) => {
         #[cfg(target_arch = "wasm32")]

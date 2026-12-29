@@ -227,3 +227,113 @@ fn audio_negotiation_enforces_configuration_ranges_and_progress() {
         assert!(vm.audio(&[], 0).is_err());
     }
 }
+
+#[test]
+fn optional_catalog_metadata_rejects_malformed_recognized_exports() {
+    let version = r#"(func (export "slew_catalog_meta_version") (result i32) i32.const 1)"#;
+    let load = |data: &str| {
+        let packed = ((data.len() as u64) << 32) | 8192;
+        let exports = format!(
+            r#"{version} (func (export "slew_catalog_meta") (result i64) i64.const {packed})"#
+        );
+        Plugin::load(&module(&exports, data.as_bytes()))
+    };
+    for ext in ["", &version.replace("const 1", "const 2")] {
+        assert!(
+            Plugin::load(&module(ext, b""))
+                .unwrap()
+                .catalog_meta()
+                .is_none()
+        );
+    }
+    assert!(Plugin::load(&module(version, b"")).is_err());
+    let data = r#"{"tools":[{"tool_id":"tool","summary":"Sample","registers":[],"actions":[{"action_id":"input","description":"Bytes","validator":{"type":"hex_bytes","max_bytes":2,"allow_whitespace":true}}]}]}"#;
+    let mut registry = Registry::default();
+    registry.insert(load(data).unwrap()).unwrap();
+    let mut component = manifest().components().remove(0);
+    let tool = registry.catalog_meta(&component).unwrap();
+    assert_eq!(tool.summary, "Sample");
+    let validator = tool.actions[0].validator.as_ref().unwrap();
+    assert!(validator.validate_argument("01 ff").is_ok());
+    for bad in ["zz", "0", " ", "010203"] {
+        assert!(validator.validate_argument(bad).is_err());
+    }
+    component.tool.actions.clear();
+    assert!(registry.catalog_meta(&component).is_none());
+    for bad in [
+        "null".to_string(),
+        "{}".into(),
+        data.replace("tool_id", "unknown"),
+        data.replace("input", "missing"),
+        data.replace("hex_bytes", "keyboard_input_event"), // stray fields on a unit variant
+        data.replace("hex_bytes", "unknown"),
+        data.replace(":2,", ":513,"),
+        data.replace(":2,", ":0,"),
+        data.replace("Sample", &"a".repeat(2049)),
+    ] {
+        assert!(load(&bad).is_err());
+    }
+}
+
+#[test]
+fn catalog_constraints_validate_choices_ranges_and_keyboard_events() {
+    use slew_plugin_api::catalog_meta::{ActionMeta, ActionValidator::*, CatalogMeta, ToolMeta};
+    let meta = |validator| CatalogMeta {
+        tools: vec![ToolMeta {
+            tool_id: "tool".into(),
+            summary: "Test".into(),
+            actions: vec![ActionMeta {
+                action_id: "input".into(),
+                description: "Input".into(),
+                validator: Some(validator),
+                example: None,
+            }],
+            ..Default::default()
+        }],
+    };
+    for invalid in [
+        Choice { values: vec![] },
+        Choice {
+            values: vec!["a".into(), "a".into()],
+        },
+        NonEmpty { max_bytes: 0 },
+        IntegerRange { min: 1, max: 0 },
+    ] {
+        assert!(meta(invalid).validate(&manifest()).is_err());
+    }
+    let mut duplicate = meta(KeyboardInputEvent);
+    duplicate.tools.push(duplicate.tools[0].clone());
+    assert!(duplicate.validate(&manifest()).is_err());
+    let mut tool = duplicate.tools.pop().unwrap();
+    tool.actions.push(tool.actions[0].clone());
+    assert!(
+        CatalogMeta { tools: vec![tool] }
+            .validate(&manifest())
+            .is_err()
+    );
+
+    for (v, good, bad) in [
+        (
+            Choice {
+                values: vec!["run".into()],
+            },
+            "run",
+            "Run",
+        ),
+        (NonEmpty { max_bytes: 2 }, "é", "éa"),
+        (IntegerRange { min: -1, max: 0 }, "-1", "1"),
+        (KeyboardInputEvent, r#"{"type":"text","text":"A"}"#, "{}"),
+        (
+            HexBytes {
+                max_bytes: 2,
+                allow_whitespace: false,
+            },
+            "0102",
+            "01 02",
+        ),
+    ] {
+        assert!(meta(v.clone()).validate(&manifest()).is_ok());
+        assert!(v.validate_argument(good).is_ok());
+        assert!(v.validate_argument(bad).is_err());
+    }
+}
