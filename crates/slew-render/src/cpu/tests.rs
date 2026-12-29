@@ -6,6 +6,31 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> RectF {
 }
 
 #[test]
+fn fractional_canvas_fills_rounded_pixels_without_expanding_artwork() {
+    let sink = SceneSink::new(1.5);
+    let view = rect(-2., 3., 5., 7.);
+    let fill = |rect| DrawOp::Rect {
+        rect,
+        radius: 0.,
+        fill: Rgba8::new(12, 34, 56, 255),
+        stroke: Stroke::default(),
+    };
+    let canvas = render(&sink, view, &[fill(view)]).unwrap();
+    assert_eq!((canvas.width(), canvas.height()), (8, 11));
+    assert!(
+        canvas
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| *p == [12, 34, 56, 255])
+    );
+    let artwork = render(&sink, view, &[fill(rect(-2., 3., 3., 3.))]).unwrap();
+    assert!(matches!(artwork.pixel(4, 2).unwrap().alpha(), 1..=254));
+    assert_eq!(artwork.pixel(7, 10).unwrap().alpha(), 0);
+}
+
+#[test]
 fn signed_rotated_ink_matches_exact_export_extents() {
     let sink = SceneSink::new(1.5);
     let mut label = TextOp::new(

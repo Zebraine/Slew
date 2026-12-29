@@ -149,6 +149,26 @@ pub(crate) fn render_sized(
             -viewport.top() * scale,
         ),
     };
+    // A full opaque canvas covers the complete output, including the
+    // last pixel when a fractional export scale rounds its extent up.
+    // Keep antialiasing for artwork, transparent scenes and clipped fills.
+    let scene = match scene {
+        [
+            DrawOp::Rect {
+                rect,
+                radius,
+                fill,
+                stroke,
+            },
+            rest @ ..,
+        ] if *rect == viewport && *radius == 0. && fill.a == 255 && stroke.width == 0. => {
+            target
+                .buffer
+                .fill(tiny_skia::Color::from_rgba8(fill.r, fill.g, fill.b, 255));
+            rest
+        }
+        _ => scene,
+    };
     sink.replay(&mut target, scene, viewport, scale)?;
     Ok(target.buffer)
 }
