@@ -308,7 +308,7 @@ The default server is sequential. With `serve --jobs N` (1–64), independent se
 
 For a new native project, use `project_create` with a `path` ending in `.lrs` and optional `main` and `id_seed`. The parent directory must exist. For reproducible document IDs, keep the seed, main name, edit order and plugin definitions fixed. Seeded generators that previously copied display-cased direction properties from snapshots can request `seed_direction_case:"display"` on creation. This changes only the private identity input for built-in additions. The default is `"lowercase"` and both modes require lowercase directions on the wire. The initial definition has numeric ID 1. Snapshot numeric IDs are session-local. Use `agent_id` for persistent references.
 
-Submit edits as `project_patch` with `session`, `ops` and optional `dry_run`. An operation can bind a temporary alias for later operations in the same patch. Errors discard the whole patch. A committed change invalidates the interactive simulation and checkpoints. Use `project_check`, `project_netlist` and `project_metrics` on unsaved edits. The [SDK guide](python-sdk.md) shows how to compose one patch across multiple sheets.
+Submit edits as `project_patch` with `session`, `ops` and optional `dry_run`. An operation can bind a temporary alias for later operations in the same patch. Errors discard the whole patch. A committed document change invalidates the interactive simulation and its runtime checkpoints. [Document checkpoints](#restore-a-document-checkpoint) survive edits. Use `project_check`, `project_netlist` and `project_metrics` on unsaved edits. The [SDK guide](python-sdk.md) shows how to compose one patch across multiple sheets.
 
 `project_render` uses the in-memory native document. It accepts the [Python render options](python-sdk.md#render-a-png) as named JSON fields, including `zoom` as a factor, `viewport` as `[x,y,width,height]` and `instance_path` as an array. An open simulation is included by default. Rendering does not advance the clock.
 
@@ -336,15 +336,15 @@ Use an open simulation. Supply a watch target, with its instance path either in 
 
 ### Preview and guard an edit
 
-Create, open, snapshot, plan, patch, save, conversion and fork report `session_id`, session-local `revision`, `dirty` and `has_baseline`. A baseline also includes `source_sha256`. A new project starts dirty, an opened file starts clean and saving clears the flag. Committed edits, retired IDs and changes to the save baseline advance the revision. An unchanged request leaves it alone. A new session starts at zero. This number stays out of the file. A fork copies the revision into a distinct session. Restoring a simulation checkpoint leaves the document revision alone.
+Create, open, snapshot, plan, patch, save, conversion and fork report `session_id`, session-local `revision`, `dirty` and `has_baseline`. A baseline also includes `source_sha256`. A new project starts dirty, an opened file starts clean and saving clears the flag. Committed edits, retired IDs and changes to the save baseline advance the revision. A document restore always advances it, even when the contents match. A new session starts at zero. This number stays out of the file. A fork copies the revision into a distinct session. Restoring a simulation checkpoint leaves the document revision alone.
 
-The optional `guard` object on `project_plan`, `project_patch`, `project_save` and `project_convert` replaces the old top-level project preconditions `expected_revision` and `expected_sha256`. Every supplied check must pass before a mutation. A failed comparison returns `conflict` with `details.field`, `details.expected` and `details.actual`.
+The optional `guard` object on `project_plan`, `project_patch`, `project_restore`, `project_save` and `project_convert` replaces the old top-level project preconditions `expected_revision` and `expected_sha256`. Every supplied check must pass before a mutation. A failed comparison returns `conflict` with `details.field`, `details.expected` and `details.actual`.
 
 | Guard field | Meaning |
 | --- | --- |
 | `revision` | Unsigned 64-bit live session revision. Includes unsaved edits and allocation history. |
 | `source_sha256` | Cached source baseline, 64 hexadecimal digits. Fails if no baseline exists. Plan and patch do not reread disk. |
-| `destination_sha256` | Existing destination digest for first save or explicit conversion overwrite. Rejected on plan, patch and bound save. Omission requires a new target. |
+| `destination_sha256` | Existing destination digest for first save or explicit conversion overwrite. Rejected on plan, patch, restore and bound save. Omission requires a new target. |
 
 A bound save locks the destination and checks its actual bytes against the source baseline before replacing it. Conversion rereads a bound source, verifies the destination under the writer lock and leaves the source binding and revision intact. Its `sha256` identifies the copy. The shell flag `convert --expected-output-sha256` supplies the destination check. Neither a session revision nor its baseline protects external ROM images or plugin files.
 
@@ -359,6 +359,48 @@ A bound save locks the destination and checks its actual bytes against the sourc
 - `inspect` selects top-level `check`, `metrics`, `netlist` and `diff` from that same normalized document. Every dry run includes `diff`. Each changed sheet in `diff.circuits` has a `circuit` ID, names `before` and `after`, and `components` and `wires` with `id` and nullable before/after geometry. `component_ids` maps source IDs to surviving `[circuit,id]` pairs or null. `wire_ids` maps each source segment to its surviving IDs, possibly empty or shared after merging. `parent_contacts` compares instance Pins, positions, widths, attached wires and coincident peers when an instance moves or its interface changes.
 - `diff.fields` records document changes even when geometry is identical. Read `field` to distinguish definition `label`, component `property`, project `plugin_sources`, `rom_range` (inclusive `start`, exclusive `end`), `pla_cell` (plane, row and column), `binding` (one custom Pin's drawing coordinates) and `artwork` (anchor, facing, bindings and shapes). Compare `before` and `after`. An absent value can be null. Check `diff.coverage.complete` before assuming all changes are listed. The report gives `total`, `returned`, `max_entries` (4096) and `max_bytes` (1 MiB of encoded entries).
 - A diff includes `final` sheets with all surviving components and wires, including unchanged sheets, plus alias bindings and `moved` identities. Request just `"final"` in `inspect` to get these without a full diff. Per-operation `changes` describe each edit at execution time.
+
+### Restore a document checkpoint
+
+Use `project_checkpoint` before trying a sequence of patches. This example starts in a fresh session. Substitute the returned session ID, checkpoint ID and latest patch revision as you go.
+
+```jsonl
+{"protocol":2,"tool":"project_create","arguments":{"path":"trial.lrs"}}
+{"protocol":2,"tool":"project_checkpoint","arguments":{"session":"SESSION","label":"empty sheet"}}
+{"protocol":2,"tool":"project_patch","arguments":{"session":"SESSION","ops":[{"op":"add_component","circuit":1,"kind":"Pin","position":[0,0]}]}}
+{"protocol":2,"tool":"project_checkpoints","arguments":{"session":"SESSION"}}
+{"protocol":2,"tool":"project_restore","arguments":{"session":"SESSION","checkpoint_id":"doc-ckpt-1","guard":{"revision":1}}}
+```
+
+- `project_checkpoint` retains the current document, import warnings and partial status. Its optional `label` accepts up to 128 characters. The reply includes the handle, `saved_revision`, optional label, estimated `bytes`, main circuit ID, circuit count, current session metadata and the number of retained `checkpoints`.
+- `project_checkpoints` lists the handles with their original metadata in creation order, plus `count` and `total_bytes`. Each session can retain 32 document checkpoints totaling up to 64 MiB. Each handle charges the full project estimate to the host checkpoint budget even when documents share memory. Exceeding a session limit returns `resource_limit` with usage and limits. The host budget can also return `memory_limit`. Neither failure removes older entries.
+- `project_restore` checks the optional guard against the live session, then looks up `checkpoint_id`. Unknown handles return `invalid_checkpoint`. A successful restore reports `restored:true`, `saved_revision`, `main`, `circuits` and fresh session metadata. It keeps the current file binding and source digest. The restored document is dirty if it differs from that baseline or has never been published. No file is read or written.
+- Every restore issues a new revision. Refresh guards, metrics cursors and resolved plans. Previously allocated agent IDs remain reserved. Reopen the simulation to use the restored document. The previous runtime and its checkpoints are discarded. Document checkpoints remain reusable across patches, saves and restores until session close. A fork starts with an empty list.
+
+### Inspect a slice of a sheet
+
+Use `project_snapshot` for placement and `project_netlist` for electrical connections. The following queries use circuit 1 and component 2 in the counter example.
+
+```jsonl
+{"protocol":2,"tool":"project_snapshot","arguments":{"session":"SESSION","circuit":1,"detail":"summary","fields":["components"],"kinds":["Counter"],"region":[[0,0],[800,400]]}}
+{"protocol":2,"tool":"project_snapshot","arguments":{"session":"SESSION","circuit":1,"detail":"summary","fields":["components","wires"],"neighborhood":{"targets":[{"id":2}],"hops":1,"include_tunnels":false}}}
+{"protocol":2,"tool":"project_netlist","arguments":{"session":"SESSION","circuit":1,"components":[{"id":2}],"hops":0,"include_wires":true,"include_bits":true}}
+```
+
+Omit `detail` or use `"full"` for standard components. With `"summary"` each component has only `id`, `agent_id`, `kind`, `position`, `facing`, `bits` and grid `bounds`, plus `label` for non-terminal kinds except Joystick, `circuit_id` for subcircuits and `plugin` with `id`, `version` and `tool` for plugins. Use full detail to read ports, visual bounds, properties and ROM contents.
+
+| Snapshot filter | Selection |
+| --- | --- |
+| `region` | An inclusive integer box `[[min_x,min_y],[max_x,max_y]]` with ordered corners. Keep intersecting component grid bounds and wire segment boxes. |
+| `kinds` | A nonempty list of component catalog names or aliases, matched without ASCII case distinctions. |
+| `label_contains` | A nonempty case-insensitive substring of the component label. Whitespace is significant. |
+| `neighborhood` | A nonempty `targets` list on one required `circuit`. Each target supplies exactly one local `id` or persistent `agent_id`. |
+
+A neighborhood starts at the targets. At zero hops it includes only those components and all wires on nets incident to their ports. At 1–8 hops (default 1), each hop crosses a net to all of its components. Keep all components reached and all wires on the nets traversed. Named tunnels join distant contacts by default. With `include_tunnels:false`, tunnel terminals still make local contact. Traversal stays on the selected sheet.
+
+Combine filters by intersection. Apply the neighborhood before the region, then apply kind and label tests to components only. Wires depend only on the neighborhood and region. The original sheet order and IDs are preserved. Summary mode or any of these four filters adds `total_components`, `matched_components`, `total_wires` and `matched_wires` per sheet. Counts are independent of `fields`, so `fields:[]` gives counts and identity alone when a filter or summary is active. Other requested sheet fields describe the whole definition.
+
+For `project_netlist`, supply a nonempty `components` list with the same reference format and one `circuit`. By default this returns just the logical nets incident to the targets. Each extra hop adds the nets incident to the next layer of components. Only scoped requests accept `hops` (0–4) and report `total_nets` and `matched_nets`. Totals use the same `include_wires` setting as the result. Net IDs retain their original numbering. Interface, clock and child lists remain sheet-wide. With `include_bits:true`, each [alias group](#inspect-electrical-evidence) touching a returned net retains all members, including references to nets outside the slice.
 
 ### Follow an object through a patch
 

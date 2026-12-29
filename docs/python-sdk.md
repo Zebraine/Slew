@@ -184,11 +184,39 @@ committed = project.patch(preview.patch, guard={"revision": base["revision"]}, i
 print(committed["base_revision"], committed["revision"], committed["dirty"])
 ```
 
-A dry run reports `projected_revision` and `projected_dirty` alongside the live `revision` and `dirty`. Check both `session_id` and `base_revision` before replay. A fork has a different session ID even when revisions match. Saving clears `dirty` and can advance the revision. Omitting `circuit` and `fields` gives the full snapshot. Filtering preserves session metadata and sheet identities.
+A dry run reports `projected_revision` and `projected_dirty` alongside the live `revision` and `dirty`. Check both `session_id` and `base_revision` before replay. A fork has a different session ID even when revisions match. Saving clears `dirty` and can advance the revision. Calling `snapshot()` without arguments gives the full snapshot. Filtering preserves session metadata and sheet identities.
+
+### Try edits and restore the document
+
+Start with a fresh project. Save an in-memory checkpoint, try two edits and restore using the revision from the last committed patch.
+
+```python
+saved = project.checkpoint(label="before wiring")
+with project.edit(guard={"revision": saved["revision"]}) as first:
+    sheet = first.circuit(1)
+    sheet.add("Pin", (0, 0), label="Data")
+    sheet.add("NOT Gate", (200, 0))
+assert first.result is not None
+with project.edit(guard={"revision": first.result["revision"]}) as second:
+    sheet = second.circuit(1)
+    sheet.connect(sheet.component(1)[0], sheet.component(2)["in0"])
+assert second.result is not None
+
+listing = project.checkpoints()
+print(listing["count"], listing["total_bytes"])
+restored = project.restore(saved["checkpoint_id"],
+                           guard={"revision": second.result["revision"]})
+assert restored["revision"] > second.result["revision"]
+assert project.snapshot(1)["circuits"][0]["components"] == []
+```
+
+`ProjectCheckpointResult` includes `checkpoint_id`, `saved_revision` and estimated `bytes`. `ProjectCheckpointsResult` lists entries in creation order. Labels accept up to 128 characters. Each session retains up to 32 entries and 64 MiB until close, subject to the host memory budget. A fork starts with its own empty list.
+
+`ProjectRestoreResult` reports a fresh revision and the dirty state against the current save baseline. Restore never writes to disk. It preserves retired agent IDs, invalidates prior cursors and plans, and discards the simulation and its runtime checkpoints. Reopen the simulation after restoring. Use `project.simulation.checkpoint()` for runtime state. See the [document checkpoint contract](cli.md#restore-a-document-checkpoint) for guards, limits and errors.
 
 ### Guard a publication
 
-Pass a `Guard` mapping to `plan`, `edit`, `patch`, `save` or `convert`. All supplied checks must pass. The optional `revision` protects unsaved changes and retired IDs. `source_sha256` checks the cached source baseline. Planning and editing do not reread disk or protect external ROM and plugin inputs. Saving checks the source under lock.
+Pass a `Guard` mapping to `plan`, `edit`, `patch`, `restore`, `save` or `convert`. All supplied checks must pass. The optional `revision` protects unsaved changes and retired IDs. `source_sha256` checks the cached source baseline. Planning and editing do not reread disk or protect external ROM and plugin inputs. Saving checks the source under lock.
 
 ```python
 from slew import Guard
@@ -696,6 +724,38 @@ Use `include_kinds`, `exclude_kinds`, `include` and `exclude` to change the [saf
 ## Inspect and simulate
 
 `snapshot()` returns document geometry and definitions. Coordinates remain `[x, y]` pairs. Use `point_dict` and `bounds_dict` for named coordinates. `netlist()` reports logical endpoints, widths and tunnels. `metrics()` counts each definition once. `check()` reports electrical errors and warnings separately. These three inspections accept an optional numeric ID, persistent circuit ID or exact circuit name.
+
+### Find components and follow their nets
+
+On the counter example, find the counter by kind and inspect its immediate neighborhood. Use a persistent component ID returned by the first query.
+
+```python
+from slew import NeighborhoodQuery
+
+matches = project.snapshot(1, detail="summary", fields=["components"],
+                           kinds=["Counter"], region=((0, 0), (800, 400)))
+sheet = matches["circuits"][0]
+print(sheet["matched_components"], sheet["total_components"])
+counter = sheet["components"][0]
+query: NeighborhoodQuery = {
+    "targets": [{"agent_id": counter["agent_id"]}],
+    "hops": 1,
+    "include_tunnels": False,
+}
+near = project.snapshot(1, detail="summary", fields=["components", "wires"],
+                        neighborhood=query)["circuits"][0]
+logical = project.netlist(1, components=query["targets"], hops=0,
+                          include_wires=True, include_bits=True)["circuits"][0]
+print(near["matched_wires"], len(logical["nets"]))
+```
+
+`SnapshotDetail` selects `"full"` (default) or `"summary"`. The latter returns a `SummaryProjectSnapshot` with `SummaryComponentSnapshot` records for identity, bounds, placement, facing and bit width. Labels, subcircuit IDs and compact plugin identities appear where applicable. Read a full snapshot for ports and properties.
+
+Use `label_contains="data"` for a case-insensitive substring search. Both label and kind filters affect only components. An inclusive `region` filters components and wires. A neighborhood requires one circuit and one or more `{"id": ...}` or `{"agent_id": ...}` references. At zero hops it includes the targets and their incident wires. Each hop crosses one net (default 1, maximum 8). Named tunnels join by default. Request `fields=[]` with summary or filters to read counts without the arrays.
+
+Scoped `netlist()` starts at the incident logical nets and accepts 0–4 additional hops. It includes sheet-wide and matched net counts. Bit aliases touching those nets keep their full membership. See [slice selection](cli.md#inspect-a-slice-of-a-sheet) for composition and identifiers.
+
+### Check electrical evidence
 
 Use `project.check(circuit=..., detail=..., scope=...)` to get a `CheckResult` with the effective `scope`, `ok`, `summary` and `diagnostics`. The default `CheckScope` is `"definition"`. It checks the selected definition or all definitions independently. Patch and plan inspections use that default. Choose `"hierarchy"` to follow instances from the selected circuit or main. Net findings appear once per reachable definition. Each feedback witness identifies the actual instances involved.
 
