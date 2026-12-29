@@ -1178,7 +1178,38 @@ fn plan_batch(
             }
             _ => (&[][..], None),
         };
-        route_error(e, owner, ports, guide)
+        if let RouteError::InNet {
+            attempts, error, ..
+        } = &e
+        {
+            let (start, stub) = match error.as_ref() {
+                RouteError::SearchFailed(f) => (f.start, false),
+                RouteError::StubFailed { summary, .. } => (Some(summary.point), true),
+                _ => (None, false),
+            };
+            let blocked = ports
+                .iter()
+                .copied()
+                .filter(|&(id, port)| {
+                    start.is_none_or(|p| {
+                        circuit
+                            .component(id)
+                            .is_some_and(|c| c.ports().get(port) == Some(&p))
+                    })
+                })
+                .collect::<Vec<_>>();
+            let mut failure = route_error(e.clone(), owner, ports, guide);
+            if failure.code == "route_blocked" {
+                let reason = failure.details["reason"]
+                    .as_str()
+                    .unwrap_or("route_blocked");
+                failure.details["blocker_summary"] =
+                    json!(attempts.blocker_summary(circuit, &blocked, reason, stub));
+            }
+            failure
+        } else {
+            route_error(e, owner, ports, guide)
+        }
     })?;
     let before = match before {
         Some(before) => before,
@@ -1241,6 +1272,10 @@ fn plan_batch(
         tunnels += route.tunnels.len();
         outcomes.push(json!({"name":request.name,"mode":mode,"wires_added":route.wires.len(),"tunnels_added":route.tunnels.len(),
             "crossings":net.crossings,"span":net.span,"tunnel_label":route.tunnels.first().map(|t|&t["label"]),"tunnel_trigger":net.tunnel_trigger,"pass_index":net.pass,"trial_index":net.trial_index}));
+        if net.recovered {
+            outcomes[index]["recovered"] = true.into();
+            outcomes[index]["recovery_strategy"] = net.recovery_strategy.into();
+        }
         if let Some(lane) = inputs.and_then(|inputs| inputs[index].lane) {
             lane.record(outcomes.last_mut().unwrap());
         }

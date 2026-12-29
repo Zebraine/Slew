@@ -184,3 +184,71 @@ impl Layout<'_> {
         result
     }
 }
+
+#[derive(Debug, Serialize)]
+pub struct BlockingComponent {
+    component_id: Id,
+    kind: &'static str,
+    bounds: [[i32; 2]; 2],
+    hits: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BlockerSummary<'a> {
+    reason: &'a str,
+    top_components: Vec<BlockingComponent>,
+    blocked_port_directions: Vec<Facing>,
+    affected_neighbor_nets: &'a BTreeSet<usize>,
+    suggestion: &'static str,
+}
+
+impl Attempts {
+    /// Rank all rejected steps before taking the top eight, independently
+    /// of the bounded sample of raw witnesses.
+    pub fn blocker_summary<'a>(
+        &'a self,
+        c: &Circuit,
+        ports: &[(Id, usize)],
+        reason: &'a str,
+        stub: bool,
+    ) -> BlockerSummary<'a> {
+        let mut top_components = c
+            .components
+            .iter()
+            .filter_map(|p| {
+                let &hits = self.component_hits.get(&p.id)?;
+                let (a, b) = p.grid_bounds();
+                Some(BlockingComponent {
+                    component_id: p.id,
+                    kind: p.kind.name(),
+                    bounds: [[a.x, a.y], [b.x, b.y]],
+                    hits,
+                })
+            })
+            .collect::<Vec<_>>();
+        top_components.sort_by_key(|p| (std::cmp::Reverse(p.hits), p.component_id));
+        top_components.truncate(8);
+        let mut blocked_port_directions = Vec::new();
+        for &(id, index) in ports {
+            if let Some(side) = c.component(id).and_then(|p| p.port_side(index))
+                && !blocked_port_directions.contains(&side)
+            {
+                blocked_port_directions.push(side);
+            }
+        }
+        let suggestion = match reason {
+            "off_grid" => "Snap the terminal to the routing grid.",
+            _ if stub => "Leave a clear outward stub and space for its tunnel label.",
+            "budget_exhausted" => "Shorten the span or provide an intermediate waypoint.",
+            "label_keepout" => "Move the label away from the requested path.",
+            _ => "Open a channel along the port normal or move nearby nets.",
+        };
+        BlockerSummary {
+            reason,
+            top_components,
+            blocked_port_directions,
+            affected_neighbor_nets: &self.neighbors,
+            suggestion,
+        }
+    }
+}

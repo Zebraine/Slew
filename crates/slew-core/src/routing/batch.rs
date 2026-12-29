@@ -104,6 +104,8 @@ impl RouteError {
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct NetRoute {
     pub route: Route,
+    pub recovered: bool,
+    pub recovery_strategy: Option<&'static str>,
     pub attempts: Attempts,
     pub crossings: usize,
     pub span: u64,
@@ -156,13 +158,20 @@ fn label(c: &Circuit, requested: Option<&str>) -> Option<String> {
         .find(|s| !used.contains(s.as_str()))
 }
 
+struct Trial<'a> {
+    owners: &'a [Option<usize>],
+    escapes: &'a [clearance::Escape],
+    pending: &'a BTreeSet<usize>,
+    history: &'a BTreeMap<Point, u64>,
+    pass: u8,
+}
+
 impl BatchConfig {
     fn plan(
         &self,
         c: &Circuit,
         job: &Job<'_>,
-        history: &BTreeMap<Point, u64>,
-        pass: u8,
+        trial: &Trial<'_>,
         decision: &mut NetRoute,
         attempts: &mut Attempts,
     ) -> Result<Route, RouteError> {
@@ -189,6 +198,12 @@ impl BatchConfig {
                 .chain(&job.request.constraints.keepouts),
             &terminals,
         );
+        for escape in trial.escapes {
+            if trial.pending.contains(&escape.job) && !job.original.contains(&escape.net) {
+                escape.reserve(&mut layout, &terminals);
+            }
+        }
+        let pass = trial.pass;
         let (crossing, turn) = match self.preset {
             RoutePreset::Compact => (3, 25),
             RoutePreset::LowCrossing => (80, 10),
@@ -198,7 +213,7 @@ impl BatchConfig {
             allow_boundary_hug: job.allow_boundary_hug,
             crossing: crossing + u64::from(pass) * 80,
             turn,
-            history: (pass > 0).then_some(history),
+            history: (pass > 0).then_some(trial.history),
             pops: if pass == 0 { search::MAX_POPS } else { 12_000 },
         };
         decision.crossing_cost = layout.costs.crossing;
@@ -320,7 +335,18 @@ impl BatchConfig {
                 Err(e) => Err(e),
             }
         })();
-        attempts.append(layout.attempts.into_inner());
+        let mut trace = layout.attempts.into_inner();
+        // Temporary wire IDs are local to this candidate. Resolve them
+        // before merging evidence across trials with different routing orders.
+        for (wire, owner) in c.wires.iter().zip(trial.owners) {
+            if let Some(index) = owner
+                && trace.wire_hits.contains(&wire.id)
+            {
+                trace.neighbors.insert(*index);
+            }
+        }
+        trace.wire_hits.clear();
+        attempts.append(trace);
         if result.as_ref().is_ok_and(|route| route.tunnels.is_empty()) {
             decision.tunnel_trigger = None;
         }
@@ -356,6 +382,13 @@ struct Candidate {
 }
 
 impl Candidate {
+    fn exhausted(&self) -> bool {
+        self.blocked.values().any(|e| {
+            matches!(e, RouteError::SearchFailed(f)
+                if matches!(f.reason, "budget_exhausted" | "window_exhausted"))
+        })
+    }
+
     fn score(&self) -> (usize, usize, usize, u64) {
         (
             self.blocked.len(),
@@ -443,6 +476,7 @@ pub fn route_batch_ordered(
 ) -> Result<BatchRoute, RouteError> {
     let topology = circuit.connectivity();
     let mut jobs = Vec::new();
+    let mut escapes = Vec::new();
     let mut adjacent = BTreeMap::<usize, Vec<usize>>::new();
     for (i, request) in requests.iter().enumerate() {
         if !(2..=64).contains(&request.endpoints.len()) {
@@ -467,6 +501,11 @@ pub fn route_batch_ordered(
             !request.constraints.taps.is_empty(),
         )
         .map_err(|e| e.in_net(i))?;
+        escapes.extend(
+            terminals
+                .iter()
+                .filter_map(|t| clearance::Escape::dense(i, t)),
+        );
         let original: BTreeSet<_> = terminals.iter().map(|t| t.net).collect();
         for &net in &original {
             adjacent.entry(net).or_default().push(i);
@@ -503,7 +542,20 @@ pub fn route_batch_ordered(
     let mut attempts = vec![Attempts::default(); jobs.len()];
     let mut stale = 0;
     let passes = config.congestion_passes.clamp(1, 16);
-    'passes: for pass in 0..passes {
+    // Even one-pass optimized batches may reopen a blocked local channel
+    // twice. Explicit request order never promotes a later job.
+    let mut promotions = 0;
+    'passes: for pass in 0..passes.saturating_add(2) {
+        let promote = !request_order && best.as_ref().is_some_and(Candidate::exhausted);
+        if promote && promotions == 2 {
+            break;
+        }
+        if pass >= passes && !promote {
+            break;
+        }
+        if promote {
+            promotions += 1;
+        }
         let mut c = circuit.clone();
         let mut owners = vec![None; c.wires.len()];
         let mut candidate = Candidate::default();
@@ -606,14 +658,23 @@ pub fn route_batch_ordered(
         } else {
             pass
         };
+        let mut pending: BTreeSet<_> = order.iter().copied().collect();
         for (trial_index, &i) in order.iter().enumerate() {
+            pending.remove(&i);
+            let trial = Trial {
+                owners: &owners,
+                escapes: &escapes,
+                pending: &pending,
+                history: &history,
+                pass: negotiation,
+            };
             let net = &mut candidate.plan.nets[i];
             net.span = jobs[i].span;
             net.trial_index = trial_index;
             net.pass = pass;
             let job = &jobs[i];
             let route = config
-                .plan(&c, job, &history, negotiation, net, &mut attempts[i])
+                .plan(&c, job, &trial, net, &mut attempts[i])
                 .or_else(|error| {
                     if !error.blocked()
                         || job.request.guide.is_some()
@@ -624,10 +685,36 @@ pub fn route_batch_ordered(
                     }
                     // A different root changes both the first leg and subsequent taps.
                     net.reversed = true;
-                    config.plan(&c, job, &history, negotiation, net, &mut attempts[i])
+                    config.plan(&c, job, &trial, net, &mut attempts[i])
+                })
+                .or_else(|error| {
+                    let exhausted = matches!(&error, RouteError::SearchFailed(f)
+                        if f.reason == "budget_exhausted");
+                    if config.preset != RoutePreset::LowCrossing || negotiation != 0 || !exhausted {
+                        return Err(error);
+                    }
+                    // Change costs only, retaining every policy and the normal
+                    // 40k-pop per-leg cap. Never relax geometric exclusions.
+                    let relaxed = BatchConfig {
+                        preset: RoutePreset::Balanced,
+                        ..config.clone()
+                    };
+                    let route = relaxed.plan(&c, job, &trial, net, &mut attempts[i])?;
+                    net.recovery_strategy = Some("balanced_crossing_cost");
+                    Ok(route)
                 });
             match route {
                 Ok(route) => {
+                    if let Some(old) = &best {
+                        net.recovery_strategy = net
+                            .recovery_strategy
+                            .or(old.plan.nets[i].recovery_strategy)
+                            .or_else(|| {
+                                (promote && old.blocked.contains_key(&i))
+                                    .then_some("promote_blocked_net")
+                            });
+                    }
+                    net.recovered = net.recovery_strategy.is_some();
                     apply(&mut c, &mut owners, i, &route);
                     net.route = route;
                 }

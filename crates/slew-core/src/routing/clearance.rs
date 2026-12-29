@@ -104,3 +104,47 @@ impl Circuit {
         scores[0] <= scores[1]
     }
 }
+
+/// Keep the first two outward cells of an unfinished dense bank free,
+/// including during shortcut simplification and tunnel stub placement.
+pub(super) struct Escape {
+    pub job: usize,
+    pub net: usize,
+    component: Id,
+    area: Rect,
+}
+
+impl Escape {
+    pub fn dense(job: usize, t: &Terminal<'_>) -> Option<Self> {
+        let c = t.component;
+        let side = c.port_side(t.index)?;
+        let step = side.transform(Point::new(GRID, 0));
+        if !c.ports().iter().enumerate().any(|(i, &p)| {
+            i != t.index
+                && p != t.point
+                && ((step.x == 0 && p.y == t.point.y) || (step.y == 0 && p.x == t.point.x))
+                && metrics::length(p, t.point) <= 20
+                && c.port_side(i) == Some(side)
+        }) {
+            return None;
+        }
+        let start = t.point + step;
+        Some(Self {
+            job,
+            net: t.net,
+            component: c.id,
+            area: Rect::new(start, start + step),
+        })
+    }
+
+    pub fn reserve(&self, layout: &mut Layout<'_>, terminals: &[&Terminal<'_>]) {
+        if !terminals.iter().any(|t| self.area.contains(t.point)) {
+            layout
+                .keepout_index
+                .insert(layout.keepouts.len(), self.area);
+            layout
+                .keepouts
+                .push((self.area, "port_escape", Some(self.component)));
+        }
+    }
+}

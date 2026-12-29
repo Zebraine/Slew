@@ -525,6 +525,14 @@ impl Leg<'_> {
             if distance == 0 && !crossing {
                 return Some(segments(state, &best));
             }
+            if crossing {
+                // Both turns are forbidden on this wire. Record its owner
+                // even when the straight continuation hits another blocker.
+                let blocker = self.blocker(p, p, p, true);
+                evidence.blocker_count += 1;
+                self.layout.attempts.borrow_mut().reject(&blocker);
+                attempts::sample(&mut evidence.blockers, &blocker);
+            }
             for facing in Facing::ALL {
                 let delta = facing.transform(Point::new(1, 0));
                 let axis = if delta.y == 0 {
@@ -575,17 +583,9 @@ impl Leg<'_> {
                     Ok(cost) => cost,
                     Err(at) => {
                         evidence.blocker_count += 1;
-                        if (evidence.blockers.len() < 8
-                            && !evidence.blockers.iter().any(|b| b.point == at))
-                            || (!self.layout.keepouts.is_empty()
-                                && self.layout.obstruction(p, q).is_some())
-                        {
-                            let blocker = self.blocker(p, q, at, false);
-                            self.layout.attempts.borrow_mut().reject(&blocker);
-                            attempts::sample(&mut evidence.blockers, &blocker);
-                        } else {
-                            self.layout.attempts.borrow_mut().blocker_count += 1;
-                        }
+                        let blocker = self.blocker(p, q, at, false);
+                        self.layout.attempts.borrow_mut().reject(&blocker);
+                        attempts::sample(&mut evidence.blockers, &blocker);
                         continue;
                     }
                 };

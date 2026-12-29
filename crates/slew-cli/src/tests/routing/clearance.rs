@@ -86,6 +86,9 @@ fn tunnel_failure_identifies_the_requested_port_and_all_immediate_obstructions()
     let err = b.patch(json!(ops), false).unwrap_err();
     assert_eq!(err.code, "route_blocked", "{err:?}");
     let stub = &err.details["stub"];
+    let summary = &err.details["blocker_summary"];
+    assert_eq!(summary["top_components"][0]["component_id"], 1);
+    assert_eq!(summary["blocked_port_directions"], json!(["east"]));
     assert_eq!(stub["component"], 1);
     assert_eq!(stub["port"], 0);
     assert_eq!(stub["point"], json!([0, 0]));
@@ -138,4 +141,28 @@ fn a_clear_stub_with_a_blocked_label_reports_the_first_longer_offset() {
     assert_eq!(stub["free_directions"], json!(["east"]));
     assert_eq!(stub["clear_direction"], "east");
     assert_eq!(stub["min_clear_offset"], 50);
+}
+
+#[test]
+fn truncated_search_keeps_full_ranked_summary_and_neighbor_indices() {
+    let mut b = Board::new();
+    let err = b.patch(json!([
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[0,-100]},
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[0,100]},
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[500,0]},
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[50,0]},
+        {"op":"route_nets","circuit":1,"keepouts":[[[250,-600],[260,600]]],"policy":{"congestion_passes":1},"nets":[
+            {"endpoints":endpoints()},
+            {"endpoints":[{"id":3,"port":0},{"id":4,"port":0}]}
+        ]}
+    ]),false).unwrap_err();
+    assert_eq!(err.code, "route_blocked", "{err:?}");
+    assert_eq!(err.details["truncated"], true);
+    let summary = &err.details["blocker_summary"];
+    assert_eq!(summary["reason"], "window_exhausted");
+    assert_eq!(summary["affected_neighbor_nets"], json!([0]));
+    assert_eq!(summary["blocked_port_directions"], json!(["east"]));
+    assert!(summary["top_components"][0]["hits"].as_u64().unwrap() > 8);
+    let frame = serde_json::to_string(&crate::wire_envelope(Err(err))).unwrap();
+    assert!(frame.find("\"blocker_summary\"").unwrap() < frame.find("\"attempts\"").unwrap());
 }

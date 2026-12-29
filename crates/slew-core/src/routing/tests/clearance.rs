@@ -169,3 +169,117 @@ fn trapped_port_can_use_a_reported_outline_without_crossing_a_keepout() {
     );
     assert!(!c.wires.iter().any(|w| w.contains(blocked)));
 }
+
+#[test]
+fn reserve_dense_register_and_mux_exits_before_crossing_their_input_banks() {
+    for (kind, ports) in [
+        (Kind::Register, &[(1, 0), (3, 60), (4, -60)][..]),
+        (
+            Kind::Plexer(crate::Plexer::Multiplexer),
+            &[(2, -60), (3, 60)][..],
+        ),
+    ] {
+        let mut c = Circuit::default();
+        let mut part = Component::new(kind, Point::ZERO);
+        part.bits = 1;
+        let id = c.add_component(part);
+        let mut jobs = vec![request(vec![
+            pin(&mut c, -40, -120, Facing::South),
+            pin(&mut c, -40, 120, Facing::North),
+        ])];
+        for &(i, y) in ports {
+            jobs.push(request(vec![pin(&mut c, -200, y, Facing::East), (id, i)]));
+        }
+        let config = BatchConfig {
+            congestion_passes: 1,
+            ..Default::default()
+        };
+        let plan = route_batch(&c, &jobs, &config).unwrap();
+        for &(a, b) in &plan.nets[0].route.wires {
+            assert!(!Rect::new(a, b).touches(Rect::new(Point::new(-50, -10), Point::new(-40, 10))));
+        }
+        for net in plan.nets {
+            apply(&mut c, net.route);
+        }
+        let d = c.layout_diagnostics();
+        assert!(d.boundary_hugging_wires.is_empty());
+        assert!(d.wire_body_collisions.is_empty());
+        assert!(d.dangling_wire_ends.is_empty());
+    }
+}
+
+#[test]
+fn optimized_retry_routes_the_only_exit_before_a_flexible_neighbor() {
+    let mut c = Circuit::default();
+    let vertical = request(vec![
+        pin(&mut c, 10, -70, Facing::South),
+        pin(&mut c, 10, 70, Facing::North),
+    ]);
+    let mut corner = request(vec![
+        pin(&mut c, 200, 200, Facing::West),
+        pin(&mut c, 0, 0, Facing::East),
+    ]);
+    // The second net must turn immediately at (10, 0).
+    corner.constraints.keepouts = [(0, -10), (0, 10), (20, 0)]
+        .map(|(x, y)| Keepout {
+            min: Point::new(x, y),
+            max: Point::new(x, y),
+            label: false,
+        })
+        .into();
+    let jobs = [vertical, corner];
+    let config = BatchConfig {
+        congestion_passes: 1,
+        ..Default::default()
+    };
+    let Err(RouteError::InNet {
+        index, attempts, ..
+    }) = route_batch(&c, &jobs, &config)
+    else {
+        panic!("request order should block the bend");
+    };
+    assert_eq!(index, 1);
+    assert_eq!(attempts.pops, 6);
+    assert_eq!(attempts.neighbors, BTreeSet::from([0]));
+    assert!(attempts.blockers.iter().any(|b| b.reason == "turn_on_wire"));
+    let plan = route_batch_ordered(&c, &jobs, &config, false).unwrap();
+    assert_eq!(plan.nets[1].recovery_strategy, Some("promote_blocked_net"));
+    assert!(plan.nets[1].recovered);
+    assert_eq!(plan.nets[1].trial_index, 0);
+    for net in plan.nets {
+        apply(&mut c, net.route);
+    }
+    assert_eq!(c.connectivity().net_count, 2);
+    assert!(c.layout_diagnostics().dangling_wire_ends.is_empty());
+}
+
+#[test]
+fn low_crossing_budget_retries_at_balanced_cost_without_tunnels() {
+    let mut c = Circuit::default();
+    let net = request(vec![
+        pin(&mut c, 0, 0, Facing::East),
+        pin(&mut c, 3000, 3000, Facing::West),
+    ]);
+    for x in (50..3000).step_by(30) {
+        c.add_wire(Point::new(x, -500), Point::new(x, 3500));
+    }
+    let config = BatchConfig {
+        preset: RoutePreset::LowCrossing,
+        congestion_passes: 1,
+        ..Default::default()
+    };
+    let result = route_batch(&c, &[net], &config).unwrap();
+    let route = &result.nets[0];
+    assert!(
+        route
+            .attempts
+            .samples
+            .iter()
+            .any(|s| s.rejection == Some("budget_exhausted"))
+    );
+    assert!(route.recovered);
+    assert_eq!(route.recovery_strategy, Some("balanced_crossing_cost"));
+    assert_eq!(route.crossing_cost, 8);
+    assert!(route.route.tunnels.is_empty());
+    assert!(route.attempts.pops <= 80000);
+}

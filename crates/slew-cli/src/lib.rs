@@ -74,10 +74,14 @@ fn serialize_details<S: serde::Serializer>(
     serializer: S,
 ) -> std::result::Result<S::Ok, S::Error> {
     if let Some(map) = details.as_object()
-        && let Some(stub) = map.get_key_value("stub")
+        && map.contains_key("blocker_summary")
     {
+        let first = ["blocker_summary", "stub"];
         return serializer.collect_map(
-            std::iter::once(stub).chain(map.iter().filter(|(key, _)| *key != "stub")),
+            first
+                .iter()
+                .filter_map(|k| map.get_key_value(*k))
+                .chain(map.iter().filter(|(key, _)| !first.contains(&key.as_str()))),
         );
     }
     details.serialize(serializer)

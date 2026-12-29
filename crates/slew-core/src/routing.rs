@@ -17,8 +17,8 @@ pub use batch::{
     TunnelMode, route_batch, route_batch_ordered,
 };
 pub use diagnostics::{
-    BoundaryHuggingWire, ComponentOverlap, CrossingPoint, DanglingWireEnd, LayoutDiagnostics,
-    UnconnectedPort, WireBodyCollision,
+    BlockerSummary, BlockingComponent, BoundaryHuggingWire, ComponentOverlap, CrossingPoint,
+    DanglingWireEnd, LayoutDiagnostics, UnconnectedPort, WireBodyCollision,
 };
 pub use guide::{RouteCorner, RouteGuide, RouteMode, RouteTrunk, RouteWaypoint, verify_taps};
 pub use metrics::{CircuitMetrics, NetMetrics};
@@ -344,7 +344,7 @@ struct Layout<'a> {
     normals: BTreeMap<Point, Facing>,
     wires: WireIndex<'a>,
     bodies: Vec<(Id, Rect)>,
-    keepouts: Vec<(Rect, bool)>,
+    keepouts: Vec<(Rect, &'static str, Option<Id>)>,
     off_grid: bool,
     attempts: std::cell::RefCell<Attempts>,
     costs: search::Costs<'a>,
@@ -396,7 +396,11 @@ impl<'a> Layout<'a> {
             let rect = Rect::new(k.min, k.max);
             if !terminals.iter().any(|t| rect.contains(t.point)) {
                 self.keepout_index.insert(self.keepouts.len(), rect);
-                self.keepouts.push((rect, k.label));
+                self.keepouts.push((
+                    rect,
+                    if k.label { "label_keepout" } else { "keepout" },
+                    None,
+                ));
             }
         }
     }
@@ -406,17 +410,17 @@ impl<'a> Layout<'a> {
         if self.keepouts.is_empty() {
             return None;
         }
-        let (rect, label) = self
+        let (rect, reason, component) = self
             .keepout_index
             .candidates(segment)
             .map(|i| self.keepouts[i])
-            .find(|(r, _)| r.touches(segment))?;
+            .find(|(r, ..)| r.touches(segment))?;
         Some(Blocker {
-            reason: if label { "label_keepout" } else { "keepout" },
+            reason,
             bounds: Some((rect.min, rect.max)),
             point: rect.nearest(b),
             segment: (a, b),
-            component: None,
+            component,
             wire: None,
             foreign_net: None,
         })

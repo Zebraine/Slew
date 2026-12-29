@@ -18,12 +18,20 @@ pub struct Attempts {
     pub pops: usize,
     pub blocker_count: usize,
     pub blockers: Vec<Blocker>,
+    pub(super) component_hits: BTreeMap<Id, usize>,
+    pub(super) wire_hits: BTreeSet<Id>,
+    pub(super) neighbors: BTreeSet<usize>,
     pub(super) pass: u8,
     pub(super) reversed: bool,
 }
 
 impl Attempts {
     pub(super) fn append(&mut self, other: Self) {
+        for (component, hits) in other.component_hits {
+            *self.component_hits.entry(component).or_default() += hits;
+        }
+        self.wire_hits.extend(other.wire_hits);
+        self.neighbors.extend(other.neighbors);
         self.count += other.count;
         self.pops += other.pops;
         self.blocker_count += other.blocker_count;
@@ -60,6 +68,12 @@ impl Attempts {
         }
     }
     pub(super) fn reject(&mut self, blocker: &Blocker) {
+        if let Some(id) = blocker.component {
+            *self.component_hits.entry(id).or_default() += 1;
+        }
+        if let Some(id) = blocker.wire {
+            self.wire_hits.insert(id);
+        }
         self.blocker_count += 1;
         sample(&mut self.blockers, blocker);
     }
