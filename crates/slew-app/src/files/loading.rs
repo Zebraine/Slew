@@ -1,5 +1,6 @@
 //! File preparation owns its inputs. Only the foreground commit changes the
 //! editor, active registry, recent paths, recovery ownership or simulation.
+mod libraries;
 use super::*;
 use crate::{
     background::{Cancellation, LatestWorker},
@@ -42,10 +43,12 @@ enum Prepared {
     Startup(Box<Autosave>, Option<PathBuf>, Option<OpenResult>),
     Open(OpenResult),
     Source(String, Option<PathBuf>),
+    Manager(libraries::Outcome),
     Recovered(Box<Autosave>, Box<Document>),
     Library(PathBuf, Box<LibraryImport>, Resolution),
     Plugin(PathBuf, Registry, Vec<PluginSource>),
     Repair(Resolution),
+    Refresh(Resolution),
     Checked(Box<Resolution>, bool),
 }
 
@@ -266,6 +269,12 @@ impl Files {
                     return self.commit_open(result, workspace, sim);
                 }
             }
+            Ok(Prepared::Manager(result)) => {
+                if let Err(e) = self.finish_manager(result, workspace, sim) {
+                    self.error(tr(&e).into());
+                    return false;
+                }
+            }
             Ok(Prepared::Source(id, path)) => {
                 if let Some(path) = path {
                     workspace.host.available_libraries.insert(id);
@@ -288,9 +297,14 @@ impl Files {
             Ok(Prepared::Plugin(path, registry, sources)) => {
                 self.plugins = registry;
                 workspace.set_plugin_sources(sources);
+                self.active_sources
+                    .clone_from(&workspace.project().plugin_sources);
                 workspace.libraries = self.plugins.libraries().collect();
                 sim.set_plugins(self.plugins.clone());
                 self.remember_parent(&path);
+            }
+            Ok(Prepared::Refresh(resolution)) => {
+                self.finish_resolution(resolution, false, workspace, sim)
             }
             Ok(Prepared::Repair(resolution)) => {
                 self.finish_resolution(resolution, true, workspace, sim)
@@ -465,13 +479,34 @@ impl Files {
         });
     }
 
+    // Undo and redo can restore dependency metadata without a file command.
+    // Resolve that exact set again before the new simulation context runs.
+    pub(crate) fn sync_sources(&mut self, workspace: &mut Workspace, sim: &mut impl Host) {
+        if self.busy()
+            || self.allow_close
+            || self.active_sources == workspace.project().plugin_sources
+        {
+            return;
+        }
+        self.resolve_project(workspace, sim, Prepared::Refresh);
+    }
+
     pub(super) fn repair(&mut self, workspace: &mut Workspace, sim: &mut impl Host) {
+        self.resolve_project(workspace, sim, Prepared::Repair);
+    }
+
+    fn resolve_project(
+        &mut self,
+        workspace: &mut Workspace,
+        sim: &mut impl Host,
+        prepare: fn(Resolution) -> Prepared,
+    ) {
         let project = workspace.project().clone();
         let current = self.storage.path.clone();
         self.schedule(workspace, sim, Resume::None, move |sources, cancel| {
             sources
                 .resolve(&project, plugins::base(current.as_deref()), vec![], cancel)
-                .map(Prepared::Repair)
+                .map(prepare)
         });
     }
 
@@ -521,6 +556,15 @@ impl Files {
         workspace: &mut Workspace,
         sim: &mut impl Host,
     ) {
+        self.load_plugin_checked(path, None, workspace, sim)
+    }
+    fn load_plugin_checked(
+        &mut self,
+        path: PathBuf,
+        digest: Option<String>,
+        workspace: &mut Workspace,
+        sim: &mut impl Host,
+    ) {
         let mut project = workspace.project().clone();
         let mut registry = self.plugins.clone();
         let current = self.storage.path.clone();
@@ -528,6 +572,11 @@ impl Files {
             let prepare = move |path: &Path| {
                 let bytes = storage::read_file(path, "Choose a regular .wasm file.")?;
                 cancel.check()?;
+                if digest.is_some_and(|d| d != slew_file::libraries::sha256(&bytes)) {
+                    return Err(
+                        tr("The library changed. Check updates and review it again.").into(),
+                    );
+                }
                 let plugin = sources.loader.load(&bytes)?;
                 cancel.check()?;
                 let manifest = plugin.manifest();

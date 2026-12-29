@@ -354,6 +354,24 @@ impl<O: ProjectObserver> Editor<O> {
         Ok(exported)
     }
 
+    /// Detach all exports and private dependencies together, preserving their local IDs.
+    pub fn detach_library(&mut self, library_id: &str) -> Result<(), String> {
+        self.prepare_library();
+        let mut project = self.session.project.clone();
+        if !project.circuit_libraries.iter().any(|s| s.id == library_id) {
+            return Err("Choose a circuit library.".into());
+        }
+        for def in &mut project.circuits {
+            if origin(def, library_id).is_some() {
+                def.library_origin = None;
+            }
+        }
+        remove_unused_source(&mut project, library_id);
+        validate(&project)?;
+        self.commit_library(project);
+        Ok(())
+    }
+
     pub fn detach_library_circuit(&mut self, id: Id) -> Result<(), String> {
         self.prepare_library();
         let mut project = self.session.project.clone();

@@ -26,6 +26,7 @@ pub enum FileAction {
         component: slew_core::Id,
         import: usize,
     },
+    ManageLibraries,
     OpenLibrarySource,
     ImportLibrary,
     LoadPlugin,

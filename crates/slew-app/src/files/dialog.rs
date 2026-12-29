@@ -3,6 +3,12 @@ use crate::dialogs::{ExportPreview, HostDialog, PluginRow};
 use slew_editor::memory::MemoryImportTarget;
 use std::path::PathBuf;
 pub(super) enum Dialog {
+    Libraries(Box<crate::dialogs::libraries::Manager>),
+    LibraryPicker(
+        Picker,
+        Box<crate::dialogs::libraries::Manager>,
+        crate::dialogs::libraries::Op,
+    ),
     Recovery {
         cli: Option<PathBuf>,
         view: slew_editor::RecoveryView,
@@ -107,6 +113,8 @@ impl Dialog {
                 .collect()
         }
         match self {
+            Self::Libraries(manager) => H::Libraries(manager.clone()),
+            Self::LibraryPicker(p, ..) => H::Picker(p.clone()),
             Self::Recovery { view, .. } => H::Recovery(view.clone()),
             Self::Plugins(resolution) => H::Plugins(rows(resolution)),
             Self::PluginPicker {

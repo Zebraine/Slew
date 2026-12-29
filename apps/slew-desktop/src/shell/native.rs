@@ -38,6 +38,8 @@ fn options(picker: &Picker) -> FileDialogOptions {
                 .filter(first.label(), &[first.extension()])
                 .filter(other.label(), &[other.extension()])
         }
+        Mode::InstallLibrary => options.filter(tr(description), &["lrs", "wasm"]),
+        Mode::NativeLibrary => options.filter(tr(description), &["lrs"]),
         Mode::Library => options.filter(Format::Circ.label(), &["circ"]),
         Mode::Plugin => options.filter(tr("Wasm plugins (*.wasm)"), &["wasm"]),
         Mode::Memory | Mode::ExportMemory => options.filter(tr("Memory images (*.hex)"), &["hex"]),

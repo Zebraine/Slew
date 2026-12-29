@@ -5,6 +5,7 @@ pub mod frequency;
 pub mod generation;
 pub mod grid;
 pub mod host_controls;
+pub mod libraries;
 pub mod memory;
 pub mod picker;
 pub mod pla;
@@ -74,6 +75,7 @@ impl PluginRow {
 }
 
 pub enum HostDialog {
+    Libraries(Box<libraries::Manager>),
     Recovery(RecoveryView),
     Plugins(Vec<PluginRow>),
     PluginPicker {
@@ -114,6 +116,7 @@ pub enum HostDialog {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Response {
+    Library(libraries::Op),
     Captured(Result<Vec<u8>, String>),
     Import,
     Recover,

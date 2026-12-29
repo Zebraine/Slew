@@ -29,6 +29,7 @@ pub struct Files {
     loader: PluginLoader,
     loading: loading::Loading,
     pub plugins: slew_plugin::Registry,
+    active_sources: Vec<slew_core::plugin::PluginSource>,
     pub storage: Storage,
     pub(crate) autosave: crate::recovery::Autosave,
     dialog: Option<Dialog>,
@@ -44,6 +45,7 @@ impl Default for Files {
             loading: Default::default(),
             loader: PluginLoader::default(),
             plugins: Default::default(),
+            active_sources: vec![],
             storage: Storage::new(),
             autosave: Default::default(),
             dialog: None,
@@ -157,6 +159,8 @@ impl Files {
         workspace: &mut Workspace,
         sim: &mut impl Host,
     ) {
+        self.active_sources
+            .clone_from(&workspace.project().plugin_sources);
         self.plugins = resolution.registry();
         workspace.host.fallback_sources = resolution
             .rows
@@ -205,6 +209,7 @@ impl Files {
                     self.navigate(NextDocument::Recent(path), workspace, sim);
                 }
             }
+            FileAction::ManageLibraries => self.scan_project(workspace, sim),
             FileAction::OpenLibrarySource => self.open_library_source(workspace, sim),
             FileAction::ImportLibrary => self.picker(Mode::Library),
             FileAction::LoadPlugin => self.picker(Mode::Plugin),
@@ -315,6 +320,7 @@ impl Files {
             NextDocument::New => {
                 self.autosave.finish_document();
                 self.plugins = Default::default();
+                self.active_sources.clear();
                 self.storage = Storage::new();
                 workspace.replace_project(Default::default());
                 self.storage.bind(workspace.editor.session.checkpoint());
@@ -456,12 +462,31 @@ impl Files {
                 Dialog::PluginPicker { resolution, .. } => {
                     self.dialog = Some(Dialog::Plugins(resolution))
                 }
+                Dialog::LibraryPicker(_, manager, _) => {
+                    self.dialog = Some(Dialog::Libraries(manager))
+                }
                 Dialog::Plugins(resolution) => self.import_warnings(resolution.warnings),
                 _ => {}
             }
             return;
         }
         match (dialog, response) {
+            (
+                Dialog::Plugins(resolution),
+                Response::Library(crate::dialogs::libraries::Op::Project),
+            ) => {
+                if resolution.warnings.is_empty() {
+                    self.scan_project(workspace, sim);
+                } else {
+                    self.import_warnings(resolution.warnings);
+                }
+            }
+            (Dialog::Libraries(manager), Response::Library(op)) => {
+                self.manage(manager, op, None, workspace, sim)
+            }
+            (Dialog::LibraryPicker(_, manager, op), Response::Pick(path)) => {
+                self.manage(manager, op, Some(path), workspace, sim)
+            }
             (Dialog::Recovery { cli, .. }, Response::Recover) => {
                 self.recover(cli, workspace, sim);
             }

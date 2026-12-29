@@ -11,6 +11,7 @@ use slew_app::{
 };
 use slew_editor::FileAction;
 mod editors;
+mod libraries;
 pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02X}")).collect()
 }
@@ -389,6 +390,7 @@ fn host(s: &State, t: Theme, d: &H, height: f32) -> (String, El) {
             return (tr(title).into(), c);
         }
         H::ExportPreview(v) => return (tr("Export image").into(), preview(s, t, v, height)),
+        H::Libraries(m) => return (tr("Manage Libraries…").into(), libraries::manager(s, t, m)),
         H::Plugins(rows) => {
             for (i, row) in rows.iter().enumerate() {
                 c = c
@@ -437,6 +439,11 @@ fn host(s: &State, t: Theme, d: &H, height: f32) -> (String, El) {
             }
             c = c.child(event(s, t, tr("Next error"), "nextError", E::NextError));
             choices.extend([
+                (
+                    "Manage Libraries…",
+                    "manageLibraries",
+                    R::Library(slew_app::dialogs::libraries::Op::Project),
+                ),
                 ("Check all", "all", R::CheckAll),
                 ("Apply", "apply", R::ConfirmPlugins),
             ]);
@@ -537,6 +544,13 @@ fn options(s: &State, t: Theme) -> El {
     let (deps, n) = project_options::dependencies(overview);
     let mut c = stack().child(
         line()
+            .child(event(
+                s,
+                t,
+                tr("Manage Libraries…"),
+                "manageLibraries",
+                E::File(FileAction::ManageLibraries),
+            ))
             .child(event(
                 s,
                 t,

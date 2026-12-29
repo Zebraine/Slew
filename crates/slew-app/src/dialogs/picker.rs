@@ -33,6 +33,8 @@ pub enum Mode {
     Save(Format),
     Memory,
     ExportMemory,
+    NativeLibrary,
+    InstallLibrary,
     Library,
     Plugin,
     ExportImage,
@@ -60,6 +62,8 @@ impl Mode {
         match self {
             Self::Open => ("Open circuit", "Project files (.circ, .lrs)"),
             Self::Save(_) => ("Save circuit as", "Save as type"),
+            Self::NativeLibrary => ("Relink…", "Slew Project (*.lrs)"),
+            Self::InstallLibrary => ("Install Library File…", "Library files (*.lrs, *.wasm)"),
             Self::Library => (
                 "Load .circ Library…",
                 "Import an editable snapshot; saved projects do not need the source library.",
@@ -94,6 +98,7 @@ impl Mode {
             Self::LibraryDirectory | Self::Directory => return None,
             Self::Save(f) => f.extension(),
             Self::Open | Self::Library => "circ",
+            Self::NativeLibrary | Self::InstallLibrary => "lrs",
             Self::Plugin => "wasm",
             Self::Memory | Self::ExportMemory => "hex",
             Self::ExportImage => "png",
@@ -113,6 +118,7 @@ impl Mode {
         path.extension().is_some_and(|s| {
             self.extension()
                 .is_some_and(|ext| s.eq_ignore_ascii_case(ext))
+                || self == Self::InstallLibrary && s.eq_ignore_ascii_case("wasm")
                 || self == Self::Open && s.eq_ignore_ascii_case("lrs")
         })
     }
@@ -138,6 +144,7 @@ impl Mode {
                 Self::Settings(_) => "Choose a .json settings file.",
                 Self::ExportImage => "Choose a .png image file.",
                 Self::Memory | Self::ExportMemory => "Choose a regular .hex file.",
+                Self::InstallLibrary => "Choose a .lrs or .wasm library.",
                 Self::Plugin => "Choose a regular .wasm file.",
                 Self::Library => "Choose a regular .circ file.",
                 _ => "Choose a project file with the indicated extension.",

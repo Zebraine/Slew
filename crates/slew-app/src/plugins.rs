@@ -40,6 +40,7 @@ pub(crate) struct Row {
     pub source: PluginSource,
     pub location: String,
     pub error: Option<String>,
+    pub mismatch: bool,
     pub loaded: Option<Plugin>,
     pub found: Option<PathBuf>,
     pub from_directory: bool,
@@ -144,6 +145,7 @@ impl Resolution {
                 Row {
                     source: source.clone(),
                     location: String::new(),
+                    mismatch: false,
                     error: None,
                     loaded: None,
                     found: None,
@@ -167,6 +169,7 @@ impl Resolution {
                         fallback: String::new(),
                     },
                     location: String::new(),
+                    mismatch: false,
                     error: None,
                     loaded: None,
                     found: None,
@@ -254,6 +257,7 @@ impl Row {
         probe: impl Fn(&Path) -> Result<Plugin, String>,
     ) {
         self.loaded = None;
+        self.mismatch = false;
         self.found = None;
         self.from_directory = false;
         match resolve_candidates(&self.source, candidates, self.components.iter(), |path| {
@@ -266,7 +270,10 @@ impl Row {
                 self.loaded = Some(hit.plugin);
                 self.error = None;
             }
-            Err(error) => self.error = Some(error.message(|e| tr(e).to_owned())),
+            Err(error) => {
+                self.mismatch = matches!(error, slew_plugin::store::ResolutionError::Mismatch(_));
+                self.error = Some(error.message(|e| tr(e).to_owned()));
+            }
         }
     }
 }
