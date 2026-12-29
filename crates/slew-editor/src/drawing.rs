@@ -216,9 +216,9 @@ fn paint_circuit(
         }
     }
     let ink = ComponentInk {
-        simulation: captured.then_some(simulation),
+        simulation: Some(simulation),
         contrast,
-        show_live_values: captured && display.show_live_values,
+        show_live_values: display.show_live_values,
     };
     for i in 0..cache.visible_bodies.len() {
         let index = cache.visible_bodies[i];
@@ -345,8 +345,14 @@ fn component_with_ports(
     style: ComponentStyle,
     mut ink: ComponentInk<'_>,
 ) {
+    if p.policy.state == StateProjection::Neutral {
+        ink.simulation = None;
+        ink.show_live_values = false;
+    }
     let (selected, ghost, icon_ink, port_radius) = match style {
-        ComponentStyle::Canvas { selected, ghost } => (selected, ghost, None, 2.6),
+        ComponentStyle::Canvas { selected, ghost } => {
+            (selected && p.policy.include_selection, ghost, None, 2.6)
+        }
         ComponentStyle::Icon(ink) => (false, false, Some(ink), 1.0),
     };
     ink.contrast = ink

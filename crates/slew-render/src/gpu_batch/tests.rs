@@ -658,7 +658,7 @@ fn live_slots_follow_projection_identity_and_reject_dash_transitions() {
     let mut f = GpuFrame::default();
     let theme = sink.theme(&Settings::default());
     let view = snapshot(SignalTone::Low);
-    let mut plan = LivePlan::new(&view, rect(0., 0., 30., 20.), false, theme).unwrap();
+    let mut plan = LivePlan::new(&view, rect(0., 0., 30., 20.), None, theme).unwrap();
     plan.begin(
         &sink,
         LiveInk::Wire {

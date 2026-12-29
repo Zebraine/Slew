@@ -72,7 +72,7 @@ pub struct LivePlan {
     badges: Vec<RectF>,
     changed: Vec<usize>,
     viewport: RectF,
-    compact: bool,
+    compact_scale: Option<f32>,
     theme: ResolvedTheme,
 }
 
@@ -80,7 +80,7 @@ impl LivePlan {
     pub fn new(
         view: &SimulationView,
         viewport: RectF,
-        compact: bool,
+        compact_scale: Option<f32>,
         theme: ResolvedTheme,
     ) -> Option<Self> {
         Some(Self {
@@ -93,7 +93,7 @@ impl LivePlan {
             scratch: GpuFrame::default(),
             badges: Vec::new(),
             changed: Vec::new(),
-            compact,
+            compact_scale,
             theme,
             viewport,
         })
@@ -134,7 +134,8 @@ impl LivePlan {
             .sources(view)
             .ok_or("Snapshot projection changed during recording")?;
         let (viewport, scale) = (self.viewport, sink.scale());
-        let mut recorder = batcher.live_recorder(sink, viewport, self.compact, frame)?;
+        let mut recorder =
+            batcher.live_recorder(sink, viewport, self.compact_scale.is_some(), frame)?;
         let mut first = 0;
         let mut stamps = stamps.iter().peekable();
         for region in std::mem::take(&mut self.regions) {
@@ -156,7 +157,10 @@ impl LivePlan {
                 }
                 LiveInk::Port(id, n) => (self.ports.slot(&(id, n)), sources.1, &mut self.port_ink),
                 LiveInk::Component { index, value_em } => {
-                    if !self.compact || value_em.is_none_or(|em| em * scale >= DetailPolicy::MIN_EM)
+                    if self
+                        .compact_scale
+                        .zip(value_em)
+                        .is_none_or(|(scale, em)| em * scale >= DetailPolicy::MIN_EM)
                     {
                         self.dynamic.push(Dynamic::new(
                             DynamicInk::Body(index),
@@ -223,7 +227,7 @@ impl LivePlan {
                 frame.viewport,
                 &d.ops,
                 &[],
-                self.compact,
+                self.compact_scale.is_some(),
                 &mut self.scratch,
             )?;
             d.draws.clone_from(&self.scratch.draws);
@@ -244,13 +248,11 @@ impl LivePlan {
         let Some((wires, _)) = self.sources(view) else {
             return false;
         };
-        let detail = if self.compact {
-            DetailPolicy::Match {
-                reference_scale: sink.scale(),
-            }
-        } else {
-            DetailPolicy::Full
-        };
+        let detail = self
+            .compact_scale
+            .map_or(DetailPolicy::Full, |reference_scale| DetailPolicy::Match {
+                reference_scale,
+            });
         let painter = &Painter::new(sink, canvas.rect, sink.scale(), self.theme).with_policy(
             RenderPolicy {
                 detail,
@@ -330,7 +332,14 @@ impl LivePlan {
         }
         for d in self.dynamic.iter().filter(|d| d.dirty) {
             let piece = &mut self.scratch;
-            batcher.record_live_into(sink, frame.viewport, &d.ops, &[], self.compact, piece)?;
+            batcher.record_live_into(
+                sink,
+                frame.viewport,
+                &d.ops,
+                &[],
+                self.compact_scale.is_some(),
+                piece,
+            )?;
             if piece.draws != d.draws || piece.clips != d.clips || !piece.grids.is_empty() {
                 return Ok(false);
             }

@@ -159,7 +159,7 @@ impl LiveScene {
         let editor = &s.m.editor;
         let input = s.pointer.sample(s.view.camera, s.view.rect);
         let policy = RenderPolicy::matched(&settings, scale);
-        let compact = policy.detail.compact_scale(s.view.camera.zoom).is_some();
+        let compact_scale = policy.detail.compact_scale(s.view.camera.zoom);
         self.bodies.get_mut().enable_retention(!s.art());
         with_language(settings.language, || {
             if s.art() {
@@ -177,12 +177,13 @@ impl LiveScene {
                     editor,
                     &settings,
                     s.view,
+                    policy.detail,
                 );
                 if retain {
                     self.capture.replace(LivePlan::new(
                         &editor.simulation.view,
                         s.view.rect,
-                        compact,
+                        compact_scale,
                         self.scene.theme(&settings),
                     ));
                 }
@@ -198,7 +199,7 @@ impl LiveScene {
                 slot,
                 ops: self.scene.take(),
                 stamps: std::mem::take(&mut self.bodies.get_mut().order),
-                compact,
+                compact: compact_scale.is_some(),
             },
             self.capture.take(),
         )

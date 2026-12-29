@@ -60,6 +60,7 @@ impl PartialEq for Stamp<Rc<Bitmap>> {
 pub struct Bodies<T: RetainedTexture> {
     enabled: bool,
     hidden_em: f32,
+    detail: DetailPolicy,
     frame_bytes: usize,
     key: Option<(Id, ResolvedTheme, slew_editor::Language, bool, u32)>,
     generation: u64,
@@ -74,6 +75,7 @@ impl<T: RetainedTexture> Default for Bodies<T> {
         Self {
             enabled: false,
             hidden_em: 0.,
+            detail: DetailPolicy::Full,
             frame_bytes: 0,
             key: None,
             generation: 0,
@@ -124,6 +126,7 @@ impl<T: RetainedTexture> Bodies<T> {
         editor: &Editor<impl ProjectObserver>,
         settings: &Settings,
         viewport: Viewport,
+        detail: DetailPolicy,
     ) {
         if !self.enabled {
             return;
@@ -135,7 +138,8 @@ impl<T: RetainedTexture> Bodies<T> {
             editor.display.dark_artwork_contrast,
             scene.scale().to_bits(),
         );
-        if self.key != Some(key) {
+        if self.key != Some(key) || self.detail != detail {
+            self.detail = detail;
             self.cache.clear();
             *wires = Wires::default();
             self.key = Some(key);
@@ -200,16 +204,17 @@ impl<T: RetainedTexture> Bodies<T> {
         let start = self.start;
         // The painter already filtered the labels. Expire this bucket when
         // zoom crosses either the first hidden or the smallest visible em.
-        let mut visible_at = NORMAL_ZOOM..f32::INFINITY;
-        if self.low_zoom() {
-            let current = self.viewport.camera.zoom;
+        let current = self.viewport.camera.zoom;
+        let mut visible_at = match self.detail {
+            DetailPolicy::Full => 0.0..f32::INFINITY,
+            DetailPolicy::Match { .. } => NORMAL_ZOOM..f32::INFINITY,
+        };
+        if let Some(scale) = self.detail.compact_scale(current) {
             let threshold = |em| current * (DetailPolicy::MIN_EM / em);
             visible_at = 0.0..NORMAL_ZOOM.min(threshold(self.hidden_em).max(current.next_up()));
             for op in &ops[start..] {
                 if let DrawOp::Text(label) = op {
-                    visible_at.start = visible_at
-                        .start
-                        .max(threshold(label.font.size * scene.scale()));
+                    visible_at.start = visible_at.start.max(threshold(label.font.size * scale));
                 }
             }
         }
