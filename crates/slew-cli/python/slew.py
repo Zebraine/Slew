@@ -1919,6 +1919,65 @@ class RouteNetsChange(_Wiring, _Order):
     summary: RouteSummary
 
 
+class AffectedNet(TypedDict):
+    """Pre-edit logical net and all of its original terminal and wire IDs."""
+
+    net_id: int
+    endpoints: list[ByIdEndpoint]
+    tunnels: list[ByIdEndpoint]
+    wire_ids: list[int]
+
+
+class RetainedAbutment(TypedDict):
+    """Ports still in direct physical contact after wire removal."""
+
+    net_id: int
+    position: list[int]
+    endpoints: list[ByIdEndpoint]
+
+
+class _NetRemoval(TypedDict):
+    """Original geometry and identities removed from the selected nets."""
+
+    affected_nets: list[AffectedNet]
+    removed_wires: list[WireSnapshot]
+    removed_tunnels: list[RoutedTunnel]
+
+
+class DisconnectNetChange(_OwnedChange, _NetRemoval):
+    """Selective removal with explicit surviving contacts."""
+
+    op: Literal["disconnect_net"]
+    remove_tunnels: bool
+    retained_abutments: list[RetainedAbutment]
+
+
+class ReroutePlacement(_Placement, _PlacementOptions):
+    """A component moved in place, with its previous anchor and facing."""
+
+    previous_position: list[int]
+    previous_facing: Facing
+
+
+class ReroutedNet(RouteOutcome):
+    """One batch outcome linked to its pre-edit net."""
+
+    net_id: int
+
+
+class RerouteNetsChange(_Wiring, _NetRemoval, _Order, _PinEffects):
+    """Atomic placements, skipped net IDs and complete routing results."""
+
+    op: Literal["reroute_nets"]
+    replace_tunnels: bool
+    moved_components: list[ReroutePlacement]
+    skipped_nets: list[int]
+    rerouted_nets: int
+    nets: list[ReroutedNet]
+    policy: RoutingOptions
+    summary: RouteSummary
+
+
 class ExtractChange(_Wiring, _SinglePolicy, _ExtractionFields, _CutPackage):
     """Definition, placement and moved component mapping."""
 
@@ -2036,6 +2095,8 @@ PatchChange: TypeAlias = (
     | ConnectPortsChange
     | ConnectNetChange
     | RouteNetsChange
+    | DisconnectNetChange
+    | RerouteNetsChange
     | ExtractChange
     | PartitionChange
     | AddCircuitChange
@@ -2467,16 +2528,16 @@ class _CandidateInspections(TypedDict, total=False):
 
     check: CheckResult
     metrics: MetricsResult
-
-
-class _Inspections(_CandidateInspections, total=False):
-    """Optional projections from the same normalized candidate."""
-
     diff: PatchDiff
-    netlist: NetlistResult
     final: list[FinalSheet]
     moved: list[MoveDestination]
     aliases: dict[str, list[int]]
+
+
+class _Inspections(_CandidateInspections, total=False):
+    """Additional patch inspections."""
+
+    netlist: NetlistResult
 
 
 class PlannedPlacement(TypedDict):
@@ -2568,6 +2629,8 @@ class Proposal(TypedDict, total=False):
     circuit: int
     op: Literal[
         "layout_circuit",
+        "disconnect_net",
+        "reroute_nets",
         "extract_subcircuit",
         "auto_partition",
         "update_appearance",
@@ -2599,7 +2662,7 @@ class Proposal(TypedDict, total=False):
     layout_search: LayoutSearch
     placements: list[PlannedPlacement]
     cleared_wires: int
-    nets: list[list[Endpoint]]
+    nets: list[list[Endpoint]] | list[ReroutedNet]
     columns: list[list[Target]]
     partial_columns: list[PartialColumn]
     wire_warning: str
@@ -2632,16 +2695,31 @@ class Proposal(TypedDict, total=False):
     parent_contacts: list[ParentContactDelta]
     budget: CutBudget
     extracted: list[Proposal]
-    moved_components: int | list[MovedComponent]
+    moved_components: int | list[MovedComponent] | list[ReroutePlacement]
+    affected_nets: list[AffectedNet]
+    removed_wires: list[WireSnapshot]
+    removed_tunnels: list[RoutedTunnel]
+    retained_abutments: list[RetainedAbutment]
+    remove_tunnels: bool
+    replace_tunnels: bool
+    rerouted_nets: int
+    skipped_nets: list[int]
+    routing_order: list[int]
+    summary: RouteSummary
+    wires: list[WireSnapshot]
+    tunnels: list[RoutedTunnel]
+    policy: RoutingOptions
+    order: Literal["request", "optimized"]
+    explain: bool
 
 
-class _ResolvedCut(TypedDict, total=False):
-    """Available for a nonempty extraction or partition proposal."""
+class _Replay(TypedDict, total=False):
+    """Available for selective net edits and nonempty structural proposals."""
 
-    resolved_op: ExtractSubcircuitOp | AutoPartitionOp
+    resolved_op: ExtractSubcircuitOp | AutoPartitionOp | DisconnectNetOp | RerouteNetsOp
 
 
-class PlanResult(_Baseline, _ResolvedCut, _CandidateInspections):
+class PlanResult(_Baseline, _Replay, _CandidateInspections):
     """Read-only proposal with a revision for explicit replay."""
 
     base_revision: int
@@ -4376,7 +4454,7 @@ class Project(AbstractContextManager["Project"]):
         *,
         after: PatchBuilder | Sequence[PatchOp] = (),
         guard: Guard | None = None,
-        inspect: Sequence[Literal["check", "metrics"]] | None = None,
+        inspect: Sequence[Literal["diff", "check", "metrics"]] | None = None,
     ) -> PlanResult:
         """Review an operation after a disposable prefix. Check session_id and replay with guard.revision set to base_revision."""
         return cast(
@@ -5411,6 +5489,119 @@ RouteNetsOp: TypeAlias = (
 )
 
 
+class ComponentEndpoint(TypedDict):
+    """A component selector and port on a net to edit."""
+
+    component: int | ItemSelector
+    port: Selector
+
+
+class _NetSelection(TypedDict, total=False):
+    """Select nets by individual terminals or all ports of components."""
+
+    endpoints: Sequence[Endpoint | ComponentEndpoint]
+    components: Sequence[Target]
+
+
+class _CircuitAgentOwner(TypedDict):
+    """Alternate persistent scope for selective net edits."""
+
+    circuit_agent_id: str
+
+
+class _DisconnectOptions(_NetSelection, total=False):
+    """Keep named tunnels by default."""
+
+    remove_tunnels: bool
+
+
+class _DisconnectNet(_DisconnectOptions):
+    """Select at least one endpoint or component."""
+
+    op: Literal["disconnect_net"]
+
+
+class _MoveFacing(TypedDict, total=False):
+    """Optional new orientation before resolving self attachments."""
+
+    facing: Facing
+
+
+class RerouteMove(_MoveFacing):
+    """Reposition a component and reroute all nets touching it."""
+
+    target: Target
+    position: PatchPoint
+
+
+class NetOverride(_NetOptions):
+    """Apply batch routing controls to one selected pre-edit net."""
+
+    endpoint: Endpoint
+
+
+class _RerouteOptions(_NetSelection, _RouteBatch, total=False):
+    """Moves add every incident net to the selection."""
+
+    moves: Sequence[RerouteMove]
+    net_overrides: Sequence[NetOverride]
+    replace_tunnels: bool
+
+
+class _RerouteNets(_RerouteOptions):
+    """Select at least one terminal, component or move."""
+
+    op: Literal["reroute_nets"]
+
+
+class _DisconnectNetLocalOwner(_DisconnectNet, _LocalOwner):
+    """DisconnectNet with LocalOwner scope."""
+
+
+class _DisconnectNetAliasOwner(_DisconnectNet, _AliasOwner):
+    """DisconnectNet with AliasOwner scope."""
+
+
+class _DisconnectNetPersistentOwner(_DisconnectNet, _PersistentOwner):
+    """DisconnectNet with PersistentOwner scope."""
+
+
+class _DisconnectNetCircuitAgentOwner(_DisconnectNet, _CircuitAgentOwner):
+    """DisconnectNet with CircuitAgentOwner scope."""
+
+
+DisconnectNetOp: TypeAlias = (
+    _DisconnectNetLocalOwner
+    | _DisconnectNetAliasOwner
+    | _DisconnectNetPersistentOwner
+    | _DisconnectNetCircuitAgentOwner
+)
+
+
+class _RerouteNetsLocalOwner(_RerouteNets, _LocalOwner):
+    """RerouteNets with LocalOwner scope."""
+
+
+class _RerouteNetsAliasOwner(_RerouteNets, _AliasOwner):
+    """RerouteNets with AliasOwner scope."""
+
+
+class _RerouteNetsPersistentOwner(_RerouteNets, _PersistentOwner):
+    """RerouteNets with PersistentOwner scope."""
+
+
+class _RerouteNetsCircuitAgentOwner(_RerouteNets, _CircuitAgentOwner):
+    """RerouteNets with CircuitAgentOwner scope."""
+
+
+RerouteNetsOp: TypeAlias = (
+    _RerouteNetsLocalOwner
+    | _RerouteNetsAliasOwner
+    | _RerouteNetsPersistentOwner
+    | _RerouteNetsCircuitAgentOwner
+)
+
+
 class _LayoutCircuit(_LayoutInput):
     """Fields for layout circuit."""
 
@@ -5819,6 +6010,8 @@ WriteRomHexOp: TypeAlias = (
 
 _SharedPlan: TypeAlias = (
     LayoutCircuitOp
+    | DisconnectNetOp
+    | RerouteNetsOp
     | SetAppearanceOp
     | ResetAppearanceOp
     | UpdateAppearanceOp
@@ -5998,6 +6191,8 @@ class PatchBuilder:
         """Remove the last operation for planning, retaining the prefix."""
         if not self._ops or self._ops[-1]["op"] not in (
             "layout_circuit",
+            "disconnect_net",
+            "reroute_nets",
             "auto_partition",
             "extract_subcircuit",
             "set_appearance",
@@ -6087,9 +6282,14 @@ class PatchBuilder:
             "connect_net",
             "extract_subcircuit",
             "route_nets",
+            "reroute_nets",
             "auto_partition",
         ):
             self._routing(op, fields)
+        if op in ("disconnect_net", "reroute_nets"):
+            selected = [fields.get(k) for k in ("endpoints", "components", "moves")]
+            if not any(selected) or any(v is not None and not v for v in selected):
+                raise ValueError("Select at least one net and omit empty lists.")
         operation = {"op": op, **_supplied(**fields)}
         self._remember(cast(PatchOp, self._encode(owner, operation)))
         return self
@@ -6333,6 +6533,120 @@ class PatchBuilder:
             text=text,
             single_fanout=single_fanout,
             wire_action=wire_action,
+        )
+
+    @overload
+    def disconnect_net(
+        self,
+        owner: Owner | None = None,
+        *,
+        endpoints: Sequence[Endpoint | ComponentEndpoint],
+        components: Sequence[Target] | None = None,
+        remove_tunnels: bool | None = None,
+    ) -> PatchBuilder:
+        """Remove wires on selected nets and optionally remove their tunnels."""
+
+    @overload
+    def disconnect_net(
+        self,
+        owner: Owner | None = None,
+        *,
+        endpoints: Sequence[Endpoint | ComponentEndpoint] | None = None,
+        components: Sequence[Target],
+        remove_tunnels: bool | None = None,
+    ) -> PatchBuilder:
+        """Remove wires on selected nets and optionally remove their tunnels."""
+
+    def disconnect_net(
+        self,
+        owner: Owner | None = None,
+        *,
+        endpoints: Sequence[Endpoint | ComponentEndpoint] | None = None,
+        components: Sequence[Target] | None = None,
+        remove_tunnels: bool | None = None,
+    ) -> PatchBuilder:
+        """Remove wires on selected nets and optionally remove their tunnels."""
+        return self._add(
+            "disconnect_net",
+            owner,
+            endpoints=endpoints,
+            components=components,
+            remove_tunnels=remove_tunnels,
+        )
+
+    @overload
+    def reroute_nets(
+        self,
+        owner: Owner | None = None,
+        *,
+        endpoints: Sequence[Endpoint | ComponentEndpoint],
+        components: Sequence[Target] | None = None,
+        moves: Sequence[RerouteMove] | None = None,
+        net_overrides: Sequence[NetOverride] | None = None,
+        replace_tunnels: bool | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        order: Literal["request", "optimized"] | None = None,
+        explain: bool | None = None,
+    ) -> PatchBuilder:
+        """Move components and reroute their nets plus any explicit selections."""
+
+    @overload
+    def reroute_nets(
+        self,
+        owner: Owner | None = None,
+        *,
+        endpoints: Sequence[Endpoint | ComponentEndpoint] | None = None,
+        components: Sequence[Target],
+        moves: Sequence[RerouteMove] | None = None,
+        net_overrides: Sequence[NetOverride] | None = None,
+        replace_tunnels: bool | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        order: Literal["request", "optimized"] | None = None,
+        explain: bool | None = None,
+    ) -> PatchBuilder:
+        """Move components and reroute their nets plus any explicit selections."""
+
+    @overload
+    def reroute_nets(
+        self,
+        owner: Owner | None = None,
+        *,
+        endpoints: Sequence[Endpoint | ComponentEndpoint] | None = None,
+        components: Sequence[Target] | None = None,
+        moves: Sequence[RerouteMove],
+        net_overrides: Sequence[NetOverride] | None = None,
+        replace_tunnels: bool | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        order: Literal["request", "optimized"] | None = None,
+        explain: bool | None = None,
+    ) -> PatchBuilder:
+        """Move components and reroute their nets plus any explicit selections."""
+
+    def reroute_nets(
+        self,
+        owner: Owner | None = None,
+        *,
+        endpoints: Sequence[Endpoint | ComponentEndpoint] | None = None,
+        components: Sequence[Target] | None = None,
+        moves: Sequence[RerouteMove] | None = None,
+        net_overrides: Sequence[NetOverride] | None = None,
+        replace_tunnels: bool | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        order: Literal["request", "optimized"] | None = None,
+        explain: bool | None = None,
+    ) -> PatchBuilder:
+        """Move components and reroute their nets plus any explicit selections."""
+        return self._add(
+            "reroute_nets",
+            owner,
+            endpoints=endpoints,
+            components=components,
+            moves=moves,
+            net_overrides=net_overrides,
+            replace_tunnels=replace_tunnels,
+            policy=policy.to_dict() if isinstance(policy, RoutingPolicy) else policy,
+            order=order,
+            explain=explain,
         )
 
     def route_nets(
@@ -7130,6 +7444,19 @@ class EditBatch(AbstractContextManager["EditBatch"]):
         return self.circuit(alias)
 
 
+class SheetRerouteMove(_MoveFacing):
+    """A sheet-local component and its new absolute or relative placement."""
+
+    target: ComponentRef
+    position: Position
+
+
+class SheetNetOverride(_NetOptions):
+    """Select an override by a port on this sheet."""
+
+    endpoint: PortRef
+
+
 class CircuitBuilder:
     """One definition in an atomic patch. Add components, lay out, then route the same nets."""
 
@@ -7768,6 +8095,113 @@ class CircuitBuilder:
                 }
                 for t in taps
             ]
+        )
+
+    @overload
+    def disconnect_net(
+        self,
+        *,
+        endpoints: Sequence[PortRef],
+        components: Sequence[ComponentRef] | None = None,
+        remove_tunnels: bool | None = None,
+    ) -> None:
+        """Remove wires on selected nets and optionally remove their tunnels."""
+
+    @overload
+    def disconnect_net(
+        self,
+        *,
+        endpoints: Sequence[PortRef] | None = None,
+        components: Sequence[ComponentRef],
+        remove_tunnels: bool | None = None,
+    ) -> None:
+        """Remove wires on selected nets and optionally remove their tunnels."""
+
+    def disconnect_net(
+        self,
+        *,
+        endpoints: Sequence[PortRef] | None = None,
+        components: Sequence[ComponentRef] | None = None,
+        remove_tunnels: bool | None = None,
+    ) -> None:
+        """Remove wires on selected nets and optionally remove their tunnels."""
+        self._patch._add(
+            "disconnect_net",
+            self.selector,
+            endpoints=endpoints,
+            components=components,
+            remove_tunnels=remove_tunnels,
+        )
+
+    @overload
+    def reroute_nets(
+        self,
+        *,
+        endpoints: Sequence[PortRef],
+        components: Sequence[ComponentRef] | None = None,
+        moves: Sequence[SheetRerouteMove | RerouteMove] | None = None,
+        net_overrides: Sequence[SheetNetOverride | NetOverride] | None = None,
+        replace_tunnels: bool | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        order: Literal["request", "optimized"] | None = None,
+        explain: bool | None = None,
+    ) -> None:
+        """Move components and reroute their nets plus any explicit selections."""
+
+    @overload
+    def reroute_nets(
+        self,
+        *,
+        endpoints: Sequence[PortRef] | None = None,
+        components: Sequence[ComponentRef],
+        moves: Sequence[SheetRerouteMove | RerouteMove] | None = None,
+        net_overrides: Sequence[SheetNetOverride | NetOverride] | None = None,
+        replace_tunnels: bool | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        order: Literal["request", "optimized"] | None = None,
+        explain: bool | None = None,
+    ) -> None:
+        """Move components and reroute their nets plus any explicit selections."""
+
+    @overload
+    def reroute_nets(
+        self,
+        *,
+        endpoints: Sequence[PortRef] | None = None,
+        components: Sequence[ComponentRef] | None = None,
+        moves: Sequence[SheetRerouteMove | RerouteMove],
+        net_overrides: Sequence[SheetNetOverride | NetOverride] | None = None,
+        replace_tunnels: bool | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        order: Literal["request", "optimized"] | None = None,
+        explain: bool | None = None,
+    ) -> None:
+        """Move components and reroute their nets plus any explicit selections."""
+
+    def reroute_nets(
+        self,
+        *,
+        endpoints: Sequence[PortRef] | None = None,
+        components: Sequence[ComponentRef] | None = None,
+        moves: Sequence[SheetRerouteMove | RerouteMove] | None = None,
+        net_overrides: Sequence[SheetNetOverride | NetOverride] | None = None,
+        replace_tunnels: bool | None = None,
+        policy: RoutingPolicy | RoutingOptions | None = None,
+        order: Literal["request", "optimized"] | None = None,
+        explain: bool | None = None,
+    ) -> None:
+        """Move components and reroute their nets plus any explicit selections."""
+        self._patch._add(
+            "reroute_nets",
+            self.selector,
+            endpoints=endpoints,
+            components=components,
+            moves=moves,
+            net_overrides=net_overrides,
+            replace_tunnels=replace_tunnels,
+            policy=policy.to_dict() if isinstance(policy, RoutingPolicy) else policy,
+            order=order,
+            explain=explain,
         )
 
     def route_nets(

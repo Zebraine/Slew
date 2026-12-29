@@ -213,6 +213,9 @@ runtime = signatures(tree, stub=False)
 assert runtime.keys() == stubs.keys(), runtime.keys() ^ stubs.keys()
 for name, signature in runtime.items():
     assert signature == stubs[name], (name, signature, stubs[name])
+for layer in ("PatchBuilder", "CircuitBuilder"):
+    assert len(runtime[f"{layer}.disconnect_net"]) == 2
+    assert len(runtime[f"{layer}.reroute_nets"]) == 3
 with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", memory_limit_mib=256) as client:
     # Preferences are available through raw calls, independently of project guards.
     def settings(tool, **args):
@@ -2153,6 +2156,7 @@ ops = (s.PatchBuilder().add_circuit("Child").rename_circuit("Other").remove_circ
        .edit_pla(1, cells=[{"plane":"or","column":0,"row":0,"value":True}])
        .add_wire(*points).add_raw_wire(*points).add_polyline(points).add_raw_polyline(points)
        .remove_wire(target=1).connect_ports(*ports).connect_net(ports)
+       .disconnect_net(1, endpoints=ports).reroute_nets(1, components=[{"id":2}])
        .route_nets(1, [{"endpoints":ports}]).layout_circuit(1, wire_action="clear")
        .set_appearance().update_appearance(materialize_default=True, bindings=[
            {"pin":{"id":1}, "position":[100,110]}, {"pin":{"id":3}, "position":[160,110]}
@@ -2183,6 +2187,31 @@ with s.Client(sys.argv[1], root=".") as client, client.create("plan.lrs") as pro
             raise AssertionError(op)
         assert plan["proposal"]["op"] == builder.pop_plan()["op"] == op["op"]
         plans.add(op["op"])
+    assert project.snapshot() == before
+    for by_port in (False, True):
+        low = s.PatchBuilder()
+        sheet = s.CircuitBuilder(low, 1)
+        gate = sheet.component(2)
+        if by_port:
+            sheet.disconnect_net(endpoints=[gate["in0"]])
+        else:
+            sheet.disconnect_net(components=[gate])
+        review = project.plan(low.pop_plan(), inspect=["diff","check","metrics"])
+        assert len(review["proposal"]["removed_wires"]) == (1 if by_port else 2)
+        assert project.patch([review["resolved_op"]], dry_run=True)["diff"] == review["diff"]
+    with project.edit(dry_run=True) as batch:
+        sheet = batch.circuit(1)
+        gate = sheet.component(2)
+        moves = [{"target":gate, "position":s.place(x=gate.x+40, y=80), "facing":"south"}]
+        sheet.reroute_nets(moves=moves, net_overrides=[
+            {"endpoint":gate["in0"], "hard_limits":{"max_crossings":0}}
+        ], policy=s.RoutingPolicy(preset="low_crossing"), explain=True)
+        moves.clear()
+    change = batch.result["changes"][0]
+    assert change["op"] == "reroute_nets" and change["rerouted_nets"] == 2
+    assert change["moved_components"][0]["position"] == [240,80]
+    assert change["nets"][0]["explanation"]["policy"]["preset"] == "low_crossing"
+    assert batch.changes_for(gate, roles=("write",)) == [change]
     assert project.snapshot() == before
 assert tags(s.PlanOp) == plans, tags(s.PlanOp) ^ plans
 "#])
@@ -2221,6 +2250,23 @@ p.write_rom(1,address=0,mode="overlay",words=(1,"0x2"))
 p.write_rom({"label":"rom"},address=0,mode="replace",hex_path="table.hex")
 p.edit_pla(2,cells=({"plane":"and","column":0,"row":0,"value":"direct"},{"plane":"or","column":0,"row":0,"value":True}))
 p.route_nets(1,[{"endpoints":[{"id":1,"port":0},{"label":"Output","port":"in"}]}],policy={"preset":"balanced"})
+disconnect:s.DisconnectNetOp={"op":"disconnect_net","circuit_agent_id":"k-example","endpoints":[{"component":{"alias":"a"},"port":"io"}]}
+move:s.RerouteMove={"target":{"id":2},"position":{"x":{"of":{"id":1},"feature":"anchor","delta":200},"y":80},"facing":"north"}
+reroute:s.RerouteNetsOp={"op":"reroute_nets","circuit_alias":"sheet","moves":[move],"net_overrides":[{"endpoint":{"id":1,"port":0},"waypoints":[[60,80]]}]}
+p.append(disconnect).append(reroute).disconnect_net(1,components=[{"id":2}]).reroute_nets(1,moves=[move],order="optimized")
+def selective(project:s.Project, sheet:s.CircuitBuilder, change:s.PatchChange)->None:
+    gate=sheet.component(2)
+    sheet.disconnect_net(endpoints=[gate[0]])
+    sheet.reroute_nets(moves=[{"target":gate,"position":s.place(x=gate.x+100,y=0),"facing":"south"}],net_overrides=[{"endpoint":gate[0],"style":"wire"}])
+    plan=project.plan(reroute,inspect=["diff","check","metrics"])
+    if "resolved_op" in plan: p.append(plan["resolved_op"])
+    if change["op"]=="disconnect_net":
+        kept:s.RetainedAbutment=change["retained_abutments"][0]
+        wire:s.WireSnapshot=change["removed_wires"][0]
+    if change["op"]=="reroute_nets":
+        placement:s.ReroutePlacement=change["moved_components"][0]
+        outcome:s.ReroutedNet=change["nets"][0]
+        summary:s.RouteSummary=change["summary"]
 p.update_appearance(1,bindings=[{"pin":{"alias":"in"},"position":(0,10)}],materialize_default=True)
 standard:s.PatchOp={"op":"update_appearance","circuit":1,"bindings":[{"pin":{"id":1},"position":[100,110]}]}
 regen:s.PlanOp={"op":"set_appearance","id":1,"replace_artwork":True,"require_all_pins":False}
@@ -2450,6 +2496,17 @@ p.edit_pla(1,cells=[{"plane":"or","column":0,"row":0,"value":"direct"}])
 p.write_rom(1,address=0,mode="overlay")
 p.write_rom(1,address=0,mode="overlay",words=[1],hex_path="a")
 p.route_nets(1,[],policy={"invalid":True})
+p.disconnect_net(1)
+p.disconnect_net(1,components=[{"label":"Gate"}])
+p.disconnect_net(1,endpoints=[{"id":1}])
+p.reroute_nets(1)
+p.reroute_nets(1,moves=[{"target":{"id":2},"position":(0,0),"facing":"East"}])
+p.reroute_nets(1,components=[{"id":2}],net_overrides=[{"endpoint":{"id":1,"port":0},"tap_search":"random"}])
+badmove:s.RerouteMove={"target":{"alias":"g"},"facing":"east"}
+badnet:s.PlanOp={"op":"disconnect_net","circuit":1,"components":[{"id":1}],"remove_tunnels":None}
+badroute:s.PatchOp={"op":"reroute_nets","circuit":1,"components":[{"id":1}],"replace_tunnels":"yes"}
+def wrong_sheet(sheet:s.CircuitBuilder)->None: sheet.disconnect_net(endpoints=[sheet.component(1)])
+def wrong_move(sheet:s.CircuitBuilder)->None: sheet.reroute_nets(moves=[{"target":sheet.component(1)[0],"position":(0,0)}])
 p.connect_ports({"port":0},{"id":2,"port":0})
 p.add_plugin("tool",(0,0),properties={"bad":3})
 p.update_appearance(1,bindings=[{"pin":{"id":1},"side":"east"}])
