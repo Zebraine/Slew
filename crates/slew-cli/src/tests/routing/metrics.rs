@@ -297,3 +297,78 @@ fn w7_measures_static_ink_and_clips_world_intersections() {
         &b.service.cache.fonts.get().unwrap().families()
     ));
 }
+
+#[test]
+fn width_captions_clear_control_and_carry_exits_in_both_modes() {
+    let mut b = Board::new();
+    let mut ops = Vec::new();
+    for (i, kind) in ["Register", "Multiplexer", "RAM", "Adder"]
+        .iter()
+        .enumerate()
+    {
+        let mut properties = json!({"bits":32});
+        if matches!(*kind, "Register" | "RAM") {
+            properties["label"] = "Word".into();
+        }
+        ops.push(
+            json!({"op":"add_component","kind":kind,"position":[i*300,0],"circuit":1,
+            "properties":properties}),
+        );
+    }
+    for (x, y) in [
+        (-20, 20),
+        (-10, 20),
+        (280, 20),
+        (510, 40),
+        (530, 40),
+        (550, 40),
+        (880, 20),
+    ] {
+        ops.push(json!({"op":"add_raw_wire","circuit":1,"from":[x,y],"to":[x,120]}));
+    }
+    b.patch(ops.into(), false).unwrap();
+    for mode in ["estimated", "measured"] {
+        let r = b.call("project_metrics", json!({"labels":mode})).unwrap();
+        let layout = &r["circuits"][0]["layout"];
+        assert_eq!(layout["wire_label_collisions"], json!([]));
+        assert_eq!(layout["label_overlaps"], json!([]));
+        let captions = layout["labels"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v["object_kind"] == "width_caption")
+            .collect::<Vec<_>>();
+        assert_eq!(captions.len(), 4);
+        assert!(
+            captions
+                .iter()
+                .all(|v| v["bounds"][1][1].as_i64().unwrap() < -20)
+        );
+    }
+}
+
+#[test]
+fn wire_label_relations_follow_the_net_beyond_the_endpoint_segment() {
+    let mut b = Board::new();
+    b.patch(json!([
+        {"op":"add_component","kind":"NOT Gate","position":[0,0],"circuit":1,"properties":{"bits":32,"label":"Flip"}},
+        {"op":"add_component","kind":"NOT Gate","position":[200,0],"circuit":1,"properties":{"bits":32}},
+        {"op":"add_raw_wire","circuit":1,"from":[0,0],"to":[-10,0]},
+        {"op":"add_raw_wire","circuit":1,"from":[-10,-100],"to":[-10,100]},
+        {"op":"add_raw_wire","circuit":1,"from":[190,10],"to":[190,100]}
+    ]),false).unwrap();
+    for mode in ["estimated", "measured"] {
+        let r = b.call("project_metrics", json!({"labels":mode})).unwrap();
+        let layout = &r["circuits"][0]["layout"];
+        let mut relations: Vec<_> = layout["wire_label_collisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["relation"].as_str().unwrap())
+            .collect();
+        relations.sort();
+        assert_eq!(relations, ["self_label", "self_width_caption", "unrelated"]);
+        assert_eq!(layout["self_width_caption_collisions"], 1);
+        assert_eq!(layout["unrelated_wire_label_collisions"], 1);
+    }
+}

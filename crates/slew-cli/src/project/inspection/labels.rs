@@ -103,6 +103,7 @@ impl Geometry {
         &self,
         c: &Circuit,
         nets: &BTreeMap<Id, usize>,
+        contacts: &BTreeSet<(Id, usize)>,
         layout: &mut Value,
     ) -> Result<()> {
         let source = self.source();
@@ -111,13 +112,27 @@ impl Geometry {
         layout["label_overlaps"] = labels.overlaps().map(|(a, b, bounds)| {
             json!({"a":item(a),"b":item(b),"bounds":bounds,"source":source,"space":"world"})
         }).collect();
+        let (mut captions, mut unrelated) = (0usize, 0usize);
         layout["wire_label_collisions"] = labels
             .collisions()
             .map(|(i, wire, [from, to])| {
-                json!({"wire_id":wire,"net_id":nets[&wire],"owner":item(i),
+                let (component, label) = &labels.items[i];
+                let net = nets[&wire];
+                let relation = if !contacts.contains(&(component.id, net)) {
+                    unrelated += 1;
+                    "unrelated"
+                } else if label.kind == "width_caption" {
+                    captions += 1;
+                    "self_width_caption"
+                } else {
+                    "self_label"
+                };
+                json!({"wire_id":wire,"net_id":net,"owner":item(i),"relation":relation,
                 "from":from,"to":to,"source":source,"space":"world"})
             })
             .collect();
+        layout["self_width_caption_collisions"] = captions.into();
+        layout["unrelated_wire_label_collisions"] = unrelated.into();
         let mut report = json!({
             "source":source,"space":"world","host_font_dependent":self.sink.is_some(),
             "included":["label","text","internal","pla_internal","width_caption"],

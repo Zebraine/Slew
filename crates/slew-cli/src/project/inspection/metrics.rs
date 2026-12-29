@@ -166,10 +166,11 @@ impl Inspection<'_> {
         }
         let mut crossings = BTreeMap::<usize, Vec<usize>>::new();
         if labels.is_some() || !metrics.layout.crossing_points.is_empty() {
+            let connectivity = c.connectivity();
             let nets: BTreeMap<_, _> = c
                 .wires
                 .iter()
-                .zip(c.connectivity().wire_nets)
+                .zip(connectivity.wire_nets)
                 .map(|(w, n)| (w.id, n))
                 .collect();
             let layout = &mut result["layout"];
@@ -187,7 +188,12 @@ impl Inspection<'_> {
                     .collect();
             }
             if let Some(labels) = labels {
-                labels.report(c, &nets, layout)?;
+                let contacts = connectivity
+                    .terminals
+                    .iter()
+                    .map(|t| (t.component.id, t.net))
+                    .collect();
+                labels.report(c, &nets, &contacts, layout)?;
             }
         }
         let project = |net: &NetMetrics| {
