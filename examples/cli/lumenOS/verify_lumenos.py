@@ -27,8 +27,7 @@ def equal(target: str, value: int) -> sdk.Condition:
 
 def healthy(state: sdk.SimStateResult | sdk.SimRunResult | sdk.CheckpointResult) -> None:
     if (
-        state.get("error")
-        or state.get("failure")
+        state["fault"]
         or state["limited"]
         or state["pending_count"]
         or state.get("diagnostics")

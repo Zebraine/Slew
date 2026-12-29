@@ -156,7 +156,7 @@ def check_archive(archive, plugin_check=None):
             for project in sorted((package / "examples" / group).glob("*.lrs")):
                 run = cli("sim", "run", project, "--ticks", "1", "--include-state")
                 state = run["state"]
-                if (run["failure"] or run["ticks_advanced"] != 1 or state["error"]
+                if (run["fault"] or run["ticks_advanced"] != 1 or state["fault"]
                         or state["diagnostics"] or state["pending_count"] or state["limited"]
                         or not state["plugins"] or any(p["status"] != "loaded" for p in state["plugins"])):
                     raise ValueError(f"Packaged simulation failed for {project.name}")
@@ -297,7 +297,7 @@ def check_deb(archive, plugin_check=None):
                 raise ValueError(f".deb example failed inspection: {project}: {report['summary']}")
         run = cli("sim", "run", share_dir / "examples/course/single-cycle.lrs", "--ticks", "1", "--include-state")
         state = run["state"]
-        if run["failure"] or run["ticks_advanced"] != 1 or state["error"] or state["diagnostics"]:
+        if run["fault"] or run["ticks_advanced"] != 1 or state["fault"] or state["diagnostics"]:
             raise ValueError(f".deb simulation failed: {run}")
 
 

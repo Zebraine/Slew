@@ -851,7 +851,7 @@ def parity(original: sdk.Simulation, rebuilt: sdk.Simulation, main: Sheet) -> No
     sessions = [(original, source), (rebuilt, target)]
     for sim, _ in sessions:
         state = sim.open()
-        if state["error"] or state["limited"] or state["pending_count"] or state["diagnostics"]:
+        if state["fault"] or state["limited"] or state["pending_count"] or state["diagnostics"]:
             raise ValueError(f"Stable initialization failed: {str(state)[:500]}")
     transitions: list[tuple[int, tuple[int, ...]]] = []
     elapsed = 0
@@ -864,7 +864,7 @@ def parity(original: sdk.Simulation, rebuilt: sdk.Simulation, main: Sheet) -> No
             for sim, watch in sessions:
                 state = sim.run(count, sample_every=1, watch=watch)
                 if (
-                    state["failure"]
+                    state["fault"]
                     or state["diagnostics"]
                     or state["ticks_advanced"] != count
                     or "trace" not in state

@@ -551,7 +551,8 @@ class ProjectInfo(_Session, total=False):
     ticks: int
     steps: int
     enabled: bool
-    failure: str | None
+    fault: RuntimeFault | None
+    report: ExecutionReport
     limited: bool
     pending_count: int
 
@@ -2715,7 +2716,108 @@ class PluginStatus(TypedDict, total=False):
     error: str
 
 
-class _Runtime(TypedDict):
+FaultReason: TypeAlias = Literal[
+    "topology",
+    "hierarchy_requires_project",
+    "invalid_project",
+    "plugin",
+    "propagation_limit",
+]
+StateScope: TypeAlias = Literal["root", "selected"]
+SignalIssueKind: TypeAlias = Literal["x", "e", "width_mismatch"]
+
+
+class TopologyDetail(TypedDict):
+    """Stable topology boundary at the faulting component."""
+
+    reason: Literal[
+        "external_input",
+        "state",
+        "interaction",
+        "plugin",
+        "hierarchy",
+        "unsupported_component",
+        "width_mismatch",
+        "feedback",
+    ]
+
+
+class _FaultDetail(TypedDict, total=False):
+    """Fields supplied when Stable identifies the component or topology boundary."""
+
+    component: int
+    topology: TopologyDetail
+
+
+class RuntimeFault(_FaultDetail):
+    """Execution failure at a numeric instance path relative to the simulation root."""
+
+    reason: FaultReason
+    path: list[int]
+    message: str
+
+
+class ExecutionReport(TypedDict):
+    """Stable work counters and propagation status at the reported boundary."""
+
+    batches: int
+    evaluations: int
+    instances: int
+    inlined_instances: int
+    compiled_nodes: int
+    folded_nodes: int
+    state_samples: int
+    sampled_components: int
+    evaluated_plugins: int
+    sampled_plugins: int
+    evaluated_memories: int
+    pending_count: int
+    pending: bool
+    settled: bool
+    limited: bool
+
+
+class _ObserveOptions(TypedDict, total=False):
+    """Only state accepts a continuation cursor from the same live boundary."""
+
+    scope: Literal["circuit", "subtree"]
+    limit: int
+    cursor: str
+
+
+class ObserveRequest(_ObserveOptions):
+    """Filter resolved ports by a nonempty set of four-state issues."""
+
+    issues: Sequence[SignalIssueKind]
+
+
+class _Continuation(TypedDict, total=False):
+    """Present when a live observation has another page."""
+
+    next_cursor: str
+
+
+class ObservationPage(_Continuation):
+    """Bounded issue count and optional continuation for a live simulation."""
+
+    limit: int
+    returned: int
+    truncated: bool
+
+
+class _Report(TypedDict, total=False):
+    """Retained on faults and available on request or with an observation."""
+
+    report: ExecutionReport
+
+
+class _Outcome(TypedDict):
+    """Every runtime projection explicitly identifies a fault or its absence."""
+
+    fault: RuntimeFault | None
+
+
+class _Runtime(_Outcome):
     """Root and counters shared by snapshots, runs and checkpoint operations."""
 
     session_id: str
@@ -2730,7 +2832,7 @@ class _Runtime(TypedDict):
 class SignalIssue(TypedDict):
     """One resolved port issue at the observed Stable boundary."""
 
-    issue: Literal["x", "e", "width_mismatch"]
+    issue: SignalIssueKind
     path: list[int]
     circuit: int
     net: int
@@ -2745,17 +2847,17 @@ class SignalIssue(TypedDict):
 
 
 class _Observation(TypedDict, total=False):
-    """Optional scoped issues and Stable progress."""
+    """Optional scoped issues and page metadata."""
 
-    report: JsonObject
-    fault: JsonObject | None
     issues: list[SignalIssue]
-    observation: JsonObject
+    observation: ObservationPage
 
 
 class _Projection(_Runtime, _Observation):
     """Runtime diagnostics and document main, which can differ from root."""
 
+    path: list[InstanceInfo]
+    circuit: ScopedCircuit
     main: int
     diagnostics: list[RuntimeDiagnostic]
 
@@ -2768,16 +2870,12 @@ class _Readings(TypedDict, total=False):
     watch: list[WatchEntry]
 
 
-class SimStateResult(_Projection, _Readings, total=False):
+class SimStateResult(_Projection, _Readings, _Report, total=False):
     """Full state includes components and wires. With watch, read watch entries in order."""
 
-    path: list[InstanceInfo]
-    circuit: ScopedCircuit
     inputs: list[Reading]
     components: list[ComponentState]
     wires: list[WireState]
-    error: str | None
-    failure: str | None
     plugins: list[PluginStatus]
 
 
@@ -2794,7 +2892,7 @@ class _Reason(TypedDict, total=False):
     reason: str
 
 
-class ControlResult(_Reason, _Observation):
+class ControlResult(_Reason, _Outcome, _Report, _Observation):
     """Whether a stimulus changed the runtime, plus its full resulting state."""
 
     session_id: str
@@ -2803,12 +2901,11 @@ class ControlResult(_Reason, _Observation):
     state: SimStateResult
 
 
-class _Checkpoint(_Runtime):
+class _Checkpoint(_Runtime, _Report):
     """Settled execution summary associated with a local checkpoint handle."""
 
     checkpoint_id: str
     root_name: str
-    failure: str | None
 
 
 class _Label(TypedDict, total=False):
@@ -2884,6 +2981,7 @@ class _RunExtras(TypedDict, total=False):
     trace: list[TraceSample]
     recent_trace: list[TraceSample]
     deadline: Deadline
+    matched_condition: Condition
     state: SimStateResult
     vcd: VcdResult
 
@@ -2891,12 +2989,9 @@ class _RunExtras(TypedDict, total=False):
 class SimRunResult(_Projection, _Readings, _RunExtras):
     """Compact final state, run duration in ticks and the condition that stopped execution."""
 
-    failure: str | None
-    path: list[InstanceInfo]
-    circuit: ScopedCircuit
     ticks_advanced: int
     stop_reason: Literal["propagation_limit", "condition_matched", "tick_limit"]
-    matched_condition: Condition | None
+    report: ExecutionReport
 
 
 class TestWatch(TypedDict):
@@ -3009,7 +3104,7 @@ class _TestEvidence(TypedDict, total=False):
     deadlines: list[Deadline]
 
 
-class SimTestResult(_TestEvidence):
+class SimTestResult(_TestEvidence, _Outcome, _Report, _Observation):
     """Inspect passed and failure separately from protocol success."""
 
     passed: bool
@@ -3039,11 +3134,12 @@ class _Case(TypedDict):
     passed: bool
 
 
-class CaseResult(_Case, _TestEvidence, total=False):
+class CaseResult(_Case, _TestEvidence, _Report, _Observation, total=False):
     """One batch entry with either test results, a tool error or skipped status."""
 
     name: str
     error: ErrorInfo
+    fault: RuntimeFault | None
     assertions_passed: int
     assertions_total: int
     ticks: int
@@ -3164,7 +3260,7 @@ class MemoryReadResult(_ScopedComponent):
     nonzero: NonzeroRange
 
 
-class MemoryWriteResult(_ScopedComponent):
+class MemoryWriteResult(_ScopedComponent, _Outcome, _Report, _Observation):
     """Modified RAM instance and propagation counters after a runtime edit."""
 
     session_id: str
@@ -3255,9 +3351,21 @@ class SegmentWitness(_WireEnds):
     id: int
 
 
-class ErrorDetails(RouteFailure, total=False):
+class ErrorDetails(
+    RouteFailure, _Report, _Observation, _RunExtras, _Readings, total=False
+):
     """Typed failure context. Evidence varies with the validator and tool."""
 
+    fault: RuntimeFault | None
+    ticks: int
+    ticks_advanced: int
+    stop_reason: Literal["tick_limit", "fault", "propagation_limit"]
+    step_index: int
+    setup_index: int
+    case_index: int
+    relative_tick: int
+    tick: int
+    explanation: SignalExplanation
     coordinate: float
     nearest: list[int]
     axis: Literal["x", "y"]
@@ -7437,7 +7545,7 @@ class MemoryAssertStep(_TargetStep, _Address, _Message):
 
 
 class _RunFields(TypedDict, total=False):
-    """Early stop and opt-in deadline enforcement."""
+    """Require a predicate match by default when until is supplied."""
 
     until: Condition
     require_match: bool
@@ -7510,8 +7618,8 @@ class step:
     def run(
         ticks: int, *, until: Condition | None = None, require_match: bool | None = None
     ) -> RunOp:
-        """Stop early on a predicate. Set require_match to fail on timeout."""
-        if require_match and until is None:
+        """Require a match by the tick limit unless require_match is False."""
+        if require_match is not None and until is None:
             raise ValueError("require_match requires until.")
         return {
             "run": cast(
@@ -7645,6 +7753,8 @@ class _Steps(TypedDict):
 class TestCase(_Steps, total=False):
     """Named steps for batch(), optionally seeded from a settled checkpoint."""
 
+    report: bool
+    observe: ObserveRequest
     explain_on_failure: bool | ExplanationOptions
     name: str
     checkpoint: str
@@ -7669,20 +7779,37 @@ class Simulation:
     def _call(self, operation: str, **arguments: object) -> Mapping[str, object]:
         return self.project.call("simulation_" + operation, **_supplied(**arguments))
 
-    def open(self, circuit: Selector | None = None) -> SimOpenResult:
+    def open(
+        self,
+        circuit: Selector | None = None,
+        *,
+        report: bool = False,
+        observe: ObserveRequest | None = None,
+    ) -> SimOpenResult:
         """Select a root by ID or name. Reopening the same root retains its state."""
-        return cast(SimOpenResult, self._call("open", circuit=circuit))
+        return cast(
+            SimOpenResult,
+            self._call("open", circuit=circuit, report=report or None, observe=observe),
+        )
 
-    def checkpoint(self, label: str | None = None) -> CheckpointResult:
+    def checkpoint(
+        self, label: str | None = None, *, report: bool = False
+    ) -> CheckpointResult:
         """Save settled state with a label up to 128 characters and return checkpoint_id.
 
         Each session can retain up to 32 checkpoints totaling at most 64 MiB.
         """
-        return cast(CheckpointResult, self._call("checkpoint", label=label))
+        return cast(
+            CheckpointResult,
+            self._call("checkpoint", label=label, report=report or None),
+        )
 
-    def restore(self, checkpoint: str) -> RestoreResult:
+    def restore(self, checkpoint: str, *, report: bool = False) -> RestoreResult:
         """Restore a local checkpoint ID and return restored clock and propagation counters."""
-        return cast(RestoreResult, self._call("restore", checkpoint=checkpoint))
+        return cast(
+            RestoreResult,
+            self._call("restore", checkpoint=checkpoint, report=report or None),
+        )
 
     def fork(self, checkpoint: str | None = None) -> Project:
         """Open an independent session from a checkpoint ID or current settled state.
@@ -7721,14 +7848,18 @@ class Simulation:
         watch: Sequence[Watch] | None = None,
         path: Sequence[Selector] | None = None,
         *,
-        observe: Mapping[str, object] | None = None,
+        observe: ObserveRequest | None = None,
+        report: bool = False,
     ) -> SimStateResult:
         """Read a full state or compact ordered watch values, e.g. state(watch=["Y"]).
 
         A path of up to 32 instance selectors starts at the simulation root.
         """
         return cast(
-            SimStateResult, self._call("state", watch=watch, path=path, observe=observe)
+            SimStateResult,
+            self._call(
+                "state", watch=watch, path=path, observe=observe, report=report or None
+            ),
         )
 
     def set_input(
@@ -7739,6 +7870,8 @@ class Simulation:
         id: int | None = None,
         agent_id: str | None = None,
         label: str | None = None,
+        report: bool = False,
+        observe: ObserveRequest | None = None,
     ) -> ControlResult:
         """Drive one input by ID, persistent ID or label, e.g. set_input(1, label="A").
 
@@ -7748,6 +7881,8 @@ class Simulation:
             ControlResult,
             self._call(
                 "set_input",
+                report=report or None,
+                observe=observe,
                 id=id,
                 agent_id=agent_id,
                 label=label,
@@ -7763,12 +7898,16 @@ class Simulation:
         *,
         id: int | None = None,
         agent_id: str | None = None,
+        report: bool = False,
+        observe: ObserveRequest | None = None,
     ) -> ControlResult:
         """Send a declared action and argument to a root plugin instance by ID."""
         return cast(
             ControlResult,
             self._call(
                 "plugin_action",
+                report=report or None,
+                observe=observe,
                 id=id,
                 agent_id=agent_id,
                 action=action,
@@ -7779,7 +7918,7 @@ class Simulation:
     def settle(
         self,
         *,
-        observe: Mapping[str, object] | None = None,
+        observe: ObserveRequest | None = None,
         report: bool = False,
         path: Sequence[Selector] | None = None,
     ) -> ControlResult:
@@ -7792,7 +7931,7 @@ class Simulation:
     def step(
         self,
         *,
-        observe: Mapping[str, object] | None = None,
+        observe: ObserveRequest | None = None,
         report: bool = False,
         path: Sequence[Selector] | None = None,
     ) -> ControlResult:
@@ -7802,9 +7941,13 @@ class Simulation:
             self._call("step", observe=observe, report=report or None, path=path),
         )
 
-    def tick(self) -> ControlResult:
+    def tick(
+        self, *, report: bool = False, observe: ObserveRequest | None = None
+    ) -> ControlResult:
         """Advance the clock by one tick and return the resulting state."""
-        return cast(ControlResult, self._call("tick"))
+        return cast(
+            ControlResult, self._call("tick", report=report or None, observe=observe)
+        )
 
     def run(
         self,
@@ -7812,19 +7955,27 @@ class Simulation:
         *,
         watch: Sequence[Watch] | None = None,
         until: Condition | None = None,
+        require_match: bool | None = None,
         path: Sequence[Selector] | None = None,
         sample_every: int | None = None,
         trace_window: int | None = None,
         include_state: bool = False,
-        state_scope: Literal["root", "selected"] = "root",
-        observe: Mapping[str, object] | None = None,
+        state_scope: StateScope | None = None,
+        observe: ObserveRequest | None = None,
         vcd: VcdConfig | None = None,
     ) -> SimRunResult:
         """Advance 1–1000000 ticks, or zero with until to check the initial boundary.
 
         run(6, watch=["Count"], sample_every=2) returns three trace samples.
-        Check stop_reason and ticks_advanced for an early stop.
+        Supply ticks with until. Unmatched deadlines raise CliError by default.
+        With include_state, the full state follows path unless state_scope="root".
         """
+        if until is not None and ticks is None:
+            raise ValueError("until requires an explicit ticks limit.")
+        if require_match is not None and until is None:
+            raise ValueError("require_match requires until.")
+        if state_scope is not None and not include_state:
+            raise ValueError("state_scope requires include_state=True.")
         return cast(
             SimRunResult,
             self._call(
@@ -7832,6 +7983,7 @@ class Simulation:
                 ticks=ticks,
                 watch=watch,
                 until=until,
+                require_match=require_match,
                 path=path,
                 sample_every=sample_every,
                 trace_window=trace_window,
@@ -7854,12 +8006,16 @@ class Simulation:
         trace_window: int | None = None,
         watch: Sequence[Watch] | None = None,
         vcd: VcdConfig | None = None,
+        report: bool = False,
+        observe: ObserveRequest | None = None,
     ) -> SimTestResult:
         """Run one isolated test. Inspect passed and failure for assertion mismatches."""
         return cast(
             SimTestResult,
             self._call(
                 "test",
+                report=report or None,
+                observe=observe,
                 steps=steps,
                 circuit=circuit,
                 reset=reset,
@@ -7886,6 +8042,8 @@ class Simulation:
         explain_on_failure: bool | ExplanationOptions | None = None,
         trace_window: int | None = None,
         results: Literal["all", "failures"] | None = None,
+        report: bool = False,
+        observe: ObserveRequest | None = None,
     ) -> SimBatchResult:
         """Run 1–256 independent cases with 1–64 jobs. Results stay in input order.
 
@@ -7895,6 +8053,8 @@ class Simulation:
             SimBatchResult,
             self._call(
                 "batch",
+                report=report or None,
+                observe=observe,
                 cases=cases,
                 jobs=jobs,
                 circuit=circuit,
@@ -8011,12 +8171,16 @@ class Simulation:
         agent_id: str | None = None,
         label: str | None = None,
         path: Sequence[Selector] | None = None,
+        report: bool = False,
+        observe: ObserveRequest | None = None,
     ) -> MemoryWriteResult:
         """Edit runtime RAM using words, fill plus count, clear=True or a hex image. Document ROM stays fixed."""
         return cast(
             MemoryWriteResult,
             self._call(
                 "memory_write",
+                report=report or None,
+                observe=observe,
                 words=words,
                 hex_path=hex_path,
                 address=address,
@@ -8030,10 +8194,25 @@ class Simulation:
             ),
         )
 
-    def reset(self) -> ControlResult:
+    def reset(
+        self, *, report: bool = False, observe: ObserveRequest | None = None
+    ) -> ControlResult:
         """Reset the active simulation and return the resulting state."""
-        return cast(ControlResult, self._call("reset"))
+        return cast(
+            ControlResult, self._call("reset", report=report or None, observe=observe)
+        )
 
-    def set_enabled(self, enabled: bool) -> ControlResult:
+    def set_enabled(
+        self,
+        enabled: bool,
+        *,
+        report: bool = False,
+        observe: ObserveRequest | None = None,
+    ) -> ControlResult:
         """Pause or resume automatic propagation and return the resulting state."""
-        return cast(ControlResult, self._call("set_enabled", enabled=enabled))
+        return cast(
+            ControlResult,
+            self._call(
+                "set_enabled", enabled=enabled, report=report or None, observe=observe
+            ),
+        )

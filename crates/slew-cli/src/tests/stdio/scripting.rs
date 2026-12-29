@@ -1245,6 +1245,83 @@ with s.managed() as ctx,ctx.client.create("review.lrs") as p:
 }
 
 #[test]
+fn w8_managed_sdk_checks_deadlines_and_cursor_scope() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("test.lrs"),
+        super::memory_project::memory_project(),
+    )
+    .unwrap();
+    fs::write(fixture.0.join("outcomes.py"),r#"
+import slew as s
+with s.managed() as ctx, ctx.client.open("test.lrs") as p:
+    sim=p.simulation
+    state=sim.open(report=True)
+    assert state["fault"] is None and state["report"]["settled"]
+    obs={"issues":["x","e"],"limit":1}
+    page=sim.state(path=["Left"],observe=obs)
+    assert page["observation"]["returned"]==1
+    obs["cursor"]=page["observation"]["next_cursor"]
+    assert sim.state(path=["Left"],observe=obs)["issues"]!=page["issues"]
+    assert sim.tick(report=True)["report"]["settled"]
+    try:
+        sim.state(path=["Left"],observe=obs)
+    except s.CliError as e:
+        assert e.code=="invalid_arguments"
+    else:
+        raise AssertionError("stale cursor accepted")
+    assert sim.run(1,path=["Left"],include_state=True)["state"]["circuit"]["name"]=="Bank"
+    assert sim.run(1,path=["Left"],include_state=True,state_scope="root")["state"]["path"]==[]
+    stop={"target":"Left/Clk","op":"has_e"}
+    for invalid in (lambda: sim.run(until=stop),lambda: sim.run(1,state_scope="root"),
+                    lambda: sim.run(1,require_match=False),lambda: s.step.run(1,require_match=False)):
+        try:
+            invalid()
+        except ValueError:
+            continue
+        raise AssertionError("invalid arguments accepted")
+    try:
+        sim.run(0,until=stop)
+    except s.CliError as e:
+        assert e.code=="deadline_expired" and e.details["deadline"]["require_match"]
+        assert e.details["fault"] is None and e.details["report"]["settled"]
+    else:
+        raise AssertionError("missed deadline accepted")
+    assert "matched_condition" not in sim.run(0,until=stop,require_match=False)
+    step=s.step.run(0,until=stop)
+    assert "require_match" not in step["run"]
+    test=sim.test([step],report=True)
+    assert test["failure"]["deadline"]["expired"] and test["fault"] is None
+    assert sim.batch([{"steps":[s.step.run(0,until=stop,require_match=False)]}],report=True)["passed"]
+    saved=sim.checkpoint(report=True)
+    assert sim.memory_write([1],label="Data",path=["Left"],report=True)["report"]["settled"]
+    assert sim.restore(saved["checkpoint_id"],report=True)["report"]==saved["report"]
+"#).unwrap();
+    let reply = fixture.run(&["run", "outcomes.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let predicate = r#"{"target":"Left/Clk","op":"has_e"}"#;
+    let run = fixture.run(&[
+        "sim", "run", "test.lrs", "--until", predicate, "--ticks", "0",
+    ]);
+    assert_eq!(run["error"]["code"], "deadline_expired");
+    let optional = fixture.run(&[
+        "sim",
+        "run",
+        "test.lrs",
+        "--until",
+        predicate,
+        "--ticks",
+        "0",
+        "--require-match",
+        "false",
+    ]);
+    assert_eq!(
+        optional["data"]["deadline"]["require_match"], false,
+        "{optional}"
+    );
+}
+
+#[test]
 fn w7_managed_sdk_measures_geometry_and_continues_rankings() {
     let fixture = Fixture::new();
     fs::write(fixture.0.join("label_metrics.py"),r#"
@@ -1918,6 +1995,27 @@ p.reset_appearance(1)
 infer:s.PlanOp={"op":"auto_partition","circuit":1,"appearance":{"kind":"default"},"eligibility":{"include":[{"id":1}],"exclude_kinds":["Button"]},"policy":{"subcircuits":{"max_external_ports":2}}}
 manual:s.PatchOp={"op":"auto_partition","circuit":1,"groups":[{"name":"A","components":[{"id":1}],"appearance":{}}]}
 p.extract_subcircuit("Box",[{"id":2}],appearance={"kind":"default"},boundaries=[{"endpoint":{"id":1,"port":0},"bits":1,"output":True}])
+def observe(sim:s.Simulation, error:s.CliError)->None:
+    query:s.ObserveRequest={"issues":["x","e"],"scope":"subtree","limit":2}
+    scope:s.StateScope="selected"
+    state=sim.state(observe=query,report=True)
+    if "observation" in state:
+        page:s.ObservationPage=state["observation"]
+        if "next_cursor" in page:
+            query["cursor"]=page["next_cursor"]
+    run=sim.run(1,until={"op":"changed","target":1},require_match=False,include_state=True,state_scope=scope)
+    report:s.ExecutionReport=run["report"]
+    if "matched_condition" in run:
+        condition:s.Condition=run["matched_condition"]
+    for fault in [run["fault"],state["fault"],sim.checkpoint()["fault"],error.details.get("fault")]:
+        if fault is not None:
+            reason:s.FaultReason=fault["reason"]
+            path:list[int]=fault["path"]
+            if "component" in fault:
+                component:int=fault["component"]
+    if "deadline" in error.details:
+        expired:bool=error.details["deadline"]["expired"]
+    test:s.SimTestResult=sim.test([s.step.run(0,until={"op":"changed","target":1})],report=True)
 def layout(project:s.Project,client:s.Client)->None:
     mode:s.LabelMode="measured"
     geom:s.ComponentGeometry=client.geometry("Text",labels=mode)
@@ -2008,6 +2106,19 @@ if "diff" in result:
 "#;
     let negative = r#"import slew as s
 p=s.PatchBuilder()
+bad_observe:s.ObserveRequest={"issues":["x"],"offset":1}
+bad_filter:s.ObserveRequest={"issues":["unknown"]}
+bad_page:s.ObservationPage={"limit":1,"returned":1,"truncated":False,"next_cursor":None}
+def stale(s:s.Simulation)->None: s.state(observe={"issues":["x"],"cursor":1})
+def wrong_scope(sim:s.Simulation)->None: sim.run(1,include_state=True,state_scope="child")
+def timeout(sim:s.Simulation)->None: sim.run(1,until={"op":"changed","target":1},require_match="no")
+def old_error(state:s.SimStateResult)->None: print(state["error"])
+def old_failure(state:s.SimRunResult)->None: print(state["failure"])
+def old_saved(saved:s.CheckpointResult)->None: print(saved["failure"])
+def bad_pending(report:s.ExecutionReport)->str: return report["pending"]
+def bad_reason(fault:s.RuntimeFault)->int: return fault["reason"]
+def bad_path(fault:s.RuntimeFault)->str: return fault["path"][0]
+def bad_condition(run:s.SimRunResult)->None: print(run["matched_condition"])
 def bad_sort(p:s.Project)->None: p.metrics(sort="length")
 def bad_nets(p:s.Project)->None: p.metrics(nets="top")
 def bad_labels(p:s.Project)->None: p.metrics(labels="exact")

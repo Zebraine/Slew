@@ -41,10 +41,10 @@ def verify(project: sdk.Project, name: str) -> str:
     if (
         not probe["value"]
         or probe["value"]["number"] != expected
-        or state.get("error")
+        or state["fault"]
         or state["diagnostics"]
     ):
-        raise ValueError(f"{name}: {probe}, error={state.get('error')}, diagnostics={state['diagnostics']}")
+        raise ValueError(f"{name}: {probe}, fault={state['fault']}, diagnostics={state['diagnostics']}")
     return f"{len(circuit['components'])} components, {len(circuit['wires'])} wires, {label}={expected:#x}"
 
 
