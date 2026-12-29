@@ -326,3 +326,88 @@ fn size_and_generation_budgets_fail_atomically() {
     }
     assert_eq!(board.snapshot(), before);
 }
+
+#[test]
+fn compact_control_unit_is_clean_and_binary_equivalent() {
+    let mut board = Board::new();
+    let mut height = Vec::new();
+    for (name, style) in [("Standard", "standard"), ("ControlUnit", "compact")] {
+        let result = board.patch(json!([{
+            "op":"synthesize_circuit","name":name,"form":"sop","style":style,
+            "inputs":["Op3","Op2","Op1","Op0"],
+            "outputs":["RegWrite","AluOp0","AluOp1","AluSrcImm","MemWrite","MemToReg","Branch","Halt"],
+            "table":{
+                "RegWrite":"1111111110000000","AluOp0":"0101010101010101",
+                "AluOp1":"0011001100110011","AluSrcImm":"0000111100001111",
+                "MemWrite":"0000000001000000","MemToReg":"0000000010000000",
+                "Branch":"0000000000110000","Halt":"0000000000001111"
+            }
+        }]),false).unwrap();
+        assert_eq!(result["changes"][0]["style"], style);
+        let report = board
+            .call(
+                "project_metrics",
+                json!({"circuit":name,"labels":"measured"}),
+            )
+            .unwrap();
+        let sheet = &report["circuits"][0];
+        let bounds = &sheet["bounds"];
+        height.push(bounds[1][1].as_i64().unwrap() - bounds[0][1].as_i64().unwrap());
+        for issue in [
+            "overlapping_components",
+            "wire_body_collisions",
+            "dangling_wire_ends",
+            "boundary_hugging_wires",
+            "label_overlaps",
+            "wire_label_collisions",
+        ] {
+            assert_eq!(sheet["layout"][issue], json!([]), "{style} {issue}");
+        }
+    }
+    assert!(height[1] * 5 <= height[0] * 3, "{height:?}");
+    check(&mut board);
+    equivalent(&mut board, "Standard", "ControlUnit", 16);
+}
+
+#[test]
+fn compact_direct_rows_keep_reverse_fanout_and_constants_separate() {
+    let mut board = Board::new();
+    for (name, style) in [("Standard", "standard"), ("Compact", "compact")] {
+        let result = board
+            .patch(
+                json!([{
+                    "op":"synthesize_circuit","name":name,"style":style,
+                    "inputs":["A","B","C","D"], "outputs":["Y","Z","Hi","Lo","W","V","X"],
+                    "expressions":{"Y":"D","Z":"C","Hi":"1","Lo":"0","W":"B","V":"A","X":"D"}
+                }]),
+                false,
+            )
+            .unwrap();
+        if style == "compact" {
+            for (i, pin) in result["changes"][0]["outputs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+            {
+                assert_eq!(pin["position"][1], 80 + i * 40);
+            }
+            let report = board
+                .call(
+                    "project_metrics",
+                    json!({"circuit":name,"labels":"measured"}),
+                )
+                .unwrap();
+            for issue in [
+                "overlapping_components",
+                "wire_body_collisions",
+                "dangling_wire_ends",
+                "boundary_hugging_wires",
+            ] {
+                assert_eq!(report["totals"][issue], 0, "{issue}");
+            }
+        }
+    }
+    check(&mut board);
+    equivalent(&mut board, "Standard", "Compact", 16);
+}

@@ -3,7 +3,7 @@ use super::*;
 use slew_core::CircuitDefinition;
 use slew_core::generation::{
     Analysis, Cell, Form, GateBasis, GenerationOptions, MAX_EXPRESSION_BYTES, Minimizer,
-    RebuildTarget, analysis_pins,
+    RebuildTarget, SynthesisStyle, analysis_pins,
 };
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -63,6 +63,12 @@ pub struct Spec {
     expressions: Option<BTreeMap<String, String>>,
     #[serde(default)]
     basis: Basis,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    style: Option<SynthesisStyle>,
     #[serde(default)]
     two_input_only: bool,
     #[serde(
@@ -195,6 +201,7 @@ impl Spec {
                 Basis::Nand => GateBasis::Nand,
             },
             two_input_only: self.two_input_only,
+            style: self.style.unwrap_or_default(),
         };
         // With complete, parsed columns the remaining failures are the shared
         // minimization budget and the generated item limit.
@@ -381,6 +388,9 @@ impl Spec {
             "inputs":inputs,"outputs":outputs,
             "counts":{"components":c.components.len(),"pins":inputs.len()+outputs.len(),"gates":gates,"wires":c.wires.len()}
         });
+        if let Some(style) = self.style {
+            summary["style"] = json!(style);
+        }
         if self.table.is_some() {
             summary["form"] = json!(self.form.unwrap_or_default());
         }
