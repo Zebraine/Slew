@@ -117,6 +117,8 @@ def implementation(key, variants, impl):
     def union(node):
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
             return union(node.left) | union(node.right)
+        if isinstance(node, ast.Name) and node.id == "SnapshotDetail":
+            return {f"Literal[{value!r}]" for value in typing.get_args(sdk.SnapshotDetail)}
         return {ast.unparse(node)}
     actual = keywords(impl)
     choices = [keywords(fn) for fn in variants]
@@ -218,6 +220,7 @@ for layer in ("PatchBuilder", "CircuitBuilder"):
     assert len(runtime[f"{layer}.reroute_nets"]) == 3
 assert len(runtime["PatchBuilder.synthesize_circuit"]) == 4
 assert len(runtime["CircuitBuilder.synthesize"]) == 2
+assert len(runtime["Project.snapshot"]) == 2
 with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", memory_limit_mib=256) as client:
     # Preferences are available through raw calls, independently of project guards.
     def settings(tool, **args):
@@ -233,6 +236,7 @@ with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", m
     assert preview["settings"]["simulation"]["tick_hz"] == 0
     assert settings("settings_get", config=config) == saved
     assert set(sys.argv[3:]) == tools, set(sys.argv[3:]) ^ tools
+    assert len(tools) == 41
     names = {kind["name"] for kind in client.call("component_catalog")["kinds"]}
     assert set(typing.get_args(sdk.BuiltinKind)) == names
     raw = client.call("component_geometry", wasm="input.wasm", tool="keyboard")
@@ -244,6 +248,8 @@ with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", m
 
     with client.create("test.lrs", main="Top", id_seed="test") as project:
         assert project.snapshot()["circuits"][0]["name"] == "Top"
+        initial = project.checkpoint(label="empty")
+        assert project.checkpoints()["checkpoints"][0]["checkpoint_id"] == initial["checkpoint_id"]
         try:
             project.call("component_geometry", wasm="input.wasm", tool="keyboard")
         except sdk.CliError as error:
@@ -263,13 +269,26 @@ with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", m
         assert keyboard["label_bounds"][1][1] == keyboard["bounds"][0][1] - 8
         assert keyboard["facing"] in typing.get_args(sdk.Facing)
         assert keyboard["label"] == "Keys" and keyboard["plugin"]["properties"]["capacity"] == "8"
+        refs = [{"agent_id":keyboard["agent_id"]}]
+        sheet = project.snapshot("Top", detail="summary", region=((0,0),(200,200)),
+            kinds=["plugin"], label_contains="KEY", neighborhood={"targets":refs,"hops":0,
+            "include_tunnels":False})["circuits"][0]
+        assert sheet["matched_components"] == sheet["total_components"] == 1
+        compact = sheet["components"][0]
+        assert compact["plugin"] == {k:keyboard["plugin"][k] for k in ("id","version","tool")}
+        assert set(compact) == {"id","agent_id","kind","position","facing","bits","bounds","label","plugin"}
+        nets = project.netlist(1, components=refs, hops=0, include_bits=True)["circuits"][0]
+        assert len(nets["nets"]) == nets["matched_nets"] == nets["total_nets"] > 0
         project.simulation.open()
         snapshot=project.simulation.state()
         trace=project.simulation.explain({"label":"Keys","port":"held"}, bits=[0])
         assert any(n["stop"]=="opaque_plugin" for n in trace["nodes"])
         assert project.simulation.state()==snapshot
-        project.save()
+        saved = project.save()
         project.convert("copy.lrs")
+        restored = project.restore(initial["checkpoint_id"], guard={"revision":saved["revision"]})
+        assert restored["dirty"] and restored["revision"] == saved["revision"] + 1
+        assert project.snapshot()["circuits"][0]["components"] == []
     with client.open("copy.lrs") as project:
         assert project.check()["scope"] == "definition"
         checked = project.check(circuit="Top", detail="all", scope="hierarchy")
@@ -2245,6 +2264,23 @@ assert tags(s.PlanOp) == plans, tags(s.PlanOp) ^ plans
     let positive = r#"import slew as s
 import json
 from typing import cast
+def inspect_document(project:s.Project, detail:s.SnapshotDetail)->None:
+    savepoint:s.ProjectCheckpointResult=project.checkpoint("baseline")
+    listing:s.ProjectCheckpointsResult=project.checkpoints()
+    entry:s.ProjectCheckpointInfo=listing["checkpoints"][0]
+    revision:int=entry["saved_revision"]
+    query:s.NeighborhoodQuery={"targets":[{"id":1},{"agent_id":"c-example"}],"hops":2,"include_tunnels":False}
+    page:s.SummaryProjectSnapshot=project.snapshot(1, detail="summary", neighborhood=query,
+        region=((0,0),(400,200)), kinds=["Pin"], label_contains="data")
+    c:s.SummaryComponentSnapshot=page["circuits"][0]["components"][0]
+    if "plugin" in c: tool:str=c["plugin"]["tool"]
+    count:int=page["circuits"][0]["matched_components"]
+    full:s.ProjectSnapshot=project.snapshot(1)
+    ports:list[s.PortSnapshot]=full["circuits"][0]["components"][0]["ports"]
+    dynamic:s.ProjectSnapshot|s.SummaryProjectSnapshot=project.snapshot(detail=detail)
+    nets=project.netlist(1, components=query["targets"], hops=1, include_wires=True, include_bits=True)["circuits"][0]
+    if "total_nets" in nets: total:int=nets["total_nets"]
+    result:s.ProjectRestoreResult=project.restore(savepoint["checkpoint_id"],guard={"revision":revision})
 def typed_evidence(tool:s.PluginToolMetadata, net:s.CircuitNetlist, error:s.TestFailure)->None:
     if "keyboard" in tool:
         keys:list[str]=tool["keyboard"]["keys"]
@@ -2453,6 +2489,17 @@ if "diff" in result:
 "#;
     let negative = r#"import slew as s
 p=s.PatchBuilder()
+def bad_detail(project:s.Project)->None: project.snapshot(detail="tiny")
+def bad_summary(project:s.Project)->None: print(project.snapshot(detail="summary")["circuits"][0]["components"][0]["ports"])
+def bad_region(project:s.Project)->None: project.snapshot(region=(1,2))
+def bad_checkpoint(project:s.Project)->None: project.checkpoint(label=2)
+def bad_restore(project:s.Project)->None: project.restore("x",guard={"revision":"old"})
+def bad_list(project:s.Project)->str: return project.checkpoints()["total_bytes"]
+def bad_components(project:s.Project)->None: project.netlist(1,components=[{"alias":"test"}])
+def bad_hops(project:s.Project)->None: project.netlist(1,components=[{"id":2}],hops="far")
+bad_neighborhood:s.NeighborhoodQuery={"hops":2}
+bad_target:s.NeighborhoodQuery={"targets":[{"label":"A"}]}
+bad_tunnels:s.NeighborhoodQuery={"targets":[{"id":1}],"include_tunnels":1}
 def bad_plugin(t:s.PluginToolInfo)->None: print(t["properties"])
 def bad_scope(scope:s.NetlistScope)->int: return scope["ids"]
 def bad_alias(a:s.BitAlias)->str: return a["members"][0]["net_id"]

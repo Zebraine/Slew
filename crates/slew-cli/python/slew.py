@@ -28,6 +28,8 @@ JsonValue: TypeAlias = (
 JsonObject: TypeAlias = dict[str, JsonValue]
 File: TypeAlias = str | Path
 Point: TypeAlias = tuple[int, int] | list[int]
+Region: TypeAlias = tuple[Point, Point] | list[Point]
+SnapshotDetail: TypeAlias = Literal["full", "summary"]
 RGB: TypeAlias = tuple[int, int, int] | list[int]
 Selector: TypeAlias = int | str
 Facing: TypeAlias = Literal["east", "west", "north", "south"]
@@ -197,12 +199,17 @@ class PluginSourceInfo(TypedDict):
     fallback: str
 
 
-class PluginIdentity(TypedDict):
-    """Module ID and version plus the selected tool ID and name."""
+class SummaryPlugin(TypedDict):
+    """Plugin module and tool identifiers in a summary."""
 
     id: str
     version: str
     tool: str
+
+
+class PluginIdentity(SummaryPlugin):
+    """Module ID and version plus the selected tool ID and name."""
+
     name: str
 
 
@@ -525,6 +532,26 @@ class _ComponentFields(TypedDict, total=False):
     plugin_error: ErrorInfo
 
 
+class _SummaryFields(TypedDict, total=False):
+    """Identity fields available for particular component kinds."""
+
+    label: str
+    circuit_id: int
+    plugin: SummaryPlugin
+
+
+class SummaryComponentSnapshot(_SummaryFields):
+    """Compact placement and identity without ports or editable properties."""
+
+    id: int
+    agent_id: str
+    kind: BuiltinKind | str
+    position: list[int]
+    bounds: list[list[int]]
+    facing: Facing
+    bits: int
+
+
 class ComponentSnapshot(_ComponentFields):
     """Component geometry, stable port names and editable fields for its kind.
 
@@ -602,7 +629,7 @@ class CircuitAppearanceSnapshot(SymbolGeometry, _ArtworkProjection):
     ports: list[AppearancePortSnapshot]
 
 
-class CircuitSnapshot(TypedDict):
+class _CircuitSnapshot(TypedDict):
     """Definition, label and interface geometry available before instantiation."""
 
     id: int
@@ -612,11 +639,35 @@ class CircuitSnapshot(TypedDict):
     label: CircuitLabelSnapshot
     custom_appearance: bool
     appearance: CircuitAppearanceSnapshot
-    components: list[ComponentSnapshot]
     wires: list[WireSnapshot]
     interface_bounds: list[list[int]]
     interface_size: list[int]
     interface_ports: list[InterfacePort]
+
+
+class _SnapshotCounts(TypedDict, total=False):
+    """Counts before and after filtering, independent of the field selection."""
+
+    total_components: int
+    matched_components: int
+    total_wires: int
+    matched_wires: int
+
+
+class CircuitSnapshot(_CircuitSnapshot, _SnapshotCounts):
+    """Full component records, with counts when a filter is active."""
+
+    components: list[ComponentSnapshot]
+
+
+class SummaryCircuitSnapshot(_CircuitSnapshot):
+    """Compact component records with counts for the entire sheet and the selection."""
+
+    components: list[SummaryComponentSnapshot]
+    total_components: int
+    matched_components: int
+    total_wires: int
+    matched_wires: int
 
 
 class Guard(TypedDict, total=False):
@@ -680,15 +731,26 @@ class _Seed(TypedDict, total=False):
 Inspection: TypeAlias = Literal["diff", "check", "netlist", "metrics", "final"]
 
 
-class ProjectSnapshot(_Session, _Seed):
+class _ProjectSnapshot(_Session, _Seed):
     """All definitions and sources in memory. Check partial and warnings before editing."""
 
     schema: int
     main: int
     partial: bool
     warnings: list[str]
-    circuits: list[CircuitSnapshot]
     plugin_sources: list[PluginSourceInfo]
+
+
+class ProjectSnapshot(_ProjectSnapshot):
+    """Selected definitions with full component details."""
+
+    circuits: list[CircuitSnapshot]
+
+
+class SummaryProjectSnapshot(_ProjectSnapshot):
+    """Selected definitions with compact component details."""
+
+    circuits: list[SummaryCircuitSnapshot]
 
 
 CheckScope: TypeAlias = Literal["definition", "hierarchy"]
@@ -987,6 +1049,8 @@ class _CircuitNetlistDetails(TypedDict, total=False):
 
     scope: NetlistScope
     aliases: list[BitAlias]
+    total_nets: int
+    matched_nets: int
 
 
 class CircuitNetlist(_Definition, _CircuitNetlistDetails):
@@ -1439,6 +1503,22 @@ class ByLabelEndpoint(ByLabel):
     """Fields for by label endpoint."""
 
     port: Selector
+
+
+Reference: TypeAlias = ById | ByAgentId
+
+
+class _NeighborhoodOptions(TypedDict, total=False):
+    """Defaults to one hop with named tunnels joined."""
+
+    hops: int
+    include_tunnels: bool
+
+
+class NeighborhoodQuery(_NeighborhoodOptions):
+    """Follow nets from one or more components on a single sheet."""
+
+    targets: Sequence[Reference]
 
 
 Target: TypeAlias = ById | ByAlias | ByAgentId
@@ -3316,6 +3396,42 @@ class _Label(TypedDict, total=False):
     label: str
 
 
+class _DocumentCheckpoint(TypedDict):
+    """Original revision, main definition ID and definition count."""
+
+    checkpoint_id: str
+    saved_revision: int
+    main: int
+    circuits: int
+
+
+class ProjectCheckpointInfo(_DocumentCheckpoint, _Label):
+    """One retained document and its estimated memory charge."""
+
+    bytes: int
+
+
+class ProjectCheckpointResult(ProjectCheckpointInfo, _Baseline):
+    """Document handle and number of checkpoints retained in this session."""
+
+    checkpoints: int
+
+
+class ProjectCheckpointsResult(TypedDict):
+    """Document checkpoints in creation order."""
+
+    session_id: str
+    checkpoints: list[ProjectCheckpointInfo]
+    total_bytes: int
+    count: int
+
+
+class ProjectRestoreResult(_DocumentCheckpoint, _Baseline):
+    """Restored document with a fresh revision and the current save baseline."""
+
+    restored: Literal[True]
+
+
 class CheckpointResult(_Checkpoint, _Label):
     """Use checkpoint_id to restore or fork. Bytes estimates retained state size."""
 
@@ -4371,13 +4487,82 @@ class Project(AbstractContextManager["Project"]):
 
     geometry = component_geometry
 
-    def snapshot(
-        self, circuit: Selector | None = None, *, fields: Sequence[str] | None = None
-    ) -> ProjectSnapshot:
-        """Read current definitions. Include "artwork" in fields for ordered shapes under appearance."""
+    def checkpoint(self, label: str | None = None) -> ProjectCheckpointResult:
+        """Keep the current document across edits until this session closes."""
         return cast(
-            ProjectSnapshot,
-            self.call("project_snapshot", **_supplied(circuit=circuit, fields=fields)),
+            ProjectCheckpointResult,
+            self.call("project_checkpoint", **_supplied(label=label)),
+        )
+
+    def checkpoints(self) -> ProjectCheckpointsResult:
+        """List document checkpoints and their memory charges in creation order."""
+        return cast(ProjectCheckpointsResult, self.call("project_checkpoints"))
+
+    def restore(
+        self, checkpoint_id: str, *, guard: Guard | None = None
+    ) -> ProjectRestoreResult:
+        """Restore a document at a fresh revision and discard the live simulation."""
+        return cast(
+            ProjectRestoreResult,
+            self.call(
+                "project_restore", checkpoint_id=checkpoint_id, **_supplied(guard=guard)
+            ),
+        )
+
+    @overload
+    def snapshot(
+        self,
+        circuit: Selector | None = None,
+        *,
+        fields: Sequence[str] | None = None,
+        detail: Literal["full"] | None = None,
+        region: Region | None = None,
+        kinds: Sequence[str] | None = None,
+        label_contains: str | None = None,
+        neighborhood: NeighborhoodQuery | None = None,
+    ) -> ProjectSnapshot:
+        """Read full component records. Include "artwork" in fields for ordered shapes."""
+
+    @overload
+    def snapshot(
+        self,
+        circuit: Selector | None = None,
+        *,
+        fields: Sequence[str] | None = None,
+        detail: Literal["summary"],
+        region: Region | None = None,
+        kinds: Sequence[str] | None = None,
+        label_contains: str | None = None,
+        neighborhood: NeighborhoodQuery | None = None,
+    ) -> SummaryProjectSnapshot:
+        """Read compact component records and sheet counts."""
+
+    def snapshot(
+        self,
+        circuit: Selector | None = None,
+        *,
+        fields: Sequence[str] | None = None,
+        detail: SnapshotDetail | None = None,
+        region: Region | None = None,
+        kinds: Sequence[str] | None = None,
+        label_contains: str | None = None,
+        neighborhood: NeighborhoodQuery | None = None,
+    ) -> ProjectSnapshot | SummaryProjectSnapshot:
+        """Read selected definitions. Neighborhood queries require one circuit."""
+        return cast(
+            ProjectSnapshot | SummaryProjectSnapshot,
+            self.call(
+                "project_snapshot",
+                **_supplied(
+                    circuit=circuit,
+                    fields=fields,
+                    detail=detail,
+                    region=region,
+                    kinds=kinds,
+                    label_contains=label_contains,
+                    neighborhood=neighborhood,
+                ),
+            ),
         )
 
     def netlist(
@@ -4386,8 +4571,10 @@ class Project(AbstractContextManager["Project"]):
         *,
         include_wires: bool = False,
         include_bits: bool = False,
+        components: Sequence[Reference] | None = None,
+        hops: int | None = None,
     ) -> NetlistResult:
-        """Read logical nets for all definitions or one selected by ID or name."""
+        """Read logical nets. On one circuit, select component nets and up to four extra hops."""
         return cast(
             NetlistResult,
             self.call(
@@ -4396,6 +4583,8 @@ class Project(AbstractContextManager["Project"]):
                     circuit=circuit,
                     include_wires=include_wires or None,
                     include_bits=include_bits or None,
+                    components=components,
+                    hops=hops,
                 ),
             ),
         )
