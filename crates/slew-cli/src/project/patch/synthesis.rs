@@ -103,8 +103,8 @@ fn column(a: &mut Analysis, output: usize, path: &str, values: &Value) -> Result
     };
     match values {
         Value::String(text) if text.len() == rows => {
-            for (row, token) in text.as_bytes().chunks_exact(1).enumerate() {
-                set(row, token)?;
+            for (row, token) in text.bytes().enumerate() {
+                set(row, &[token])?;
             }
         }
         Value::Array(items) if items.len() == rows => {
