@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Checks {
     pub diagnostics: Vec<Value>,
+    pub(super) tri_state: super::release::Summary,
     pub evidence: Option<Evidence>,
     scope: CheckScope,
 }
@@ -30,11 +31,12 @@ impl Checks {
         Self {
             scope,
             diagnostics: vec![],
+            tri_state: Default::default(),
             evidence: detailed.then(Evidence::default),
         }
     }
 
-    pub fn finish(self) -> Value {
+    pub fn finish(self, project: &Project) -> Value {
         let errors = self
             .diagnostics
             .iter()
@@ -42,6 +44,7 @@ impl Checks {
             .count();
         let mut report = json!({"scope":self.scope,"ok":errors==0,
             "summary":{"errors":errors,"warnings":self.diagnostics.len()-errors}});
+        report["tri_state_summary"] = self.tri_state.finish(project);
         report["diagnostics"] = self.diagnostics.into();
         if let Some(evidence) = self.evidence {
             report["analysis"] = match self.scope {

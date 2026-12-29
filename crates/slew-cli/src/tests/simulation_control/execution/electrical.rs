@@ -266,7 +266,19 @@ fn w6_opaque_plugin_breaks_feedback_and_keeps_conditional_contention() {
     assert!(findings(&result, "multiple_drivers").is_empty());
     let ds = findings(&result, "conditional_contention");
     assert_eq!(ds.len(), 2);
+    assert_eq!(result["tri_state_summary"]["total_warnings"], 0);
     for d in ds {
+        assert_eq!(d["release_classification"], "variable_or_unknown");
+        assert!(
+            d["root_sources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["circuit_name"] == "BlackBox"
+                    && r["kind"] == Kind::Plugin.name()
+                    && r["release_capability"] == "unknown"
+                    && r["constant_enabled"] == false)
+        );
         let drivers = d["aliases"][0]["drivers"].as_array().unwrap();
         assert!(drivers.iter().any(|d| d["release_capability"] == "unknown"));
         assert!(
@@ -506,4 +518,111 @@ fn release_controls_distinguish_constant_and_variable_register_selects() {
             assert_eq!(warnings[0]["release_controls"], json!([control]));
         }
     }
+}
+
+#[test]
+fn tri_state_groups_follow_tied_and_variable_sources_through_instances() {
+    let mut p = Project::default();
+    let child = p.add("Drivers".into()).unwrap();
+    let c = &mut p.circuit_mut(child).unwrap().circuit;
+    for (index, control) in [Some(Kind::Power), Some(Kind::Pin), None]
+        .into_iter()
+        .enumerate()
+    {
+        let mut driver = component(Kind::ControlledBuffer, 200, 100 + index as i32 * 100);
+        driver.bits = 8;
+        pin(c, driver.position, 8, true);
+        if let Some(kind) = control {
+            c.add_component(Component::new(kind, driver.ports()[2]));
+        }
+        c.add_component(driver);
+    }
+    for x in [300, 500] {
+        let inst = p.instance(child, Point::new(x, 100)).unwrap();
+        let c = &mut p.main_circuit_mut().circuit;
+        for (port, def) in inst.ports().into_iter().zip(&inst.interface.ports) {
+            if !def.output {
+                c.add_component(Component::new(Kind::Power, port));
+            }
+        }
+        c.add_component(inst);
+    }
+    let mut s = open_project(&native(p));
+    let loaded = &s.service.sessions[&s.id].project;
+    let child = loaded.named("Drivers").unwrap().id;
+    let mut both = [loaded.main, child];
+    both.sort();
+    for (scope, copies) in [("definition", 1), ("hierarchy", 3)] {
+        let result = s.call("project_check", json!({"scope":scope})).unwrap();
+        let summary = &result["tri_state_summary"];
+        assert_eq!(summary["total_warnings"], 3 * copies);
+        assert_eq!(summary["tied_active_warnings"], copies);
+        assert_eq!(summary["variable_or_unknown_warnings"], 2 * copies);
+        let warnings = findings(&result, "unpulled_tri_state");
+        let groups = summary["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 3);
+        for group in groups {
+            assert_eq!(group["warning_count"], copies);
+            assert_eq!(
+                group["sample_nets"].as_array().unwrap().len(),
+                copies as usize
+            );
+            assert_eq!(
+                group["affected_circuits"],
+                if copies == 1 {
+                    json!([child])
+                } else {
+                    json!(both)
+                }
+            );
+            let source = &group["root_source"];
+            assert_eq!(source["circuit_id"], child);
+            assert_eq!(source["kind"], Kind::ControlledBuffer.name());
+            assert_eq!(source["port"], 0);
+            assert_eq!(group["release_capability"], "possible");
+            for sample in group["sample_nets"].as_array().unwrap() {
+                let d = warnings
+                    .iter()
+                    .find(|d| {
+                        d["circuit_id"] == sample["circuit_id"] && d["net_id"] == sample["net_id"]
+                    })
+                    .unwrap();
+                assert_eq!(d["propagated"], d["circuit_id"] != child);
+                assert_eq!(d["release_classification"], group["classification"]);
+                assert_eq!(d["root_sources"].as_array().unwrap().len(), 1);
+                let root = &d["root_sources"][0];
+                assert_eq!(root["component_id"], source["component_id"]);
+                assert_eq!(
+                    root["constant_enabled"],
+                    group["classification"] == "tied_active"
+                );
+                assert_eq!(root["release_capability"], "possible");
+            }
+        }
+        assert_eq!(summary, &check(&mut s, scope)["tri_state_summary"]);
+    }
+}
+
+#[test]
+fn floating_output_bridge_has_no_invented_root_driver() {
+    let mut p = Project::default();
+    let child = p.add("Floating".into()).unwrap();
+    pin(
+        &mut p.circuit_mut(child).unwrap().circuit,
+        Point::ZERO,
+        1,
+        true,
+    );
+    let inst = p.instance(child, Point::ZERO).unwrap();
+    p.main_circuit_mut().circuit.add_component(inst);
+    let mut s = open_project(&native(p));
+    let result = check(&mut s, "hierarchy");
+    let d = findings(&result, "unpulled_tri_state")[0];
+    assert_eq!(d["propagated"], true);
+    assert_eq!(d["root_sources"], json!([]));
+    assert_eq!(d["release_classification"], "variable_or_unknown");
+    let group = &result["tri_state_summary"]["groups"][0];
+    assert_eq!(group["root_source"], Value::Null);
+    assert_eq!(group["release_capability"], "unknown");
+    assert_eq!(group["warning_count"], 1);
 }

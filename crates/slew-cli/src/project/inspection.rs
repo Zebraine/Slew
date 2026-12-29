@@ -90,7 +90,7 @@ impl Inspection<'_> {
                     .unwrap_or_default();
             }
             checks.failure(self.project, root, &context, &message);
-            return Ok(checks.finish());
+            return Ok(checks.finish(self.project));
         }
         let hierarchy = if scope == CheckScope::Hierarchy {
             match hierarchy::Analysis::new(self.project, root) {
@@ -175,6 +175,7 @@ impl Inspection<'_> {
                 &local
             };
             check_nets(
+                self.project,
                 def,
                 topology,
                 &mut checks,
@@ -199,7 +200,7 @@ impl Inspection<'_> {
                 }
             }
         }
-        Ok(checks.finish())
+        Ok(checks.finish(self.project))
     }
 }
 
@@ -464,7 +465,7 @@ struct Evidence<'a> {
     contacts: BTreeMap<usize, Contacts>,
     detailed: bool,
     releases: &'a Releases,
-    ties: release::ControlTies,
+    ties: &'a release::ControlTies,
 }
 
 impl Evidence<'_> {
@@ -556,6 +557,7 @@ const SKIPPED: &[&str] = &[
 ];
 
 fn check_nets(
+    project: &Project,
     def: &CircuitDefinition,
     topology: &Topology<'_>,
     checks: &mut Checks,
@@ -568,10 +570,11 @@ fn check_nets(
     // Collect resistor identities before deduplicating aliases. Pull::Error by
     // itself is not proof of two opposing resistors.
     let mut contacts = BTreeMap::<usize, Contacts>::new();
-    let mut ties = release::ControlTies::default();
+    let mut local_ties = release::ControlTies::default();
+    let ties = releases.ties(def.id);
     for net in topology.nets().filter(|n| !n.mismatch) {
-        if detailed {
-            ties.observe(&net, &components);
+        if ties.is_none() {
+            local_ties.observe(&net, &components);
         }
         if !detailed
             && !net
@@ -605,7 +608,7 @@ fn check_nets(
         def,
         components,
         contacts,
-        ties,
+        ties: ties.unwrap_or(&local_ties),
         detailed,
         releases,
     };
@@ -739,6 +742,13 @@ fn check_nets(
                     message,
                 );
                 d["net_id"] = id.into();
+                if matches!(code, "unpulled_tri_state" | "conditional_contention") {
+                    let origins = releases.origins(&evidence, &net, &risk.bits);
+                    let class = origins.attach(project, &mut d);
+                    if code == "unpulled_tri_state" {
+                        checks.tri_state.record(def.id, id, &origins, class);
+                    }
+                }
                 evidence.attach(&mut d, &net, &risk.bits);
                 diagnostics.push(d);
             }
