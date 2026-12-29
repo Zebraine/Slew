@@ -51,6 +51,15 @@ fn invalid_frames_are_rejected_before_allocation() {
     let options = RenderOptions::default();
     for invalid in [
         RenderOptions {
+            world_bounds: Some(RectF::EMPTY),
+            ..options.clone()
+        },
+        RenderOptions {
+            world_bounds: Some(RectF::default()),
+            viewport: Some(RectF::from_min_size(PointF::ZERO, Vec2F::splat(20.))),
+            ..options.clone()
+        },
+        RenderOptions {
             scale: f32::NAN,
             ..options.clone()
         },
@@ -86,4 +95,98 @@ fn invalid_frames_are_rejected_before_allocation() {
     ] {
         assert!(render_project_png(&Project::default(), None, &invalid).is_err());
     }
+}
+
+#[test]
+fn world_crop_uses_pixel_edges_and_never_refits_the_sheet() {
+    let mut project = Project::default();
+    project
+        .main_circuit_mut()
+        .circuit
+        .add_wire(Point::new(-500, 0), Point::new(500, 0));
+    let crop = RectF::from_min_max(PointF::new(-40., -10.), PointF::new(20., 10.));
+    let mut options = RenderOptions {
+        world_bounds: Some(crop),
+        padding: 5.,
+        zoom: Some(2.),
+        scale: 1.5,
+        ..Default::default()
+    };
+    let image = render_project_png(&project, None, &options).unwrap();
+    assert_eq!((image.width, image.height), (210, 90));
+    assert_eq!(image.world_viewport, crop.expand(5.));
+    options.world_bounds = None;
+    options.viewport = Some(RectF::from_min_size(
+        PointF::new(-10., 20.),
+        Vec2F::splat(7.9),
+    ));
+    let image = render_project_png(&project, None, &options).unwrap();
+    assert_eq!(
+        image.world_viewport,
+        RectF::from_min_size(PointF::new(-5., 10.), Vec2F::splat(4.))
+    );
+}
+
+#[test]
+fn world_overlays_paint_over_ink_with_theme_specific_badges() {
+    let mut project = Project::default();
+    project
+        .main_circuit_mut()
+        .circuit
+        .add_wire(Point::new(100, -40), Point::new(200, -40));
+    let crop = RectF::from_min_max(PointF::new(100., -100.), PointF::new(200., 0.));
+    let mut colors = Vec::new();
+    for theme in [ThemeMode::Light, ThemeMode::Dark] {
+        let mut options = RenderOptions {
+            world_bounds: Some(crop),
+            padding: 0.,
+            zoom: Some(2.),
+            theme,
+            show_grid: false,
+            ..Default::default()
+        };
+        let fonts = Fonts::default();
+        let render = |options: &RenderOptions| {
+            let image =
+                render_project_png_with_fonts(&project, None, options, fonts.clone()).unwrap();
+            assert_eq!(image.world_viewport, crop);
+            image::load_from_memory(&image.png).unwrap().into_rgba8()
+        };
+        let plain = render(&options);
+        options.overlays = vec![
+            Overlay::Segment {
+                from: PointF::new(110., -40.),
+                to: PointF::new(190., -40.),
+                style: OverlayStyle::Net,
+            },
+            Overlay::Box {
+                bounds: RectF::from_min_max(PointF::new(110., -70.), PointF::new(160., -50.)),
+                label: Some("reserve".into()),
+                style: OverlayStyle::Keepout,
+            },
+            Overlay::Point {
+                at: PointF::new(140., -15.),
+                radius: 5.,
+                style: OverlayStyle::Error,
+                label: Some("pin".into()),
+            },
+        ];
+        let bounds = overlay_bounds(&options.overlays, fonts.clone()).unwrap();
+        assert!(bounds.top() < -80. && crop.contains_rect(bounds));
+        let annotated = render(&options);
+        for point in [(100, 120), (20, 80), (40, 80), (90, 170)] {
+            assert_ne!(annotated[point], plain[point]);
+        }
+        assert_eq!(annotated[(0, 0)], plain[(0, 0)]);
+        colors.push(annotated[(20, 80)]);
+        for item in &mut options.overlays {
+            if let Overlay::Box { label, .. } | Overlay::Point { label, .. } = item {
+                *label = None;
+            }
+        }
+        let without_labels = render(&options);
+        assert!((0..55).any(|y| (20..160).any(|x| annotated[(x, y)] != without_labels[(x, y)])));
+        assert!((128..160).any(|y| (90..180).any(|x| annotated[(x, y)] != without_labels[(x, y)])));
+    }
+    assert_ne!(colors[0], colors[1]);
 }

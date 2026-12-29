@@ -80,6 +80,7 @@ impl Render {
             viewport: self
                 .viewport
                 .map(|[x, y, w, h]| RectF::from_min_size(PointF::new(x, y), Vec2F::new(w, h))),
+            ..defaults
         };
         let simulated = self.include_simulation.unwrap_or(doc.simulation.is_some());
         let mut lease = service.cache.memory.try_reserve(0, Category::Runtimes)?;

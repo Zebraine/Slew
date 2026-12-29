@@ -1,5 +1,5 @@
 //! Display-free project export using the same scene and CPU target as the desktop.
-use crate::{SceneSink, cpu};
+use crate::{SceneSink, cpu, text::Fonts};
 use slew_core::{Id, Project};
 use slew_editor::{
     Camera, ColorScheme, Editor, Language, PointF, RectF, Settings, SimulationView, ThemeMode,
@@ -9,6 +9,9 @@ use slew_editor::{
     drawing::{self, CircuitCache, Viewport},
     i18n,
 };
+
+mod overlay;
+pub use overlay::{Overlay, OverlayStyle, overlay_bounds};
 
 #[derive(Clone, Debug)]
 pub struct RenderOptions {
@@ -28,6 +31,10 @@ pub struct RenderOptions {
     pub show_grid: bool,
     /// Logical crop after camera zoom. Pixel dimensions can override its size.
     pub viewport: Option<RectF>,
+    /// Crop before zoom and padding, instead of measuring the entire document.
+    pub world_bounds: Option<RectF>,
+    /// World-space annotations, in paint order.
+    pub overlays: Vec<Overlay>,
 }
 
 impl Default for RenderOptions {
@@ -45,6 +52,8 @@ impl Default for RenderOptions {
             padding: 40.,
             show_grid: true,
             viewport: None,
+            world_bounds: None,
+            overlays: Vec::new(),
         }
     }
 }
@@ -56,6 +65,8 @@ pub struct RenderedImage {
     pub height: u32,
     /// Logical crop in zoomed document coordinates.
     pub viewport: RectF,
+    /// Outer pixel edges mapped back through the camera into world coordinates.
+    pub world_viewport: RectF,
     pub circuit_id: Id,
     pub circuit_name: String,
 }
@@ -129,6 +140,28 @@ pub fn render_project_png(
     simulation: Option<&SimulationView>,
     options: &RenderOptions,
 ) -> Result<RenderedImage, String> {
+    render_project_png_with_fonts(project, simulation, options, Fonts::default())
+}
+
+/// Reuse a caller's font inventory for document ink and diagnostic annotations.
+pub fn render_project_png_with_fonts(
+    project: &Project,
+    simulation: Option<&SimulationView>,
+    options: &RenderOptions,
+    fonts: Fonts,
+) -> Result<RenderedImage, String> {
+    if let Some(bounds) = options.world_bounds {
+        if options.viewport.is_some() {
+            return Err("Cannot combine world_bounds and viewport".into());
+        }
+        if !bounds.is_finite()
+            || !bounds.size().is_finite()
+            || bounds.width() < 0.
+            || bounds.height() < 0.
+        {
+            return Err("Expected finite, ordered world bounds".into());
+        }
+    }
     if !(0.25..=8.).contains(&options.scale)
         || options.zoom.is_some_and(|z| !z.is_finite() || z <= 0.)
         || !options.padding.is_finite()
@@ -151,7 +184,7 @@ pub fn render_project_png(
         show_grid: options.show_grid,
         ..Settings::default()
     };
-    let sink = SceneSink::new(options.scale);
+    let sink = SceneSink::with_fonts(options.scale, fonts);
     let blank = SimulationView::default();
     let mut cache = CircuitCache::default();
     let symbol = options.appearance.then(|| {
@@ -188,6 +221,14 @@ pub fn render_project_png(
         // Measure at unit zoom before framing. Grid geometry alone misses labels,
         // rotated artwork and dynamic plugin ink. Keep the background out of this pass.
         let bounds = options.viewport.unwrap_or_else(|| {
+            if let Some(rect) = options.world_bounds {
+                let rect = rect.expand(options.padding);
+                // A point or axis-aligned line can be requested with zero padding.
+                return rect.shrink2(Vec2F::new(
+                    if rect.width() == 0. { -0.5 } else { 0. },
+                    if rect.height() == 0. { -0.5 } else { 0. },
+                ));
+            }
             let mut rect = RectF::EMPTY;
             if let Some((_, appearance)) = &symbol {
                 let (a, b) = appearance.bounds();
@@ -204,13 +245,15 @@ pub fn render_project_png(
             if rect == RectF::EMPTY {
                 rect = RectF::from_center_size(PointF::ZERO, Vec2F::new(320., 200.));
             }
-            draw(&Viewport {
+            let unit = Viewport {
                 rect,
                 camera: Camera {
                     zoom: 1.,
                     offset: -rect.min.to_vec(),
                 },
-            });
+            };
+            draw(&unit);
+            overlay::draw(&sink, &unit, options.theme, &options.overlays);
             let scene = sink.take();
             for op in &scene {
                 rect = rect.union(op.bounds(&sink));
@@ -220,6 +263,16 @@ pub fn render_project_png(
         });
         let (frame, width, height) = options.frame(bounds)?;
         let viewport = frame.rect;
+        let world_viewport = RectF::from_min_max(
+            frame.camera.world_at(Vec2F::ZERO).to_point(),
+            frame
+                .camera
+                .world_at(Vec2F::new(width as f32, height as f32) / options.scale)
+                .to_point(),
+        );
+        if !valid(world_viewport) {
+            return Err("Invalid world viewport".into());
+        }
         drawing::background(
             &sink.painter(viewport, &settings),
             &frame,
@@ -227,6 +280,7 @@ pub fn render_project_png(
             settings.show_origin_marker,
         );
         draw(&frame);
+        overlay::draw(&sink, &frame, options.theme, &options.overlays);
         // Keep exact integer dimensions even at fractional scale and nonzero origins.
         let png = cpu::render_sized(&sink, viewport, &sink.take(), width, height, options.scale)?
             .encode_png()
@@ -236,6 +290,7 @@ pub fn render_project_png(
             width,
             height,
             viewport,
+            world_viewport,
             circuit_id: id,
             circuit_name: definition.name.clone(),
         })
