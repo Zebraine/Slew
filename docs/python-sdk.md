@@ -207,7 +207,7 @@ For reproducible generators, keep `id_seed` and the order of edits stable. If a 
 
 ### Build and replay typed operations
 
-`PatchOp` is a closed union of operation dictionaries discriminated by `op`. `PlanOp` covers layout, selective disconnection and rerouting, extraction, partition and the three appearance operations. Pass a `PatchBuilder` or a sequence of `PatchOp` values to `project.patch`. The host checks unknown fields, selector exclusivity and component-specific schemas. Python permits booleans in some integer annotations, so the builder and host also check integer inputs at runtime.
+`PatchOp` is a closed union of operation dictionaries discriminated by `op`. `PlanOp` covers layout, synthesis, selective disconnection and rerouting, extraction, partition and the three appearance operations. Pass a `PatchBuilder` or a sequence of `PatchOp` values to `project.patch`. The host checks unknown fields, selector exclusivity and component-specific schemas. Python permits booleans in some integer annotations, so the builder and host also check integer inputs at runtime.
 
 ```python
 from slew import PatchBuilder, PatchOp
@@ -224,6 +224,44 @@ preview = project.patch(saved, dry_run=True)
 - `owner` and `child` accept local IDs, batch alias strings or `AgentId` values. `target` also accepts a dictionary with exactly one of `id`, `alias` or `agent_id`. Use labels only in supported selectors, such as endpoints. A later rename leaves earlier resolutions intact.
 - `patch.append(operation)` accepts a complete typed operation. Appending takes a recursive snapshot of mappings and sequences, including tuples. `patch.ops` is immutable and supports slicing for selective replay. Keep the prerequisite operations for any aliases used in the slice.
 - Use `DocumentProperties` for built-ins and string-valued properties for plugin tools. Supply exactly one of `words` and `hex_path` to `write_rom`. `program_pla` takes both complete planes and their dimensions. `edit_pla` accepts sparse AND cells with input codes and OR cells with booleans.
+
+### Synthesize and compare circuits
+
+Use `PatchBuilder.synthesize_circuit` to create a new definition with `name` and an optional batch `alias`. To rebuild a definition, pass `owner` and `replace=True` or call `CircuitBuilder.synthesize(replace=True, ...)`. This example builds a half adder on the fresh main sheet, reviews a NAND implementation and compares them using `circuit_equivalence` with `strategy="binary"`.
+
+```python
+from slew import PatchBuilder, managed
+
+with managed() as ctx, ctx.client.create("synthesis.lrs", main="Reference") as project:
+    with project.edit() as batch:
+        batch.circuit(1).synthesize(
+            replace=True, inputs=["A", "B"], outputs=["Sum", "Carry"],
+            expressions={"Sum": "A ^ B", "Carry": "A & B"},
+        )
+
+    patch = PatchBuilder().synthesize_circuit(
+        name="Nand", alias="adder", inputs=["A", "B"], outputs=["Sum", "Carry"],
+        table={"Sum": "0110", "Carry": [0, 0, 0, 1]},
+        form="sop", basis="nand", two_input_only=True,
+    )
+    plan = project.plan(patch.pop_plan(), inspect=["diff", "check", "metrics", "netlist"])
+    assert plan["session_id"] == project.session_id and "resolved_op" in plan
+    assert "check" in plan and plan["check"]["ok"]
+    result = project.patch([plan["resolved_op"]], guard={"revision": plan["base_revision"]})
+    change = result["changes"][0]
+    if change["op"] == "synthesize_circuit":
+        for pin in change["outputs"]:
+            print(pin["name"], pin["expression"], pin["agent_id"])
+        print(change["counts"])
+
+    proof = project.simulation.equivalence("Reference", "Nand", strategy="binary")
+    assert proof["proof"] == "exhaustive" and proof["equivalent"]
+    project.save()
+```
+
+`SynthesizeCircuitOp` belongs to both `PatchOp` and `PlanOp`. Narrow `PatchChange` by `op` to read `SynthesizeCircuitChange`. The result lists `SynthesisPin` and `SynthesisOutput` entries in declaration order. Replacement keeps unique matching one-bit Pin identities and rejects changes that would break parent bindings.
+
+Declare every output exactly once in either `table` or `expressions`. The first input is the most significant bit of each truth-table row. For two inputs, `"0110"` gives XOR in order 00, 01, 10, 11. The [synthesis rules](cli.md#synthesize-a-combinational-circuit) allow up to 12 table inputs or 32 expression inputs. Choose `form="sop"` or `"pos"` only for a table. The minimizer may choose either binary value for `"x"`, `"X"` or `"-"`. An exhaustive binary comparison includes these choices. For partially specified functions, use `project.simulation.truth_table` to check the required rows. Four-state X and E behavior can differ even for circuits with identical binary results.
 
 ### Review chosen placements and cuts
 

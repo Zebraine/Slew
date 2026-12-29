@@ -390,15 +390,41 @@ A violated contract identifies its declaring edit in `constraint_op_index`. The 
 
 `project_plan` takes one `op` and an optional `prefix_ops` array (default empty). Use native editable sessions. The prefix runs in patch order on a disposable copy. Its aliases, numeric IDs, persistent identities, scoped ports and geometry are available to the proposed operation. The reply contains `session_id`, live `dirty`, `base_revision` and `proposal`. A successful or rejected request leaves the document, issued IDs, disk baseline, revision, active simulation and checkpoints intact.
 
-Plans accept any subset of `inspect:["diff","check","metrics"]`. The optional `check` contains compact definition-scope findings. Both plans and patches report [default metrics](#inspect-layout) on the normalized candidate. Extraction and partition proposals have staged terminals and no generated routes yet, so floating inputs can be temporary. To review completed connections and lengths, dry-run `project_patch` with the prefix, the plan's `resolved_op` and the same inspections.
+Plans accept any subset of `inspect:["diff","check","metrics","netlist"]`. The optional `check` contains compact definition-scope findings. Both plans and patches report [default metrics](#inspect-layout) on the normalized candidate. Extraction and partition proposals have staged terminals and no generated routes yet, so floating inputs can be temporary. To review completed connections and lengths, dry-run `project_patch` with the prefix, the plan's `resolved_op` and the same inspections.
 
 ```jsonl
 {"protocol":2,"tool":"project_plan","arguments":{"session":"SESSION","prefix_ops":[{"op":"add_component","circuit":1,"kind":"Pin","alias":"a","position":[0,100]},{"op":"add_component","circuit":1,"kind":"NOT Gate","alias":"g","position":[200,100]}],"op":{"op":"layout_circuit","circuit":1,"pinned":[{"alias":"a"}],"columns":[[{"alias":"g"}]],"keep_facing":[{"alias":"g"}]}}}
 ```
 
-Choose `layout_circuit`, `disconnect_net`, `reroute_nets`, `extract_subcircuit`, `auto_partition`, `set_appearance`, `update_appearance` or `reset_appearance`. To approve, assemble the prefix and chosen edits into ordinary `project_patch.ops`. Preview with `dry_run:true`, then submit with `guard.revision` equal to the proposal's `base_revision` both times. A stale guard returns `conflict`. There is no stored plan handle or implicit approval.
+Choose `layout_circuit`, `synthesize_circuit`, `disconnect_net`, `reroute_nets`, `extract_subcircuit`, `auto_partition`, `set_appearance`, `update_appearance` or `reset_appearance`. To approve, assemble the prefix and chosen edits into ordinary `project_patch.ops`. Preview with `dry_run:true`, then submit with `guard.revision` equal to the proposal's `base_revision` both times. A stale guard returns `conflict`. There is no stored plan handle or implicit approval.
 
 - Layout reports the same [constraints and placement decisions](#constrain-placement) as a patch. Check `ordered_columns`, `placements` and any `contact_changes`. To accept selected positions or rotations, submit individual `move_component` or `update_component` edits. Preview these separately because a manual move can reroute wires.
+
+### Synthesize a combinational circuit
+
+Use `synthesize_circuit` in `project_patch` or `project_plan` to generate editable Pins, gates, constants and wires. This example creates two half adders in a fresh session and compares all four binary inputs. Substitute the returned session ID for `SESSION`.
+
+```jsonl
+{"protocol":2,"tool":"project_create","arguments":{"path":"half-adders.lrs","id_seed":"half-adders"}}
+{"protocol":2,"tool":"project_patch","arguments":{"session":"SESSION","guard":{"revision":0},"inspect":["check"],"ops":[{"op":"synthesize_circuit","name":"Table","alias":"adder","inputs":["A","B"],"outputs":["Sum","Carry"],"table":{"Sum":"0110","Carry":[0,0,0,1]},"form":"pos"},{"op":"synthesize_circuit","name":"Nand","inputs":["A","B"],"outputs":["Sum","Carry"],"expressions":{"Sum":"A ^ B","Carry":"A & B"},"basis":"nand","two_input_only":true}]}}
+{"protocol":2,"tool":"circuit_equivalence","arguments":{"session":"SESSION","circuit_a":"Table","circuit_b":"Nand","strategy":"binary"}}
+```
+
+- **Create** a definition with a unique `name`. An optional `alias` lets a later `add_component` in the same patch instantiate it with `kind:"Subcircuit"` and `circuit_target_alias:"adder"`. Connect the instance by Pin name. Use a separate appearance operation to customize the symbol.
+- **Replace** a definition with `replace:true` and exactly one of `circuit` (numeric ID), `circuit_alias`, `circuit_agent_id` or `owner_agent_id`. Omit `name` and `alias`. Replacement preserves the circuit identity and reuses unique one-bit Pins by label and direction. Internal gates and wires get fresh identities. Matching interfaces keep custom bindings. If internal reordering would move default ports, the old geometry becomes a custom symbol. A replacement that changes an existing parent instance’s port bindings fails atomically.
+
+Declare ordered `inputs` and `outputs` with 1–32 outputs. Names must be distinct across both lists, begin with a letter and contain at most 32 letters, digits or underscores. Supply exactly one specification object keyed by **every** output name with no extra keys.
+
+| Specification | Rules |
+| --- | --- |
+| `table` | Use 1–12 inputs. Each column has exactly `2^n` cells. Row zero is all zeros and the **first input is the most significant bit**. With inputs A and B the rows are 00, 01, 10, 11. A string accepts `0`, `1`, `x`, `X` and `-`. An array accepts these single-character strings and integer 0 or 1. Choose `form:"sop"` (sum of products, default) or `"pos"` (product of sums) for minimization and gate generation. |
+| `expressions` | Use 1–32 inputs. Each value is a Boolean expression up to 16,384 UTF-8 bytes. Use input names, 0, 1, parentheses, `~`, `&`, `^` and `|`. Omit `form`. Synthesis uses the parsed expressions directly without materializing the truth table. |
+
+Both modes default to `basis:"standard"` and `two_input_only:false`. Choose `"nand"` to lower logic to NAND gates. Set `two_input_only:true` to limit fan-in to two. Work and size limits, including the 4,096-item circuit limit, can reject a build with `resource_limit` before publication.
+
+The patch change or plan proposal gives `circuit`, `circuit_agent_id`, `name`, `replaced`, `mode`, effective options and `counts` for `components`, `pins`, `gates` and `wires`. The ordered `inputs` and `outputs` contain each Pin’s `name`, `id`, `agent_id` and `position`. Each output also reports the formatted `expression` used before gate conversion. A plan builds the full candidate. Replay its `resolved_op` after the same prefix in the same session with `guard.revision` set to `base_revision`.
+
+A table don’t-care (`x`, `X` or `-`) lets the minimizer choose either binary value. Different covers can disagree there. [Binary equivalence](#filter-rows-and-compare-interfaces) compares the completed circuits on every assignment, including those rows. Compare only specified cells with `simulation_truth_table` when the remaining values are unconstrained. Four-state simulation assigns separate meanings to X and E, and a binary proof gives no guarantee about them.
 
 ### Extract and review groups
 
