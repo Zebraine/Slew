@@ -77,6 +77,8 @@ pub struct Disconnect {
 #[serde(deny_unknown_fields)]
 pub struct Reroute {
     #[serde(flatten)]
+    avoidance: Avoidance,
+    #[serde(flatten)]
     scope: Scope,
     #[serde(flatten)]
     selection: Selection,
@@ -537,6 +539,7 @@ impl Reroute {
                     style: spec.map_or(Style::Auto, |s| s.style),
                     name: spec.and_then(|s| s.name.as_deref()),
                     pair: false,
+                    lane: None,
                 }
             })
             .collect::<Vec<_>>();
@@ -546,7 +549,7 @@ impl Reroute {
             aliases,
             ids,
             change,
-            &self.policy,
+            &self.avoidance.resolve(self.policy.clone()),
             &inputs,
             true,
             matches!(self.order, Order::Request),

@@ -2,7 +2,11 @@
 use super::{
     Aliases, BatchIds, Change, Reference, Role, Scope, circuit, connect::Endpoint, field_error,
 };
-use crate::{Error, Result, project::point};
+use crate::{
+    Error, Result,
+    policy::{Avoidance, LabelAvoidance},
+    project::{inspection::labels, point},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use slew_core::{
@@ -18,6 +22,25 @@ use std::collections::{BTreeMap, BTreeSet};
 #[serde(deny_unknown_fields)]
 struct Column {
     index: usize,
+    members: Vec<Reference>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Alignment {
+    axis: layout::Axis,
+    #[serde(default)]
+    edge: layout::AlignEdge,
+    members: Vec<Reference>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Distribution {
+    axis: layout::Axis,
+    #[serde(default)]
+    mode: layout::DistributeMode,
+    spacing: i32,
     members: Vec<Reference>,
 }
 
@@ -73,6 +96,12 @@ impl Fanout {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Layout {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    align: Vec<Alignment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    distribute: Vec<Distribution>,
+    #[serde(flatten)]
+    avoidance: Avoidance,
     #[serde(flatten)]
     scope: Scope,
     #[serde(default)]
@@ -222,6 +251,7 @@ impl Layout {
         change: &mut Value,
         ids: &mut BatchIds,
         previous: &mut [Change],
+        fonts: &super::FontCache,
     ) -> Result<()> {
         let owner = self.scope.required(project, aliases)?;
         let defaults = LayoutConfig::default();
@@ -279,6 +309,38 @@ impl Layout {
                 })
                 .collect::<Result<Vec<_>>>()
         };
+        config.align = self
+            .align
+            .iter()
+            .enumerate()
+            .map(|(i, a)| {
+                Ok(layout::AlignConstraint {
+                    axis: a.axis,
+                    edge: a.edge,
+                    members: resolve(&a.members, &format!("align[{i}].members"))?,
+                })
+            })
+            .collect::<Result<_>>()?;
+        config.distribute = self
+            .distribute
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                Ok(layout::DistributeConstraint {
+                    axis: d.axis,
+                    mode: d.mode,
+                    spacing: d.spacing,
+                    members: resolve(&d.members, &format!("distribute[{i}].members"))?,
+                })
+            })
+            .collect::<Result<_>>()?;
+        config.keepouts = self
+            .avoidance
+            .keepouts
+            .iter()
+            .flatten()
+            .map(|&[[x, y], [u, v]]| (Point::new(x, y), Point::new(u, v)))
+            .collect();
         config.pinned = resolve(&self.pinned, "pinned")?;
         config.lock_x = resolve(&self.lock_x, "lock_x")?;
         config.lock_y = resolve(&self.lock_y, "lock_y")?;
@@ -339,6 +401,42 @@ impl Layout {
             })
             .transpose()?;
         let c = circuit(project, owner)?;
+        match self.avoidance.avoid_labels.unwrap_or_default() {
+            LabelAvoidance::None => {}
+            LabelAvoidance::Estimated => config.avoid_labels = true,
+            LabelAvoidance::Measured => {
+                let geometry = labels::LabelMode::Measured.geometry(fonts);
+                for part in &c.components {
+                    let mut local = part.clone();
+                    local.position = Point::ZERO;
+                    let extent = |p: &slew_core::Component| -> Result<_> {
+                        let body = p.grid_bounds();
+                        Ok(geometry
+                            .label_bounds(p)?
+                            .map_or(body, |b| labels::union(body, b)))
+                    };
+                    config.visual_extents.insert(part.id, extent(&local)?);
+                    if config.single_fanout.mode != FanoutMode::Flow
+                        && config.single_fanout.rotate
+                        && matches!(
+                            part.kind,
+                            slew_core::Kind::Constant
+                                | slew_core::Kind::Ground
+                                | slew_core::Kind::Power
+                        )
+                    {
+                        for facing in slew_core::Facing::ALL {
+                            local.facing = facing;
+                            config
+                                .rotated_extents
+                                .entry(part.id)
+                                .or_default()
+                                .push((facing, extent(&local)?));
+                        }
+                    }
+                }
+            }
+        }
         let before = c.wires.len();
         let contacts = self.keeps_coordinates().then(|| terminals(c));
         let original: BTreeMap<_, _> = c

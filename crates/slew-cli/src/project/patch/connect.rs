@@ -1,10 +1,12 @@
 //! Semantic port addressing and application of a complete core wiring plan.
+pub(crate) mod bundle;
+use bundle::{Bundle, Lane};
 mod constraints;
 mod selective;
 use super::{Aliases, BatchIds, Reference, Scope, circuit, invalid};
 use crate::{
     Error, Result,
-    policy::{RoutingPolicy, RoutingPreset, TunnelPolicy},
+    policy::{Avoidance, LabelAvoidance, RoutingPolicy, RoutingPreset, TunnelPolicy},
     project::point,
 };
 pub use constraints::Controls;
@@ -343,6 +345,7 @@ struct Input<'a> {
     style: Style,
     name: Option<&'a str>,
     pair: bool,
+    lane: Option<Lane>,
 }
 
 struct Resolved {
@@ -351,6 +354,14 @@ struct Resolved {
 }
 
 impl Input<'_> {
+    fn indexed(&self, error: Error, index: Option<usize>) -> Error {
+        let mut e = indexed(error, index);
+        if let (Some(lane), Some(i)) = (self.lane, index) {
+            lane.attribute(&mut e, i);
+        }
+        e
+    }
+
     fn field(&self, i: usize) -> String {
         if self.pair {
             ["from", "to"][i].into()
@@ -369,7 +380,14 @@ impl Input<'_> {
         index: Option<usize>,
         change: &mut Value,
     ) -> Result<Resolved> {
-        let prefix = index.map_or_else(String::new, |i| format!("nets[{i}]."));
+        let prefix = self.lane.map_or_else(
+            || index.map_or_else(String::new, |i| format!("nets[{i}].")),
+            |l| format!("{}.", l.path()),
+        );
+        let lane_guide = self
+            .lane
+            .map(|l| l.guide(self.guide, self.style, self.name))
+            .transpose()?;
         let mut endpoints = self
             .endpoints
             .iter()
@@ -389,7 +407,15 @@ impl Input<'_> {
             .collect::<Result<Vec<_>>>()?;
         let mut axes = super::axes::Axes::new(project, owner, aliases);
         axes.prefix = prefix;
-        let guide = self.guide.resolved(&mut axes, owner, &endpoints)?;
+        let resolved = self.guide.resolved(&mut axes, owner, &endpoints)?;
+        let (guide, approach) = if let Some(lane) = lane_guide {
+            (
+                Some(lane),
+                resolved.map(|g| g.waypoints).unwrap_or_default(),
+            )
+        } else {
+            (resolved, vec![])
+        };
         let style = match self.style {
             Style::Auto => None,
             Style::Wire => Some(RouteStyle::Wire),
@@ -420,7 +446,7 @@ impl Input<'_> {
             }
         }
         let original = endpoints.clone();
-        let constraints = self.controls.resolve(
+        let mut constraints = self.controls.resolve(
             project,
             owner,
             aliases,
@@ -430,6 +456,7 @@ impl Input<'_> {
             style.unwrap_or(RouteStyle::WireOrTunnel),
             self.name,
         )?;
+        constraints.approach = approach;
         let wire_only = self.style == Style::Wire
             || guide.is_some()
             || constraints.fixed()
@@ -517,13 +544,14 @@ impl Options {
         endpoints: impl Iterator<Item = &'a Endpoint>,
         guide: &GuideOptions,
         controls: &Controls,
+        avoidance: &Avoidance,
         pair: bool,
         aliases: &Aliases,
         ids: &mut BatchIds,
         change: &mut super::Change,
     ) -> Result<()> {
         let owner = scope.required(project, aliases)?;
-        let policy = self.policy.clone().unwrap_or_default();
+        let policy = avoidance.resolve(self.policy.clone().unwrap_or_default());
         let input = Input {
             endpoints: endpoints.collect(),
             guide,
@@ -531,6 +559,7 @@ impl Options {
             style: self.style,
             name: self.name.as_deref(),
             pair,
+            lane: None,
         };
         apply_inputs(
             project,
@@ -858,6 +887,8 @@ fn apply_plan(
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Batch {
+    #[serde(flatten)]
+    avoidance: Avoidance,
     #[serde(
         default,
         deserialize_with = "crate::supplied",
@@ -873,7 +904,10 @@ pub struct Batch {
 
     #[serde(flatten)]
     scope: Scope,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     nets: Vec<Net>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bundles: Vec<Bundle>,
     #[serde(default)]
     policy: crate::policy::RoutingPolicy,
 }
@@ -896,6 +930,20 @@ struct Net {
     style: Style,
 }
 
+impl Net {
+    fn input(&self, lane: Option<Lane>) -> Input<'_> {
+        Input {
+            endpoints: self.endpoints.iter().collect(),
+            guide: &self.guide,
+            controls: &self.controls,
+            style: self.style,
+            name: self.name.as_deref(),
+            pair: false,
+            lane,
+        }
+    }
+}
+
 impl Batch {
     pub(super) fn apply(
         &self,
@@ -905,28 +953,20 @@ impl Batch {
         change: &mut super::Change,
     ) -> Result<()> {
         let owner = self.scope.required(project, aliases)?;
-        if self.nets.is_empty() {
+        let mut inputs: Vec<_> = self.nets.iter().map(|n| n.input(None)).collect();
+        for (b, bundle) in self.bundles.iter().enumerate() {
+            bundle.append(b, &mut inputs)?;
+        }
+        if inputs.is_empty() {
             return Err(field_error("nets", "Supply at least one net."));
         }
-        let inputs = self
-            .nets
-            .iter()
-            .map(|net| Input {
-                endpoints: net.endpoints.iter().collect(),
-                guide: &net.guide,
-                controls: &net.controls,
-                style: net.style,
-                name: net.name.as_deref(),
-                pair: false,
-            })
-            .collect::<Vec<_>>();
         apply_inputs(
             project,
             owner,
             aliases,
             ids,
             change,
-            &self.policy,
+            &self.avoidance.resolve(self.policy.clone()),
             &inputs,
             true,
             !matches!(self.order, Some(Order::Optimized)),
@@ -995,7 +1035,7 @@ fn apply_inputs(
                 {
                     e.details["ports"] = json!(ports);
                 }
-                indexed(e, batch.then_some(i))
+                net.indexed(e, batch.then_some(i))
             })
         })
         .collect::<Result<Vec<_>>>()?
@@ -1020,7 +1060,7 @@ fn apply_inputs(
         if let Some(i) = e.details["net_index"].as_u64() {
             let i = i as usize;
             inputs[i].attribute(&mut e, project, owner, aliases, &requests[i]);
-            e = indexed(e, batch.then_some(i));
+            e = inputs[i].indexed(e, batch.then_some(i));
         }
         e
     })?;
@@ -1063,18 +1103,38 @@ fn plan_batch(
     ordered: bool,
     explain: bool,
 ) -> Result<(Value, Value)> {
-    let plan =
-        routing::route_batch_ordered(circuit(project, owner)?, requests, &policy.into(), ordered)
-            .map_err(|e| {
-            let (ports, guide) = match &e {
-                RouteError::InNet { index, .. } => {
-                    let r = &requests[*index];
-                    (r.endpoints.as_slice(), r.guide.as_ref())
-                }
-                _ => (&[][..], None),
-            };
-            route_error(e, owner, ports, guide)
-        })?;
+    let mut config = routing::BatchConfig::from(policy);
+    let circuit = circuit(project, owner)?;
+    use crate::project::inspection::LabelMode;
+    let labels = match policy.avoid_labels {
+        LabelAvoidance::None => None,
+        LabelAvoidance::Estimated => Some(LabelMode::Estimated),
+        LabelAvoidance::Measured => Some(LabelMode::Measured),
+    };
+    if let Some(mode) = labels {
+        let geometry = mode.geometry(&change.fonts);
+        let mut families = Default::default();
+        for component in &circuit.components {
+            for item in geometry.items(component, &mut families)? {
+                let (min, max) = item.bounds;
+                config.keepouts.push(routing::Keepout {
+                    min,
+                    max,
+                    label: true,
+                });
+            }
+        }
+    }
+    let plan = routing::route_batch_ordered(circuit, requests, &config, ordered).map_err(|e| {
+        let (ports, guide) = match &e {
+            RouteError::InNet { index, .. } => {
+                let r = &requests[*index];
+                (r.endpoints.as_slice(), r.guide.as_ref())
+            }
+            _ => (&[][..], None),
+        };
+        route_error(e, owner, ports, guide)
+    })?;
     let mut outcomes = Vec::new();
     let (mut wired, mut tunneled, mut already) = (0, 0, 0);
     let (mut wires, mut tunnels) = (0, 0);
@@ -1108,6 +1168,7 @@ fn plan_batch(
                 &net,
                 &route.wires,
             );
+            check.lane = inputs[index].lane;
             check.capture(project, spine, &route.tunnels, policy, ordered, &net)?;
 
             change.checks.push(check);
@@ -1126,6 +1187,9 @@ fn plan_batch(
         tunnels += route.tunnels.len();
         outcomes.push(json!({"name":request.name,"mode":mode,"wires_added":route.wires.len(),"tunnels_added":route.tunnels.len(),
             "crossings":net.crossings,"span":net.span,"tunnel_label":route.tunnels.first().map(|t|&t["label"]),"tunnel_trigger":net.tunnel_trigger,"pass_index":net.pass,"trial_index":net.trial_index}));
+        if let Some(lane) = inputs.and_then(|inputs| inputs[index].lane) {
+            lane.record(outcomes.last_mut().unwrap());
+        }
         change.routed.entry(owner).or_default().extend(route.wires);
         for mut item in route.tunnels {
             if batch {

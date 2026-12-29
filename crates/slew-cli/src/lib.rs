@@ -540,7 +540,14 @@ impl Service {
                 self.sessions
                     .get(&session)
                     .ok_or_else(project::patch::missing_session)?
-                    .plan(&session, &guard, inspect, &prefix_ops, self.root.as_ref())
+                    .plan(
+                        &session,
+                        &guard,
+                        inspect,
+                        &prefix_ops,
+                        self.root.as_ref(),
+                        &self.cache.fonts,
+                    )
             }
             Request::ProjectPatch {
                 session,
@@ -550,7 +557,13 @@ impl Service {
                 .sessions
                 .get_mut(&session)
                 .ok_or_else(project::patch::missing_session)?
-                .patch(&session, options, &ops, self.root.as_ref()),
+                .patch(
+                    &session,
+                    options,
+                    &ops,
+                    self.root.as_ref(),
+                    &self.cache.fonts,
+                ),
             Request::ProjectConvert {
                 session,
                 output,

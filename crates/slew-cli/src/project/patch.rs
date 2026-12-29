@@ -123,6 +123,8 @@ pub enum ProjectOp {
         #[serde(flatten)]
         options: connect::Options,
         #[serde(flatten)]
+        avoidance: crate::policy::Avoidance,
+        #[serde(flatten)]
         guide: connect::GuideOptions,
     },
     ConnectNet {
@@ -133,6 +135,8 @@ pub enum ProjectOp {
         endpoints: Vec<connect::Endpoint>,
         #[serde(flatten)]
         options: connect::Options,
+        #[serde(flatten)]
+        avoidance: crate::policy::Avoidance,
         #[serde(flatten)]
         guide: connect::GuideOptions,
     },
@@ -285,8 +289,11 @@ fn apply_properties(
     Ok(())
 }
 
+type FontCache = std::sync::Arc<std::sync::OnceLock<slew_render::text::Fonts>>;
+
 #[derive(Default, Clone)]
 struct Change {
+    fonts: FontCache,
     groups: Vec<Change>,
     resolved: Option<Value>,
     checks: Vec<connect::Verification>,
@@ -334,6 +341,7 @@ impl ProjectOp {
     fn apply(
         &self,
         planning: bool,
+        fonts: &FontCache,
         project: &mut Project,
         manifests: &mut Manifests,
         root: Option<&Root>,
@@ -345,6 +353,7 @@ impl ProjectOp {
         use ProjectOp::*;
 
         let mut result = Change {
+            fonts: fonts.clone(),
             groups: vec![],
             resolved: None,
             checks: vec![],
@@ -536,6 +545,7 @@ impl ProjectOp {
                 from,
                 to,
                 options,
+                avoidance,
                 guide,
             } => {
                 options
@@ -545,6 +555,7 @@ impl ProjectOp {
                         [from, to].into_iter(),
                         guide,
                         controls,
+                        avoidance,
                         true,
                         aliases,
                         ids,
@@ -565,6 +576,7 @@ impl ProjectOp {
                 scope,
                 endpoints,
                 options,
+                avoidance,
                 guide,
             } => {
                 options.apply(
@@ -573,6 +585,7 @@ impl ProjectOp {
                     endpoints.iter(),
                     guide,
                     controls,
+                    avoidance,
                     false,
                     aliases,
                     ids,
@@ -580,7 +593,7 @@ impl ProjectOp {
                 )?;
             }
             LayoutCircuit(layout) => {
-                layout.apply(project, aliases, change, ids, previous)?;
+                layout.apply(project, aliases, change, ids, previous, fonts)?;
                 pin_edit = true;
             }
             SynthesizeCircuit(spec) => spec.apply(project, aliases, ids, &mut result)?,
@@ -992,6 +1005,7 @@ fn preview(
     ops: &[ProjectOp],
     root: Option<&Root>,
     options: &Options,
+    fonts: &FontCache,
 ) -> Result<Preview> {
     let original = &session.project;
     let mut edited = original.clone();
@@ -1037,6 +1051,7 @@ fn preview(
         let mut change = op
             .apply(
                 planning,
+                fonts,
                 candidate,
                 &mut manifests,
                 root,
@@ -1214,6 +1229,7 @@ impl Session {
         inspect: Vec<String>,
         ops: &[ProjectOp],
         root: Option<&Root>,
+        fonts: &FontCache,
     ) -> Result<Value> {
         self.check_guard(guard, false)
             .map_err(|e| journal::request(e, "precondition", "guard"))?;
@@ -1231,6 +1247,9 @@ impl Session {
             ops.last(),
             Some(
                 ProjectOp::LayoutCircuit(_)
+                    | ProjectOp::RouteNets(_)
+                    | ProjectOp::ConnectPorts { .. }
+                    | ProjectOp::ConnectNet { .. }
                     | ProjectOp::SynthesizeCircuit(_)
                     | ProjectOp::AutoPartition(_)
                     | ProjectOp::ExtractSubcircuit(_)
@@ -1242,7 +1261,7 @@ impl Session {
             return Err(applying(
                 field_error(
                     "op",
-                    "Plan a layout, synthesis, extraction, partition, appearance, disconnect or reroute operation.",
+                    "Plan a layout, connection, routing, synthesis, extraction, partition, appearance, disconnect or reroute operation.",
                 ),
                 ops.len().saturating_sub(1),
             ));
@@ -1257,6 +1276,7 @@ impl Session {
                 inspect,
                 ..Default::default()
             },
+            fonts,
         )
         .map_err(|e| journal::request(e, "validation", "project"))?;
         let mut reply = planned.projection;
@@ -1276,6 +1296,7 @@ impl Session {
         options: Options,
         ops: &[ProjectOp],
         root: Option<&Root>,
+        fonts: &FontCache,
     ) -> Result<Value> {
         let dry_run = options.dry_run;
         self.check_guard(&options.guard, false)
@@ -1292,7 +1313,7 @@ impl Session {
                 "inspect",
             ));
         }
-        let previewed = preview(self, id, ops, root, &options)
+        let previewed = preview(self, id, ops, root, &options, fonts)
             .map_err(|e| journal::request(e, "validation", "project"))?;
         let changed = previewed.project != self.project;
         let base_revision = self.revision;

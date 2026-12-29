@@ -5,9 +5,64 @@ use serde_json::Value;
 
 pub use slew_core::routing::{RoutePreset as RoutingPreset, TunnelMode as TunnelPolicy};
 
+pub type KeepoutRect = [[i32; 2]; 2];
+
+pub(crate) fn valid_keepout(rect: &KeepoutRect) -> bool {
+    let [[x, y], [u, v]] = *rect;
+    let limit = slew_core::layout::COORD_LIMIT;
+    x <= u && y <= v && x >= -limit && y >= -limit && u <= limit && v <= limit
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LabelAvoidance {
+    #[default]
+    None,
+    Estimated,
+    Measured,
+}
+
+/// Per-operation overrides of the corresponding policy fields.
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub struct Avoidance {
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub avoid_labels: Option<LabelAvoidance>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub keepouts: Option<Vec<KeepoutRect>>,
+}
+
+impl Avoidance {
+    pub fn resolve(&self, mut policy: RoutingPolicy) -> RoutingPolicy {
+        if let Some(mode) = self.avoid_labels {
+            policy.avoid_labels = mode;
+        }
+        if let Some(boxes) = &self.keepouts {
+            policy.keepouts.clone_from(boxes);
+        }
+        policy
+    }
+}
+
 impl From<&RoutingPolicy> for slew_core::routing::BatchConfig {
     fn from(p: &RoutingPolicy) -> Self {
         Self {
+            keepouts: p
+                .keepouts
+                .iter()
+                .map(|&[[x, y], [u, v]]| slew_core::routing::Keepout {
+                    min: slew_core::Point::new(x, y),
+                    max: slew_core::Point::new(u, v),
+                    label: false,
+                })
+                .collect(),
             preset: p.preset,
             tunnel_policy: p.tunnel_policy,
             max_wire_span: p.max_wire_span,
@@ -26,6 +81,12 @@ impl RoutingPolicy {
             e.details["phase"] = "route".into();
             e
         };
+        if let Some(index) = self.keepouts.iter().position(|rect| !valid_keepout(rect)) {
+            return Err(error(
+                &format!("keepouts[{index}]"),
+                "Use ordered rectangles within coordinate limits.",
+            ));
+        }
         if (self.zero_tunnel || self.preset == RoutingPreset::ZeroTunnel)
             && self.tunnel_policy != TunnelPolicy::Never
         {
@@ -62,6 +123,10 @@ impl RoutingPolicy {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RoutingPolicy {
+    #[serde(skip_serializing_if = "LabelAvoidance::disabled")]
+    pub avoid_labels: LabelAvoidance,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub keepouts: Vec<KeepoutRect>,
     pub zero_tunnel: bool,
     pub tunnel_policy: TunnelPolicy,
     pub preset: RoutingPreset,
@@ -84,9 +149,17 @@ pub struct RoutingPolicy {
     pub congestion_passes: u8,
 }
 
+impl LabelAvoidance {
+    fn disabled(&self) -> bool {
+        *self == Self::None
+    }
+}
+
 impl Default for RoutingPolicy {
     fn default() -> Self {
         Self {
+            avoid_labels: LabelAvoidance::None,
+            keepouts: vec![],
             zero_tunnel: false,
             tunnel_policy: TunnelPolicy::default(),
             preset: RoutingPreset::default(),

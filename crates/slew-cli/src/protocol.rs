@@ -229,6 +229,13 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
     }
     match value {
         Value::Object(map) => {
+            if edit
+                && value["op"] == "route_nets"
+                && !map.contains_key("nets")
+                && !map.contains_key("bundles")
+            {
+                return Err(invalid(&format!("{path}.nets"), "Supply nets or bundles."));
+            }
             if edit && map.contains_key("op") {
                 if matches!(
                     value["op"].as_str(),
@@ -270,6 +277,62 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
                         check("", column, "", &format!("{child}.{name}"))?;
                     }
                     continue;
+                }
+                if edit && key == "avoid_labels" {
+                    crate::policy::LabelAvoidance::deserialize(item)
+                        .map_err(|e| invalid(&child, e))?;
+                }
+                if edit && key == "keepouts" {
+                    let boxes = item
+                        .as_array()
+                        .ok_or_else(|| invalid(&child, "Expected a list of rectangles."))?;
+                    for (i, rect) in boxes.iter().enumerate() {
+                        let at = format!("{child}[{i}]");
+                        let bounds = crate::policy::KeepoutRect::deserialize(rect)
+                            .map_err(|e| invalid(&at, e))?;
+                        if !crate::policy::valid_keepout(&bounds) {
+                            return Err(invalid(
+                                &at,
+                                "Use ordered rectangle corners within ±1000000.",
+                            ));
+                        }
+                    }
+                }
+                if edit && field == "bundle" {
+                    use crate::project::patch::connect::bundle::{BundleAxis, BundleMode};
+                    match key.as_str() {
+                        "axis" => BundleAxis::deserialize(item).map(|_| ()),
+                        "mode" => BundleMode::deserialize(item).map(|_| ()),
+                        "corner" => slew_core::routing::RouteCorner::deserialize(item).map(|_| ()),
+                        "pitch" | "coordinate" => i32::deserialize(item).map(|_| ()),
+                        "nets" if item.is_array() => Ok(()),
+                        _ => {
+                            return Err(invalid(
+                                &child,
+                                "Unexpected bundle field or invalid net list.",
+                            ));
+                        }
+                    }
+                    .map_err(|e| invalid(&child, e))?;
+                }
+                if edit && matches!(field, "align" | "distribute") {
+                    use slew_core::layout::{AlignEdge, Axis, DistributeMode};
+                    match key.as_str() {
+                        "axis" => Axis::deserialize(item).map(|_| ()),
+                        "mode" if field == "distribute" => {
+                            DistributeMode::deserialize(item).map(|_| ())
+                        }
+                        "spacing" if field == "distribute" => i32::deserialize(item).map(|_| ()),
+                        "edge" if field == "align" => AlignEdge::deserialize(item).map(|_| ()),
+                        "members" if item.is_array() => Ok(()),
+                        _ => {
+                            return Err(invalid(
+                                &child,
+                                "Unexpected constraint field or invalid member list.",
+                            ));
+                        }
+                    }
+                    .map_err(|e| invalid(&child, e))?;
                 }
                 if edit && field == "appearance" {
                     match key.as_str() {
@@ -399,7 +462,7 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
                 }
                 if edit
                     && key == "nets"
-                    && value["op"] == "route_nets"
+                    && (value["op"] == "route_nets" || field == "bundle")
                     && let Some(nets) = item.as_array()
                 {
                     for (i, net) in nets.iter().enumerate() {
@@ -458,6 +521,16 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
                     || simulation && matches!(field, "cases" | "setup" | "steps" | "all" | "any")
                 {
                     named(item, &child)?;
+                }
+                if edit && matches!(field, "bundles" | "align" | "distribute") {
+                    named(item, &child)?;
+                    check(
+                        tool,
+                        item,
+                        if field == "bundles" { "bundle" } else { field },
+                        &child,
+                    )?;
+                    continue;
                 }
                 if edit && field == "partial_columns" && !item["index"].is_u64() {
                     return Err(invalid(

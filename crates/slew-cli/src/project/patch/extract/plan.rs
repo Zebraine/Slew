@@ -163,6 +163,7 @@ impl Config<'_> {
             if self.grouped {
                 p.step.value["group_index"] = i.into();
             }
+            p.step.fonts = result.fonts.clone();
             prepared.push(p);
         }
         aliases.prefix.clear();

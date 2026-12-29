@@ -45,7 +45,11 @@ impl Geometry {
         }
     }
 
-    fn items(&self, c: &Component, families: &mut BTreeSet<String>) -> Result<Vec<LabelEstimate>> {
+    pub(crate) fn items(
+        &self,
+        c: &Component,
+        families: &mut BTreeSet<String>,
+    ) -> Result<Vec<LabelEstimate>> {
         let Some(sink) = &self.sink else {
             return Ok(c.estimated_labels());
         };

@@ -203,6 +203,7 @@ pub(in crate::project::patch) struct Verification {
     owner: Id,
     pub(super) index: Option<usize>,
     pub(super) override_index: Option<usize>,
+    pub(super) lane: Option<Lane>,
     ports: Vec<(Id, usize)>,
     constraints: RouteConstraints,
     limits: Option<HardLimits>,
@@ -254,6 +255,7 @@ impl Verification {
             owner,
             index,
             override_index: None,
+            lane: None,
             ports: ports.to_vec(),
             constraints: constraints.clone(),
             limits,
@@ -638,6 +640,9 @@ pub(in crate::project::patch) fn verify(
             validate().map_err(|mut e| {
                 if let (Some(index), Some(source)) = (check.index, check.override_index) {
                     override_path(&mut e, index, source);
+                }
+                if let (Some(index), Some(lane)) = (check.index, check.lane) {
+                    lane.attribute(&mut e, index);
                 }
                 journal.constraint(e, op, check.owner, &subjects)
             })?;
