@@ -236,6 +236,12 @@ for layer in ("PatchBuilder", "CircuitBuilder"):
 assert len(runtime["PatchBuilder.synthesize_circuit"]) == 4
 assert len(runtime["CircuitBuilder.synthesize"]) == 2
 assert len(runtime["Project.snapshot"]) == 2
+assert set(typing.get_args(sdk.LayoutOverlayKind)) == {
+    "overlapping_components", "wire_body_collisions", "dangling_wire_ends",
+    "unconnected_ports", "crossing_points", "label_overlaps", "wire_label_collisions",
+}
+assert "world_viewport" in sdk.RenderResult.__required_keys__
+assert sdk.RenderResult.__optional_keys__ == {"overlay_counts"}
 with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", memory_limit_mib=256) as client:
     # Preferences are available through raw calls, independently of project guards.
     def settings(tool, **args):
@@ -1184,6 +1190,16 @@ with sdk.managed() as ctx:
         live = project.render("child.png", instance_path=["U"], viewport=(0, 0, 175, 120), scale=2)
         assert live["simulated"] and live["circuit_id"] == static["circuit_id"]
         assert (live["width"], live["height"]) == (350, 240)
+        assert live["world_viewport"] == [[0,0],[175,120]]
+        assert "overlay_counts" not in live
+        part = project.snapshot("Child")["circuits"][0]["components"][0]
+        endpoint = {"agent_id":part["agent_id"], "port":"io"}
+        focused = project.render("focused.png", instance_path=["U"], padding=0, zoom=2,
+            focus={"diagnostics":True}, overlays={"highlight_nets":[endpoint]})
+        assert focused["simulated"] and focused["ticks"] == live["ticks"]
+        assert focused["world_viewport"] == [[94,44],[106,56]]
+        assert set(focused["overlay_counts"]) == sdk.OverlayCounts.__required_keys__
+        assert focused["overlay_counts"]["highlight_nets"] == focused["overlay_counts"]["total"] == 1
         assert not (ctx.root / "unsaved.lrs").exists()
     with ctx.client.open("counter.lrs") as project:
         sim = project.simulation
@@ -2333,6 +2349,21 @@ assert tags(s.PlanOp) == plans, tags(s.PlanOp) ^ plans
     let positive = r#"import slew as s
 import json
 from typing import cast
+def render_findings(project:s.Project, blocker:s.RouteBlocker, zone:s.KeepoutRect)->None:
+    box:s.HighlightBox={"bounds":zone,"label":"reserved"}
+    if "bounds" in blocker and blocker["bounds"] is not None: box={"bounds":blocker["bounds"]}
+    endpoint:s.RenderEndpoint={"agent_id":"c-example","port":"io"}
+    focus:s.RenderFocus={"components":[{"id":1}],"endpoints":[endpoint],"diagnostics":True,"region":((0,0),(4.5,6))}
+    kinds:list[s.LayoutOverlayKind]=["label_overlaps","wire_label_collisions","crossing_points"]
+    overlays:s.RenderOverlays={"layout":kinds,"labels":"measured","electrical":True,
+        "highlight_boxes":[box],"highlight_nets":[{"id":1,"port":0}],"highlight_components":[{"agent_id":"c-example"}]}
+    frame:s.RenderResult=project.render("focus.png",focus=focus,overlays=overlays)
+    left:float=frame["world_viewport"][0][0]
+    if "overlay_counts" in frame:
+        counts:s.OverlayCounts=frame["overlay_counts"]
+        errors:int=counts["electrical_errors"]
+        total:int=counts["total"]
+    project.render("again.png",focus={"region":frame["world_viewport"]})
 def inspect_document(project:s.Project, detail:s.SnapshotDetail)->None:
     savepoint:s.ProjectCheckpointResult=project.checkpoint("baseline")
     listing:s.ProjectCheckpointsResult=project.checkpoints()
@@ -2575,6 +2606,16 @@ if "diff" in result:
 "#;
     let negative = r#"import slew as s
 p=s.PatchBuilder()
+def bad_focus(p:s.Project)->None: p.render("frame.png",focus={"components":[{"label":"A"}]})
+def bad_overlays(p:s.Project)->None: p.render("frame.png",overlays={"layout":["crossings"]})
+bad_render_port:s.RenderFocus={"endpoints":[{"alias":"x","port":0}]}
+bad_render_net:s.RenderOverlays={"highlight_nets":[{"id":1}]}
+bad_render_labels:s.RenderOverlays={"labels":"exact"}
+bad_render_box:s.HighlightBox={"label":"no bounds"}
+bad_render_region:s.RenderFocus={"region":(1,2)}
+bad_render_mode:s.RenderOverlays={"electrical":"yes"}
+def bad_render_count(c:s.OverlayCounts)->str: return c["highlight_nets"]
+def bad_render_world(r:s.RenderResult)->int: return r["world_viewport"][0][0]
 def bad_detail(project:s.Project)->None: project.snapshot(detail="tiny")
 def bad_summary(project:s.Project)->None: print(project.snapshot(detail="summary")["circuits"][0]["components"][0]["ports"])
 def bad_region(project:s.Project)->None: project.snapshot(region=(1,2))

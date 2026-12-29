@@ -2650,7 +2650,69 @@ class PatchResult(_Baseline, _CandidateInspections, _PreviewState):
     changes: list[PatchChange]
     base_revision: int
 
-class RenderResult(TypedDict):
+RenderEndpoint: TypeAlias = ByIdEndpoint | ByAgentIdEndpoint
+WorldBounds: TypeAlias = Sequence[Sequence[float]]
+LayoutOverlayKind: TypeAlias = Literal[
+    "overlapping_components",
+    "wire_body_collisions",
+    "dangling_wire_ends",
+    "unconnected_ports",
+    "crossing_points",
+    "label_overlaps",
+    "wire_label_collisions",
+]
+
+class _HighlightLabel(TypedDict, total=False):
+    """Optional single-line badge of up to 64 characters."""
+
+    label: str
+
+class HighlightBox(_HighlightLabel):
+    """Mark a world rectangle from its minimum and maximum corners."""
+
+    bounds: WorldBounds
+
+class RenderFocus(TypedDict, total=False):
+    """Frame the union of selected components, logical nets, region and markers."""
+
+    components: Sequence[Reference]
+    endpoints: Sequence[RenderEndpoint]
+    region: WorldBounds
+    diagnostics: bool
+
+class RenderOverlays(TypedDict, total=False):
+    """Select findings and highlights in the rendered circuit definition."""
+
+    layout: Sequence[LayoutOverlayKind]
+    labels: LabelMode
+    electrical: bool
+    highlight_components: Sequence[Reference]
+    highlight_nets: Sequence[RenderEndpoint]
+    highlight_boxes: Sequence[HighlightBox]
+
+class OverlayCounts(TypedDict):
+    """Generated shapes per category before clipping to the image."""
+
+    overlapping_components: int
+    wire_body_collisions: int
+    dangling_wire_ends: int
+    unconnected_ports: int
+    crossing_points: int
+    label_overlaps: int
+    wire_label_collisions: int
+    electrical_errors: int
+    electrical_warnings: int
+    highlight_components: int
+    highlight_nets: int
+    highlight_boxes: int
+    total: int
+
+class _RenderAnnotations(TypedDict, total=False):
+    """Present when overlays were requested, even when no findings matched."""
+
+    overlay_counts: OverlayCounts
+
+class RenderResult(_RenderAnnotations):
     """Published PNG, its pixel dimensions and the captured circuit and clock."""
 
     path: str
@@ -2658,6 +2720,7 @@ class RenderResult(TypedDict):
     bytes: int
     width: int
     height: int
+    world_viewport: list[list[float]]
     circuit_id: int
     circuit_name: str
     simulated: bool
@@ -3976,6 +4039,8 @@ class Project(AbstractContextManager[Project]):
         padding: float = 40.0,
         show_grid: bool = True,
         viewport: tuple[float, float, float, float] | None = None,
+        focus: RenderFocus | None = None,
+        overlays: RenderOverlays | None = None,
         include_simulation: bool | None = None,
         instance_path: Sequence[Selector] = (),
         force: bool = False,
@@ -3985,6 +4050,8 @@ class Project(AbstractContextManager[Project]):
         An open simulation is included by default, without advancing it. Select a
         child with instance_path. Use zoom as a factor (1.5 for 150%) and viewport
         as (x, y, width, height) in zoomed logical points. Output sizes are pixels.
+        Use focus for a padded world crop instead of viewport. Set overlays to mark
+        findings and selections. Both options require a circuit view.
         """
 
     def edit(
