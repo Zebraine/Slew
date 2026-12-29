@@ -988,6 +988,43 @@ fn host_cards(s: &State, t: Theme, cards: &mut Vec<El>, q: &str) {
                 .on_press(move |s: &mut State| s.setting(Op::Copy(value.clone()))),
             )
     };
+    if show(
+        Category::Libraries,
+        &[
+            "Libraries",
+            "libraries.directories",
+            "Add Directory…",
+            "Global Library Store",
+            "Remove",
+        ],
+    ) {
+        let mut card = action_card(t, "libraryPaths", "Global Library Store");
+        if let Some(dir) = s.m.library_paths().user_dir {
+            card = card.child(copy(&dir.to_string_lossy()));
+        } else {
+            card = card.child(label(t, tr("User configuration directory is unavailable.")).wrap());
+        }
+        card = card.child(section(t, tr("Additional library directories")).key("extraHeading"));
+        for (i, path) in host.libraries.directories.iter().enumerate() {
+            card = card.child(
+                row()
+                    .key(format!("libraryDir{i}"))
+                    .gap(6.)
+                    .center_y()
+                    .child(label(t, path).grow(1.).min_w(0.).shrink().wrap())
+                    .child(button(t, tr("Remove"), false).key("remove").on_press(
+                        move |s: &mut State| {
+                            s.setting(Op::Host(Request::RemoveLibraryDirectory(i)))
+                        },
+                    )),
+            );
+        }
+        cards.push(card.child(file(
+            "addLibraryDir",
+            tr("Add Directory…"),
+            FileAction::AddLibraryDirectory,
+        )));
+    }
     if show(Category::Shortcuts, &["Shortcuts", "Reset all shortcuts"]) {
         cards.push(
             action_card(t, "shortcutActions", "Shortcuts").child(confirm_action(

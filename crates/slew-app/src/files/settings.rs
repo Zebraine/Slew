@@ -19,6 +19,23 @@ impl Files {
                 return;
             }
             (_, Response::Cancel) => return,
+            (Dialog::Picker(picker), Response::Pick(path))
+                if picker.mode == Mode::LibraryDirectory =>
+            {
+                let mut libraries = workspace.host.libraries.clone();
+                libraries
+                    .directories
+                    .push(path.to_string_lossy().into_owned());
+                if let Err(error) = libraries.validate() {
+                    self.dialog = Some(Dialog::SettingsMessage {
+                        title: "Libraries",
+                        body: tr(error).into(),
+                    });
+                } else {
+                    workspace.host.libraries = libraries;
+                }
+                return;
+            }
             (Dialog::Picker(picker), Response::Pick(path)) if picker.mode == Mode::Directory => {
                 workspace.host.fallback_directory = Some(path);
                 return;

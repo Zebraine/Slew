@@ -118,6 +118,28 @@ impl Sources {
     }
 }
 
+impl Workspace {
+    pub fn library_paths(&self) -> LibrarySearchPaths {
+        let config_dir = self
+            .host
+            .config_path
+            .as_deref()
+            .and_then(|p| Path::new(p).parent());
+        LibrarySearchPaths {
+            user_dir: config_dir.map(|dir| dir.join("libraries")),
+            extra_dirs: self
+                .host
+                .libraries
+                .directories
+                .iter()
+                .map(|path| config_dir.unwrap_or(Path::new("")).join(path))
+                .collect(),
+            legacy_fallback_dir: self.host.fallback_directory.clone(),
+            ..LibrarySearchPaths::bundled()
+        }
+    }
+}
+
 impl Files {
     pub fn enable_loading(&mut self, wake: impl Fn() + Send + 'static) -> std::io::Result<()> {
         self.loading.worker = Some(LatestWorker::new("slew-file-load", wake)?);
@@ -160,25 +182,9 @@ impl Files {
         resume: Resume,
         prepare: impl FnOnce(Sources, &Cancellation) -> Result<Prepared, String> + Send + 'static,
     ) -> bool {
-        let config_dir = workspace
-            .host
-            .config_path
-            .as_deref()
-            .and_then(|p| Path::new(p).parent());
         let sources = Sources {
             loader: self.loader.clone(),
-            paths: LibrarySearchPaths {
-                user_dir: config_dir.map(|dir| dir.join("libraries")),
-                extra_dirs: workspace
-                    .host
-                    .libraries
-                    .directories
-                    .iter()
-                    .map(|path| config_dir.unwrap_or(Path::new("")).join(path))
-                    .collect(),
-                legacy_fallback_dir: workspace.host.fallback_directory.clone(),
-                ..LibrarySearchPaths::bundled()
-            },
+            paths: workspace.library_paths(),
         };
         let language = workspace.language();
         let run = move |cancel: &Cancellation| with_language(language, || prepare(sources, cancel));

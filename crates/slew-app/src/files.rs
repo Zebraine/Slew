@@ -189,6 +189,7 @@ impl Files {
                 action,
                 FileAction::ClearRecent
                     | FileAction::Settings(_)
+                    | FileAction::AddLibraryDirectory
                     | FileAction::ChoosePluginFallback
                     | FileAction::ExportImage
             )
@@ -254,6 +255,7 @@ impl Files {
                     });
                 }
             }
+            FileAction::AddLibraryDirectory => self.picker(Mode::LibraryDirectory),
             FileAction::ChoosePluginFallback => {
                 let dir = workspace
                     .host

@@ -19,6 +19,7 @@ pub enum FileAction {
     ExportImage,
     Settings(SettingsFileAction),
     ChoosePluginFallback,
+    AddLibraryDirectory,
     ImportMemory,
     ExportMemory,
     ImportPlugin {

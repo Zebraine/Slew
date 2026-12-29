@@ -118,7 +118,7 @@ impl SettingsPage {
         if self.query.trim().is_empty() {
             self.category as usize
         } else {
-            9
+            Category::ALL.len()
         }
     }
     pub fn adjacent(&self, previous: bool) -> Category {
@@ -331,6 +331,11 @@ impl super::DialogState {
                     PreferenceRequest::ResetLayout => {
                         page.layout.get_or_insert(layout);
                         effects.layout = Some(Default::default())
+                    }
+                    PreferenceRequest::RemoveLibraryDirectory(i) => {
+                        if i < m.host.libraries.directories.len() {
+                            m.host.libraries.directories.remove(i);
+                        }
                     }
                     PreferenceRequest::ClearPluginFallback => m.host.fallback_directory = None,
                     PreferenceRequest::Retry | PreferenceRequest::UndoLayout => {}

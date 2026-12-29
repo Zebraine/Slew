@@ -37,6 +37,7 @@ pub enum Mode {
     Plugin,
     ExportImage,
     Directory,
+    LibraryDirectory,
     Settings(SettingsFileAction),
 }
 impl Mode {
@@ -50,6 +51,7 @@ impl Mode {
             ImportLibrary => Self::Library,
             LoadPlugin => Self::Plugin,
             ChoosePluginFallback => Self::Directory,
+            AddLibraryDirectory => Self::LibraryDirectory,
             Settings(a) => Self::Settings(a),
             _ => return None,
         })
@@ -72,6 +74,7 @@ impl Mode {
                 "Logisim .hex · v2.0 raw · replaces all words",
             ),
             Self::ExportImage => ("Export Image…", "PNG image (*.png)"),
+            Self::LibraryDirectory => ("Add Directory…", "Choose a library search directory."),
             Self::Directory => (
                 "Plugin fallback directory",
                 "Choose the folder containing the plugin files.",
@@ -88,7 +91,7 @@ impl Mode {
     }
     pub fn extension(self) -> Option<&'static str> {
         Some(match self {
-            Self::Directory => return None,
+            Self::LibraryDirectory | Self::Directory => return None,
             Self::Save(f) => f.extension(),
             Self::Open | Self::Library => "circ",
             Self::Plugin => "wasm",
@@ -114,7 +117,7 @@ impl Mode {
         })
     }
     pub fn validate(self, mut path: PathBuf) -> Result<PathBuf, String> {
-        if self == Self::Directory {
+        if self.extension().is_none() {
             if !path.is_absolute() {
                 return Err("Choose an absolute directory.".into());
             }
@@ -312,7 +315,7 @@ impl Picker {
         limit: usize,
     ) -> Result<Outcome, String> {
         if submit {
-            if mode == Mode::Directory
+            if mode.extension().is_none()
                 || !path.is_dir()
                 || (mode == Mode::ExportImage && mode.accepts(&path))
             {
@@ -532,14 +535,14 @@ impl super::DialogState {
                 if p.destination().is_none() {
                     return Effect::None;
                 }
-                if p.mode != Mode::Directory && p.folder_selected() {
+                if p.mode.extension().is_some() && p.folder_selected() {
                     directory = p.selected.clone().unwrap()
                 } else {
                     submit = true
                 }
             }
         }
-        if submit && p.mode != Mode::Directory && p.filename.trim().is_empty() {
+        if submit && p.mode.extension().is_some() && p.filename.trim().is_empty() {
             p.error = Some("Enter a file name.".into());
 
             return Effect::None;

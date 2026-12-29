@@ -25,7 +25,7 @@ fn options(picker: &Picker) -> FileDialogOptions {
         ..Default::default()
     };
     match mode {
-        Mode::Directory => options,
+        Mode::LibraryDirectory | Mode::Directory => options,
         Mode::Open => options.filter(tr(description), &["lrs", "circ"]),
         Mode::Save(first) => {
             let other = if first == Format::Lrs {
@@ -63,7 +63,9 @@ impl State {
         let options = with_language(self.m.settings.language, || options(picker));
         self.shell.native = Dialog::Waiting;
         match picker.mode {
-            Mode::Directory => tx.open_folder(options, Self::native_answer),
+            Mode::LibraryDirectory | Mode::Directory => {
+                tx.open_folder(options, Self::native_answer)
+            }
             Mode::Save(first) => {
                 tx.save_file_with_filter(options, move |s: &mut State, result, tx| {
                     let path = result.map(|choice| {

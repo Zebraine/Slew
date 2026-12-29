@@ -175,7 +175,7 @@ impl HostDialog {
         ) && !self.picker().is_some_and(|p| {
             matches!(
                 p.mode,
-                Mode::Directory | Mode::Settings(_) | Mode::ExportImage
+                Mode::Directory | Mode::LibraryDirectory | Mode::Settings(_) | Mode::ExportImage
             )
         })
     }
@@ -202,6 +202,7 @@ pub enum PreferenceRequest {
     ResetLayout,
     UndoLayout,
     ClearPluginFallback,
+    RemoveLibraryDirectory(usize),
 }
 
 #[cfg(test)]

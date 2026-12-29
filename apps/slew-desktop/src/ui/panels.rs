@@ -157,7 +157,7 @@ pub(super) fn virtual_list(
 }
 fn picker_view(s: &State, t: Theme, p: &picker::Picker, height: f32) -> (&'static str, El) {
     let (title, _) = p.mode.text();
-    let ok = if p.mode == picker::Mode::Directory {
+    let ok = if p.mode.extension().is_none() {
         tr("Use this folder")
     } else if p.mode.saving() {
         tr("Save")

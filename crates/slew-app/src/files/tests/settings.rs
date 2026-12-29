@@ -186,3 +186,39 @@ fn plugin_directory_persists_only_after_acceptance() {
     );
     assert!(!h.files.present(&h.ws).dirty);
 }
+
+#[test]
+fn library_search_paths_are_host_only_and_persist_after_add_and_remove() {
+    use crate::dialogs::{DialogState, PreferenceRequest, settings::Op};
+    let mut h = Harness::default();
+    let dir = h.config_dir.path("extra");
+    fs::create_dir(&dir).unwrap();
+    for _ in 0..2 {
+        h.files
+            .request(FileAction::AddLibraryDirectory, &mut h.ws, &mut h.sim);
+        assert!(!h.files.suspends_simulation());
+        h.settings_response(Response::Pick(dir.clone()));
+    }
+    assert!(matches!(
+        h.files.dialog,
+        Some(Dialog::SettingsMessage { .. })
+    ));
+    h.settings_response(Response::Cancel);
+    for expected in [vec![dir], vec![]] {
+        h.preferences.synchronize(&mut h.ws);
+        let mut restarted = Workspace::default();
+        let _ = crate::Preferences::at(Some(h.config_dir.path("preferences.json")), &mut restarted);
+        assert_eq!(restarted.library_paths().extra_dirs, expected);
+        assert_eq!(
+            restarted.library_paths().user_dir,
+            Some(h.config_dir.path("libraries"))
+        );
+        assert!(!h.files.present(&h.ws).dirty);
+        DialogState::default().setting(
+            Op::Host(PreferenceRequest::RemoveLibraryDirectory(0)),
+            &mut h.ws,
+            false,
+            Default::default(),
+        );
+    }
+}

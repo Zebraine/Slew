@@ -13,9 +13,10 @@ pub enum Category {
     Generation,
     Files,
     Advanced,
+    Libraries,
 }
 impl Category {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::General,
         Self::Workspace,
         Self::Appearance,
@@ -25,6 +26,7 @@ impl Category {
         Self::Generation,
         Self::Files,
         Self::Advanced,
+        Self::Libraries,
     ];
     pub fn label(self) -> &'static str {
         tr(match self {
@@ -37,6 +39,7 @@ impl Category {
             Self::Generation => "Circuit generation",
             Self::Files => "Files & Recovery",
             Self::Advanced => "Advanced",
+            Self::Libraries => "Libraries",
         })
     }
 }

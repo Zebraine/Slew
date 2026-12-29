@@ -81,7 +81,7 @@ impl Dialog {
     pub(super) fn is_settings(&self) -> bool {
         matches!(
             self,
-            Self::Picker(p) if matches!(p.mode,Mode::Settings(_) | Mode::Directory))
+            Self::Picker(p) if matches!(p.mode,Mode::Settings(_) | Mode::Directory | Mode::LibraryDirectory))
             || matches!(
                 self,
                 Self::ReplaceSettings { .. }
