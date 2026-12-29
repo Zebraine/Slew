@@ -316,14 +316,13 @@ impl Runtime {
         ticks: u64,
         mut condition: Option<&mut Condition<'_>>,
         capture: Option<(super::capture::Config, &[Value])>,
-        mut sample: impl FnMut(&ProjectSimulator, u64) -> Result<()>,
+        sample: impl FnMut(&ProjectSimulator, u64) -> Result<()>,
     ) -> Result<(u64, bool)> {
         self.require_settled()?;
 
-        let mut advanced = 0;
         let mut matches =
             |sim: &ProjectSimulator| condition.as_mut().is_some_and(|c| c.sample(sim));
-        let mut matched = matches(&self.sim);
+        let matched = matches(&self.sim);
         let advancing = !matched && ticks > 0;
         if advancing && !self.sim.has_clock_source() {
             return Err(Error::new(
@@ -337,6 +336,21 @@ impl Runtime {
         if advancing {
             self.changed();
         }
+        if self.has_edge_summary() {
+            self.run_loop::<true>(ticks, matched, matches, sample)
+        } else {
+            self.run_loop::<false>(ticks, matched, matches, sample)
+        }
+    }
+
+    fn run_loop<const EDGES: bool>(
+        &mut self,
+        ticks: u64,
+        mut matched: bool,
+        mut matches: impl FnMut(&ProjectSimulator) -> bool,
+        mut sample: impl FnMut(&ProjectSimulator, u64) -> Result<()>,
+    ) -> Result<(u64, bool)> {
+        let mut advanced = 0;
         let mut outcome = Ok(());
         let mut reserved = self.capture.as_ref().map_or(0, |r| r.estimated_bytes());
         while !matched && advanced < ticks {
@@ -344,7 +358,7 @@ impl Runtime {
             advanced += 1;
             // Record the faulting boundary too. Charge growth immediately,
             // independently of the periodic RAM and plugin accounting below.
-            let bytes = self.record(Some(advanced));
+            let bytes = self.record_boundary::<EDGES>(Some(advanced));
             if bytes > reserved {
                 self.lease.resize(self.lease.bytes() + (bytes - reserved))?;
                 reserved = bytes;

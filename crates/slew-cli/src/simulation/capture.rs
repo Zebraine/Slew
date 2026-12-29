@@ -12,6 +12,8 @@ use std::{
     sync::Arc,
 };
 
+mod edges;
+
 const MAX_CHANGES: usize = 4096;
 const MAX_PORTS: usize = 4096;
 const SCAN_WORK: usize = 16384;
@@ -31,10 +33,30 @@ pub struct Config {
     scope: Extent,
     #[serde(default, deserialize_with = "supplied")]
     max_changes: Option<usize>,
+    #[serde(default)]
+    edge_summary: bool,
+    #[serde(default, deserialize_with = "supplied")]
+    max_edges: Option<usize>,
+    #[serde(default)]
+    include_table: bool,
 }
 
 impl Config {
     pub(super) fn validate(&self) -> Result<()> {
+        if self.edge_summary {
+            if self.watch.is_empty() {
+                return Err(Error::invalid(
+                    "capture.edge_summary requires a nonempty capture.watch.",
+                ));
+            }
+            if self.max_edges.is_some_and(|n| !(1..=4096).contains(&n)) {
+                return Err(Error::invalid("Use capture.max_edges 1..4096."));
+            }
+        } else if self.max_edges.is_some() || self.include_table {
+            return Err(Error::invalid(
+                "max_edges and include_table:true require capture.edge_summary:true.",
+            ));
+        }
         if self.watch.is_empty() && !self.abnormal_changes {
             return Err(Error::invalid(
                 "Capture needs watch targets or abnormal_changes:true.",
@@ -204,6 +226,10 @@ struct Stamp {
 }
 
 impl Stamp {
+    fn key(self) -> (u64, u64, u64) {
+        (self.generation, self.tick, self.step)
+    }
+
     fn new(
         sim: &ProjectSimulator,
         generation: u64,
@@ -312,6 +338,12 @@ fn transition(t: &Terminal, stamp: Stamp, before: Option<Signal>, after: Signal)
     })
 }
 
+fn watched_transition(t: &Terminal, stamp: Stamp, before: Signal, after: Signal) -> Value {
+    let mut entry = transition(t, stamp, Some(before), after);
+    entry["change_kind"] = "changed".into();
+    entry
+}
+
 #[derive(Clone)]
 pub(super) struct Recorder {
     plan: Arc<Plan>,
@@ -319,30 +351,52 @@ pub(super) struct Recorder {
     // Preserve the before values of transitions at the oldest retained boundary.
     preceding: Box<[Signal]>,
     frames: VecDeque<Frame>,
-    changes: usize,
+    // MAX_CHANGES fits in u16. Keep the recorder's footprint unchanged
+    // when no edge storage is requested.
+    changes: u16,
     truncated: bool,
+    edges: Option<Box<edges::Recorder>>,
 }
 
 impl Recorder {
-    fn new(plan: Arc<Plan>) -> Self {
-        Self {
+    fn new(
+        plan: Arc<Plan>,
+        sim: &ProjectSimulator,
+        stamp: Stamp,
+        options: Option<edges::Options>,
+    ) -> Self {
+        let mut recorder = Self {
             previous: vec![None; plan.scan.len()].into_boxed_slice(),
             preceding: Box::default(),
             frames: VecDeque::new(),
             changes: 0,
             truncated: plan.incomplete,
+            edges: None,
             plan,
-        }
+        };
+        recorder.push(sim, stamp);
+        recorder.edges = options.map(|options| {
+            Box::new(edges::Recorder::new(
+                options,
+                stamp,
+                &recorder.frames[0].values,
+            ))
+        });
+        recorder
     }
 
     pub(super) fn estimated_bytes(&self) -> usize {
+        self.frame_bytes() + self.edges.as_ref().map_or(0, |e| e.estimated_bytes())
+    }
+
+    fn frame_bytes(&self) -> usize {
         size_of::<Self>()
             + self.plan.bytes
             + size_of_val(&*self.previous)
             + size_of_val(&*self.preceding)
             + self.frames.capacity() * size_of::<Frame>()
             + self.frames.len() * self.plan.watch.len() * size_of::<Signal>()
-            + self.changes * size_of::<Change>()
+            + usize::from(self.changes) * size_of::<Change>()
     }
 
     fn push(&mut self, sim: &ProjectSimulator, stamp: Stamp) {
@@ -372,13 +426,15 @@ impl Recorder {
                 }
             }
         }
-        while self.frames.len() >= self.plan.window || self.changes + changes.len() > MAX_CHANGES {
+        while self.frames.len() >= self.plan.window
+            || usize::from(self.changes) + changes.len() > MAX_CHANGES
+        {
             let removed = self.frames.pop_front().unwrap();
             self.preceding = removed.values;
-            self.changes -= removed.changes.len();
+            self.changes -= removed.changes.len() as u16;
             self.truncated = true;
         }
-        self.changes += changes.len();
+        self.changes += changes.len() as u16;
         self.frames.push_back(Frame {
             stamp,
             values: self.plan.watch.iter().map(|t| t.read(sim)).collect(),
@@ -386,7 +442,7 @@ impl Recorder {
         });
     }
 
-    fn project(&self) -> Value {
+    fn project(&self, project: &Project) -> Value {
         let boundaries: Vec<_> = self
             .frames
             .iter()
@@ -411,6 +467,9 @@ impl Recorder {
             "scanned_ports":self.plan.scan.len(), "max_changes":self.plan.max_changes});
         summary["boundaries"] = boundaries.into();
         summary["abnormal_changes"] = changes.into();
+        if let Some(edges) = &self.edges {
+            summary["edge_summary"] = json!(edges.summary(project, &self.plan.watch));
+        }
         summary
     }
 }
@@ -422,14 +481,22 @@ impl Runtime {
         run_path: Option<&[Value]>,
     ) -> Result<()> {
         let Some(config) = config else { return Ok(()) };
+        let options = config.edge_summary.then_some(edges::Options {
+            max_edges: config.max_edges.unwrap_or(512),
+            include_table: config.include_table,
+        });
         let plan = Plan::compile(
             &self.template.project,
             &self.sim,
             config,
             run_path.unwrap_or_default(),
         )?;
-        let mut recorder = Recorder::new(Arc::new(plan));
-        recorder.push(&self.sim, self.stamp(run_path.map(|_| 0)));
+        let recorder = Recorder::new(
+            Arc::new(plan),
+            &self.sim,
+            self.stamp(run_path.map(|_| 0)),
+            options,
+        );
         let bytes = self.sim.estimated_bytes() + recorder.estimated_bytes();
         // A live run can still roll back to the previous configuration.
         self.lease.resize(if run_path.is_some() {
@@ -447,26 +514,53 @@ impl Runtime {
 
     pub(super) fn reset_capture(&mut self) {
         if let Some(capture) = &self.capture {
-            let mut recorder = Recorder::new(capture.plan.clone());
-            recorder.push(&self.sim, self.stamp(None));
+            let recorder = Recorder::new(
+                capture.plan.clone(),
+                &self.sim,
+                self.stamp(None),
+                capture.edges.as_ref().map(|e| e.options),
+            );
             self.capture = Some(Arc::new(recorder));
         }
     }
 
-    /// Return the retained size so a long run can charge growth between ticks.
-    pub(super) fn record(&mut self, relative_tick: Option<u64>) -> usize {
-        if let Some(capture) = &mut self.capture {
-            let stamp = Stamp::new(&self.sim, self.generation, self.step_origin, relative_tick);
-            Arc::make_mut(capture).push(&self.sim, stamp);
-            capture.estimated_bytes()
-        } else {
-            0
+    pub(super) fn has_edge_summary(&self) -> bool {
+        self.capture.as_ref().is_some_and(|r| r.edges.is_some())
+    }
+
+    pub(super) fn record(&mut self) {
+        self.record_boundary::<true>(None);
+    }
+
+    /// Charge growth between ticks. A run picks its capture mode once,
+    /// so the frame-only loop never inspects or accounts for edge storage.
+    pub(super) fn record_boundary<const EDGES: bool>(
+        &mut self,
+        relative_tick: Option<u64>,
+    ) -> usize {
+        let Some(capture) = &mut self.capture else {
+            return 0;
+        };
+        let stamp = Stamp::new(&self.sim, self.generation, self.step_origin, relative_tick);
+        let recorder = Arc::make_mut(capture);
+        recorder.push(&self.sim, stamp);
+        let bytes = recorder.frame_bytes();
+        if EDGES && let Some(edges) = &mut recorder.edges {
+            edges.push(stamp, &recorder.frames.back().unwrap().values);
+            return bytes + edges.estimated_bytes();
         }
+        bytes
     }
 
     pub(super) fn attach_capture(&self, data: &mut Value) {
         if let Some(recorder) = &self.capture {
-            data["capture"] = recorder.project();
+            data["capture"] = recorder.project(&self.template.project);
+        }
+    }
+
+    pub(super) fn attach_fault_capture(&self, data: &mut Value) {
+        if self.has_edge_summary() && data.get("capture").is_none() {
+            self.attach_capture(data);
         }
     }
 
@@ -492,26 +586,31 @@ impl Runtime {
         );
         let mut direct = vec![];
         let mut related = vec![];
-        let mut truncated = recorder.truncated;
+        let mut truncated = recorder.truncated
+            || recorder
+                .edges
+                .as_ref()
+                .is_some_and(|e| e.dropped_edges != 0);
+        let mut add = |t: &Terminal, project: &dyn Fn() -> Value| {
+            let Some(ids) = graph.get(&t.key()) else {
+                return;
+            };
+            let destination = if t.key() == key {
+                &mut direct
+            } else {
+                &mut related
+            };
+            if destination.len() == MAX_CHANGES {
+                truncated = true;
+                return;
+            }
+            let mut entry = project();
+            entry["node_ids"] = json!(ids);
+            destination.push(entry);
+        };
         // Work newest first to keep recent evidence if projection reaches its cap.
         for (i, frame) in recorder.frames.iter().enumerate().rev() {
             let mut seen = BTreeSet::new();
-            let mut add = |t: &Terminal, project: &dyn Fn() -> Value| {
-                let Some(ids) = graph.get(&t.key()) else {
-                    return;
-                };
-                let destination = if t.key() == key {
-                    &mut direct
-                } else if related.len() < MAX_CHANGES {
-                    &mut related
-                } else {
-                    truncated = true;
-                    return;
-                };
-                let mut entry = project();
-                entry["node_ids"] = json!(ids);
-                destination.push(entry);
-            };
             for change in frame.changes.iter().rev() {
                 let t = &recorder.plan.scan[change.index];
                 seen.insert(t.key());
@@ -531,11 +630,28 @@ impl Runtime {
                 .rev()
             {
                 if before != after && seen.insert(t.key()) {
-                    add(t, &|| {
-                        let mut entry = transition(t, frame.stamp, Some(before), after);
-                        entry["change_kind"] = "changed".into();
-                        entry
-                    });
+                    add(t, &|| watched_transition(t, frame.stamp, before, after));
+                }
+            }
+        }
+        if let Some(edges) = &recorder.edges {
+            // Frames are a contiguous suffix, including the before values
+            // for the oldest stamp. Only earlier events can add evidence.
+            let oldest = recorder.frames[0].stamp.key();
+            for event in edges
+                .events
+                .iter()
+                .rev()
+                .skip_while(|e| e.stamp.key() >= oldest)
+            {
+                let mut seen = BTreeSet::new();
+                for edge in event.changes.iter().rev() {
+                    let t = &recorder.plan.watch[edge.signal];
+                    if seen.insert(t.key()) {
+                        add(t, &|| {
+                            watched_transition(t, event.stamp, edge.before, edge.after)
+                        });
+                    }
                 }
             }
         }

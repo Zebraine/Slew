@@ -482,7 +482,7 @@ fn sim() -> Command {
         .arg(option("trace-window","N","Keep the last N watched samples").value_parser(value_parser!(u64)))
         .arg(option("state-scope","SCOPE","Full state scope with --include-state (default selected)").value_parser(["root","selected"]))
         .arg(option("observe","JSON","Filter scoped signal issues"))
-        .arg(option("capture","JSON","Record bounded watched values or abnormal port changes"))
+        .arg(option("capture","JSON",r#"Record bounded watches or abnormal changes, e.g. {"watch":[3],"edge_summary":true,"max_edges":64,"include_table":true}"#))
         .arg(option("path","JSON","Instance path for watches and observations"))
         .arg(flag("include-state", "Return the full final state"))
         .arg(option(

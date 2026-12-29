@@ -140,6 +140,9 @@ impl Progress {
 impl Runtime {
     pub(super) fn attach_progress(&self, data: &mut Value) {
         self.attach_outcome(data, true);
+        if self.progress.fault.is_some() {
+            self.attach_fault_capture(data);
+        }
     }
 
     pub(super) fn attach_outcome(&self, data: &mut Value, report: bool) {

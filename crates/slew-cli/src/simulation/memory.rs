@@ -216,7 +216,7 @@ impl Runtime {
         if self.sim.enabled() {
             self.propagate_pending();
         }
-        self.record(None);
+        self.record();
         self.account()?;
         if let Some(fault) = &self.progress.fault {
             let mut error = Error::new(

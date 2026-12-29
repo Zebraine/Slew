@@ -65,14 +65,14 @@ impl Runtime {
         self.changed();
         let outcome = self.progress.capture(self.sim.step_batch_report());
         self.finish_propagation(outcome);
-        self.record(None);
+        self.record();
         true
     }
 
     pub(super) fn settle_pending(&mut self) -> bool {
         let changed = self.propagate_pending();
         if changed {
-            self.record(None);
+            self.record();
         }
         changed
     }
@@ -169,7 +169,7 @@ impl Runtime {
         }
         let propagated = self.sim.enabled() && self.propagate_pending();
         if target != current || propagated {
-            self.record(None);
+            self.record();
         }
         Ok(target != current || propagated)
     }
@@ -223,6 +223,7 @@ impl Runtime {
             let mut error = Error::new("plugin_error", reason);
             self.attach_progress(&mut error.details);
             error.details["fault"] = json!(super::RuntimeFault::plugin(vec![], id, reason));
+            self.attach_fault_capture(&mut error.details);
             return Err(error);
         }
         let argument = if let Some(binding) = self
@@ -246,7 +247,7 @@ impl Runtime {
             self.propagate();
         }
         if changed || propagate || self.progress.fault.is_some() {
-            self.record(None);
+            self.record();
         }
         if let Some(reason) = self.sim.runtime_plugin_failure() {
             let mut error = Error::new("plugin_error", reason);
@@ -303,7 +304,7 @@ impl Runtime {
                     self.changed();
                     let outcome = self.advance_tick();
                     self.finish_propagation(outcome);
-                    self.record(None);
+                    self.record();
                     ("tick", true)
                 } else {
                     reason = Some("no_clocks");
