@@ -1147,7 +1147,8 @@ with s.managed() as ctx,ctx.client.open("counter.lrs") as project:
     sim=project.simulation
     sim.open()
     target={"id":3,"port":"in"}
-    assert len(sim.run(4,watch=[target],trace_window=2)["trace"])==2
+    run=sim.run(4,watch=[target],trace_window=2,capture={"watch":[target],"window":3})
+    assert len(run["trace"])==2 and len(run["capture"]["boundaries"])==3
     deadline=s.step.run(2,until={"target":target,"op":"has_e"},require_match=True)
     test=sim.test([deadline],watch=[target],trace_window=1)
     assert not test["passed"] and len(test["failure"]["recent_trace"])==1
@@ -1522,8 +1523,13 @@ with s.managed() as ctx,ctx.client.create("trace.lrs") as p:
             inst=main.add_subcircuit(child,(240,row*200),label=f"U{row}")
             main.connect(a[0],inst["Bus"])
     sim=p.simulation
-    sim.open()
+    capture={"window":4,"watch":["A2","U2/Hi"],"abnormal_changes":True,"scope":"subtree"}
+    sim.open(capture=capture)
     sim.set_input(8,label="A2")
+    history=sim.explain("U2/Hi",history="recent")["history"]
+    assert history["target_transitions"][0]["after"]=="1"
+    assert history["related_transitions"][0]["after"]=="1000"
+    assert history["related_transitions"][0]["path"]==[]
     before=sim.state()
     graph=sim.explain("Hi",path=["U2"],bits=[0])
     assert graph==sim.explain("U2/Hi",bits=[0])
@@ -1541,6 +1547,13 @@ with s.managed() as ctx,ctx.client.create("trace.lrs") as p:
     assert failure["recent_trace"] and failure["explanation"]["nodes"][0]["resolved"]=="0"
     batch=sim.batch([{"steps":steps}],explain_on_failure={"target":"U2/Hi","bits":[0],"max_nodes":1})
     assert batch["cases"][0]["failure"]["explanation"]["truncated"]
+    isolated=[s.step.set_input("A2",8),s.step.assert_signal("U2/Hi","eq",0)]
+    options={"selection":"strict","history":"recent"}
+    single=sim.test(isolated,capture=capture,explain_on_failure=options)
+    batch=sim.batch([{"steps":isolated}],capture=capture,explain_on_failure=options)
+    for case in [single,batch["cases"][0]]:
+        assert case["capture"]["retained_boundaries"]==2
+        assert case["failure"]["explanation"]["history"]["target_transitions"][0]["after"]=="1"
     assert sim.state()==before
     sim.set_enabled(False)
     sim.set_input(0,label="A2")
@@ -1995,6 +2008,24 @@ p.reset_appearance(1)
 infer:s.PlanOp={"op":"auto_partition","circuit":1,"appearance":{"kind":"default"},"eligibility":{"include":[{"id":1}],"exclude_kinds":["Button"]},"policy":{"subcircuits":{"max_external_ports":2}}}
 manual:s.PatchOp={"op":"auto_partition","circuit":1,"groups":[{"name":"A","components":[{"id":1}],"appearance":{}}]}
 p.extract_subcircuit("Box",[{"id":2}],appearance={"kind":"default"},boundaries=[{"endpoint":{"id":1,"port":0},"bits":1,"output":True}])
+def history(sim:s.Simulation)->None:
+    config:s.CaptureConfig={"window":4,"watch":[{"id":2,"port":"q"}],"scope":"subtree","abnormal_changes":True}
+    opts:s.ExplanationOptions={"history":"recent","selection":"first_unmatched_leaf"}
+    sim.open(capture=config)
+    run=sim.run(1,capture={"abnormal_changes":True})
+    if "capture" in run:
+        summary:s.CaptureSummary=run["capture"]
+        change:s.AbnormalChange=summary["abnormal_changes"][0]
+        issue:s.SignalIssueKind=change["issue"]
+    graph=sim.explain(1,history="recent")
+    boundary:s.ExplanationStop|None=graph["nodes"][0]["stop"]
+    if "history" in graph:
+        evidence:s.ExplanationHistory=graph["history"]
+        transition:s.HistoryTransition=evidence["related_transitions"][0]
+        ids:list[int]=transition["node_ids"]
+    steps=[s.step.assert_signal(1,"is_known")]
+    sim.test(steps,capture=config,explain_on_failure=opts)
+    sim.batch([{"steps":steps,"capture":config}],capture=config,explain_on_failure=opts)
 def observe(sim:s.Simulation, error:s.CliError)->None:
     query:s.ObserveRequest={"issues":["x","e"],"scope":"subtree","limit":2}
     scope:s.StateScope="selected"
@@ -2106,6 +2137,15 @@ if "diff" in result:
 "#;
     let negative = r#"import slew as s
 p=s.PatchBuilder()
+bad_capture:s.CaptureConfig={"watch":[{"port":None}]}
+bad_scan:s.CaptureConfig={"scope":"all"}
+bad_changes:s.CaptureConfig={"abnormal_changes":1}
+bad_selection:s.ExplanationOptions={"selection":"auto"}
+def bad_history(sim:s.Simulation)->None: sim.explain(1,history="full")
+def bad_boundary(n:s.ExplanationNode)->None: n["stop"]="other"
+def bad_evidence(h:s.ExplanationHistory)->None: h["evidence"]="cause"
+def bad_transition(t:s.HistoryTransition)->str: return t["node_ids"][0]
+def bad_issues(change:s.AbnormalChange)->int: return change["issue"]
 bad_observe:s.ObserveRequest={"issues":["x"],"offset":1}
 bad_filter:s.ObserveRequest={"issues":["unknown"]}
 bad_page:s.ObservationPage={"limit":1,"returned":1,"truncated":False,"next_cursor":None}

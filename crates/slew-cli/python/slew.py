@@ -2566,7 +2566,7 @@ class ConvertResult(_Baseline):
 
 
 class SignalTarget(TypedDict, total=False):
-    """Choose one of id, agent_id or label plus an optional instance path and port index or routing name."""
+    """Select by id, agent_id or label. Specify port for ambiguous components."""
 
     id: int
     agent_id: str
@@ -2727,6 +2727,133 @@ StateScope: TypeAlias = Literal["root", "selected"]
 SignalIssueKind: TypeAlias = Literal["x", "e", "width_mismatch"]
 
 
+ExplainHistoryMode: TypeAlias = Literal["none", "recent"]
+ExplainSelection: TypeAlias = Literal["strict", "first_unmatched_leaf"]
+ExplanationStop: TypeAlias = Literal[
+    "rom", "storage", "opaque_plugin", "external_input", "source", "pull",
+    "splitter_alias", "width_mismatch", "floating_input", "missing_binding",
+    "unavailable_bit", "max_depth", "max_nodes", "work_limit",
+]
+SelectionStop: TypeAlias = Literal[
+    "no_signal_target", "ambiguous_watch_targets", "ambiguous_deadline_leaves"
+]
+
+
+class SignalPortCandidate(TypedDict):
+    """One explicit terminal choice for an ambiguous signal selector."""
+
+    index: int
+    name: str
+    role: PortRole
+    bits: int | None
+
+
+class ExplanationCandidate(TypedDict):
+    """Zero-based deadline leaf index and its original target."""
+
+    index: int
+    target: Watch
+
+
+class CaptureConfig(TypedDict, total=False):
+    """Keep 1–256 boundaries with watched signals, abnormal changes or both."""
+
+    window: int
+    watch: Sequence[Watch]
+    abnormal_changes: bool
+    path: Sequence[Selector]
+    scope: Literal["circuit", "subtree"]
+    max_changes: int
+
+
+class CaptureTerminal(TypedDict):
+    """Resolved port identity within the runtime's fixed hierarchy."""
+
+    path: list[int]
+    circuit: int
+    component: int
+    port: int
+
+
+class _BoundaryTime(TypedDict):
+    """Committed time and pending work. Relative ticks apply to a run."""
+
+    generation: int
+    tick: int
+    relative_tick: int | None
+    step: int
+    pending: bool
+    settled: bool
+
+
+class CaptureBoundary(_BoundaryTime):
+    """Four-state binary values in capture watch order."""
+
+    values: list[str]
+
+
+class _Transition(_BoundaryTime, CaptureTerminal):
+    """Committed binary values. An abnormal baseline has no earlier value."""
+
+    before: str | None
+    after: str
+    kind: Literal["entered", "changed", "cleared"]
+
+
+class AbnormalChange(_Transition):
+    """A change in X or E bit positions or a width mismatch."""
+
+    issue: SignalIssueKind
+    issues_before: list[SignalIssueKind]
+    issues_after: list[SignalIssueKind]
+
+
+class CaptureSummary(TypedDict):
+    """Bounded runtime observations in chronological order."""
+
+    window: int
+    retained_boundaries: int
+    truncated: bool
+    watch: list[CaptureTerminal]
+    boundaries: list[CaptureBoundary]
+    abnormal_changes: list[AbnormalChange]
+    max_changes: int
+    scanned_ports: int
+
+
+class _ChangeIssues(TypedDict, total=False):
+    """Present when a graph transition comes from the abnormal port scan."""
+
+    issue: SignalIssueKind
+    issues_before: list[SignalIssueKind]
+    issues_after: list[SignalIssueKind]
+
+
+class HistoryTransition(_Transition, _ChangeIssues):
+    """Graph nodes sharing the observed terminal, without causal attribution."""
+
+    node_ids: list[int]
+
+
+class ExplanationHistory(TypedDict):
+    """Evidence from the retained boundaries of this runtime only."""
+
+    mode: Literal["recent"]
+    evidence: Literal["bounded_committed_history"]
+    capture_enabled: bool
+    window: int
+    retained_boundaries: int
+    truncated: bool
+    target_transitions: list[HistoryTransition]
+    related_transitions: list[HistoryTransition]
+
+
+class _RecentHistory(TypedDict, total=False):
+    """Present only when recent history was requested."""
+
+    history: ExplanationHistory
+
+
 class TopologyDetail(TypedDict):
     """Stable topology boundary at the faulting component."""
 
@@ -2873,6 +3000,7 @@ class _Readings(TypedDict, total=False):
 class SimStateResult(_Projection, _Readings, _Report, total=False):
     """Full state includes components and wires. With watch, read watch entries in order."""
 
+    capture: CaptureSummary
     inputs: list[Reading]
     components: list[ComponentState]
     wires: list[WireState]
@@ -2978,6 +3106,7 @@ class Deadline(_DeadlinePosition):
 class _RunExtras(TypedDict, total=False):
     """Run options can add sampled values, a full state and waveform metadata."""
 
+    capture: CaptureSummary
     trace: list[TraceSample]
     recent_trace: list[TraceSample]
     deadline: Deadline
@@ -3003,6 +3132,8 @@ class TestWatch(TypedDict):
 class ExplanationOptions(TypedDict, total=False):
     """Optional signal and traversal budgets to use before disposing of a failed case."""
 
+    history: ExplainHistoryMode
+    selection: ExplainSelection
     target: Watch
     path: Sequence[Selector]
     bits: Sequence[int]
@@ -3028,7 +3159,7 @@ class ExplanationNode(TypedDict):
     drive: str | None
     pull: str | None
     finding: str | None
-    stop: str | None
+    stop: ExplanationStop | None
     fault: str | None
 
 
@@ -3045,7 +3176,7 @@ ExplanationEdge = TypedDict(
 )
 
 
-class SignalExplanation(TypedDict):
+class SignalExplanation(_RecentHistory):
     """Bounded upstream graph of an already committed signal."""
 
     resolved_target: ResolvedSignal
@@ -3061,14 +3192,15 @@ class SignalExplanation(TypedDict):
     nodes: list[ExplanationNode]
     edges: list[ExplanationEdge]
     truncated: bool
-    truncation: list[str]
+    truncation: list[Literal["max_depth", "max_nodes", "work_limit"]]
 
 
 class _FailureFields(TypedDict, total=False):
     """Evidence depends on the failed operation."""
 
     explanation: SignalExplanation
-    explanation_stop: str
+    explanation_stop: SelectionStop
+    explanation_candidates: list[ExplanationCandidate]
     explanation_error: JsonObject
     target: Watch
     resolved_target: ResolvedSignal | ResolvedMemory
@@ -3100,6 +3232,7 @@ class TestFailure(_FailureFields):
 class _TestEvidence(TypedDict, total=False):
     """Recent watched samples and outcomes for executed run predicates."""
 
+    capture: CaptureSummary
     trace: list[TraceSample]
     deadlines: list[Deadline]
 
@@ -3366,6 +3499,11 @@ class ErrorDetails(
     relative_tick: int
     tick: int
     explanation: SignalExplanation
+    explanation_stop: SelectionStop
+    explanation_candidates: list[ExplanationCandidate]
+    explanation_error: JsonObject
+    capture_error: JsonObject
+    candidates: list[SignalPortCandidate] | list[InstanceInfo]
     coordinate: float
     nearest: list[int]
     axis: Literal["x", "y"]
@@ -7753,6 +7891,7 @@ class _Steps(TypedDict):
 class TestCase(_Steps, total=False):
     """Named steps for batch(), optionally seeded from a settled checkpoint."""
 
+    capture: CaptureConfig
     report: bool
     observe: ObserveRequest
     explain_on_failure: bool | ExplanationOptions
@@ -7783,13 +7922,16 @@ class Simulation:
         self,
         circuit: Selector | None = None,
         *,
+        capture: CaptureConfig | None = None,
         report: bool = False,
         observe: ObserveRequest | None = None,
     ) -> SimOpenResult:
-        """Select a root by ID or name. Reopening the same root retains its state."""
+        """Select a root. Reopening retains its state. Supplying capture starts a new window."""
         return cast(
             SimOpenResult,
-            self._call("open", circuit=circuit, report=report or None, observe=observe),
+            self._call(
+                "open", circuit=circuit, capture=capture, report=report or None, observe=observe
+            ),
         )
 
     def checkpoint(
@@ -7829,8 +7971,9 @@ class Simulation:
         path: Sequence[Selector] | None = None,
         max_depth: int = 12,
         max_nodes: int = 128,
+        history: ExplainHistoryMode = "none",
     ) -> SignalExplanation:
-        """Trace committed LSB-indexed bits without settling. Possible inputs are structural evidence."""
+        """Trace committed bits read-only. Use history="recent" for retained observations."""
         return cast(
             SignalExplanation,
             self._call(
@@ -7840,6 +7983,7 @@ class Simulation:
                 path=path,
                 max_depth=max_depth,
                 max_nodes=max_nodes,
+                history=history,
             ),
         )
 
@@ -7953,6 +8097,7 @@ class Simulation:
         self,
         ticks: int | None = None,
         *,
+        capture: CaptureConfig | None = None,
         watch: Sequence[Watch] | None = None,
         until: Condition | None = None,
         require_match: bool | None = None,
@@ -7966,9 +8111,10 @@ class Simulation:
     ) -> SimRunResult:
         """Advance 1–1000000 ticks, or zero with until to check the initial boundary.
 
-        run(6, watch=["Count"], sample_every=2) returns three trace samples.
+        run(6, watch=[3], sample_every=2) returns three trace samples.
         Supply ticks with until. Unmatched deadlines raise CliError by default.
         With include_state, the full state follows path unless state_scope="root".
+        Supplying capture starts a new window that continues after the run.
         """
         if until is not None and ticks is None:
             raise ValueError("until requires an explicit ticks limit.")
@@ -7980,6 +8126,7 @@ class Simulation:
             SimRunResult,
             self._call(
                 "run",
+                capture=capture,
                 ticks=ticks,
                 watch=watch,
                 until=until,
@@ -7998,6 +8145,7 @@ class Simulation:
         self,
         steps: Sequence[TestStep],
         *,
+        capture: CaptureConfig | None = None,
         circuit: Selector | None = None,
         reset: bool | None = None,
         auto_settle: bool | None = None,
@@ -8014,6 +8162,7 @@ class Simulation:
             SimTestResult,
             self._call(
                 "test",
+                capture=capture,
                 report=report or None,
                 observe=observe,
                 steps=steps,
@@ -8032,6 +8181,7 @@ class Simulation:
         self,
         cases: Sequence[TestCase],
         *,
+        capture: CaptureConfig | None = None,
         jobs: int | None = None,
         circuit: Selector | None = None,
         checkpoint: str | None = None,
@@ -8053,6 +8203,7 @@ class Simulation:
             SimBatchResult,
             self._call(
                 "batch",
+                capture=capture,
                 report=report or None,
                 observe=observe,
                 cases=cases,
