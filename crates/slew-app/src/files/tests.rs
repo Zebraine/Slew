@@ -1,6 +1,7 @@
 mod backup;
 mod behavior;
 mod image;
+mod libraries;
 mod loading;
 mod plugin;
 mod recovery;

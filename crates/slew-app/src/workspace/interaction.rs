@@ -98,9 +98,34 @@ impl WorkspaceState {
         let mut modal = None;
         let ctx = &m.editor.session.context;
         match a {
+            Action::Visibility(id, visibility) => {
+                m.commands().finish_edit();
+                if let Some(def) = m.editor.session.project.circuit(id) {
+                    if def.is_read_only() {
+                        m.editor.project_error = Some(slew_editor::libraries::READ_ONLY.into());
+                    } else if def.visibility != visibility {
+                        let before = m.editor.snapshot();
+                        m.editor.session.project.circuit_mut(id).unwrap().visibility = visibility;
+                        m.editor.record(before);
+                    }
+                }
+            }
+            Action::Detach(id) => {
+                m.commands().finish_edit();
+                if let Err(error) = m.editor.detach_library_circuit(id) {
+                    m.editor.project_error = Some(error);
+                }
+            }
             Action::Project(id, cmd) => {
                 m.commands().finish_edit();
-                if m.editor.session.project.circuit(id).is_some()
+                if m.editor
+                    .session
+                    .project
+                    .circuit(id)
+                    .is_some_and(|c| c.is_read_only())
+                {
+                    m.editor.project_error = Some(slew_editor::libraries::READ_ONLY.into());
+                } else if m.editor.session.project.circuit(id).is_some()
                     && cmd.enabled(&m.editor.session.project, id)
                 {
                     match cmd {

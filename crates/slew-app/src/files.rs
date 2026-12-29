@@ -205,6 +205,7 @@ impl Files {
                     self.navigate(NextDocument::Recent(path), workspace, sim);
                 }
             }
+            FileAction::OpenLibrarySource => self.open_library_source(workspace, sim),
             FileAction::ImportLibrary => self.picker(Mode::Library),
             FileAction::LoadPlugin => self.picker(Mode::Plugin),
             FileAction::ResolvePlugins => {

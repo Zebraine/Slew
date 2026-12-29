@@ -575,17 +575,37 @@ fn options(s: &State, t: Theme) -> El {
             .wrap(),
         )
     }
-    for circ in &s.m.project().circuits {
+    for circ in s.m.project().circuits.iter().filter(|c| !c.is_transitive()) {
+        let visibility = if circ.is_read_only() {
+            label(t, tr("Read-only")).color(t.text_secondary)
+        } else {
+            use slew_core::CircuitVisibility::{Private, Public};
+            let private = circ.visibility == Private;
+            action(
+                t,
+                tr(if private { "Private" } else { "Public" }),
+                &format!("visibility{}", circ.id),
+                Action::Visibility(circ.id, if private { Public } else { Private }),
+                private,
+            )
+            .help(tr("Toggle circuit visibility"))
+        };
         c = c.child(
             line()
                 .key(format!("circuitRow{}", circ.id))
-                .child(label(t, &circ.name).w(270.).truncate().color(
-                    if circ.id == overview.project.main {
-                        t.accent_text
-                    } else {
-                        t.text
-                    },
-                ))
+                .child(
+                    label(t, &circ.name)
+                        .grow(1.)
+                        .min_w(0.)
+                        .shrink()
+                        .truncate()
+                        .color(if circ.id == overview.project.main {
+                            t.accent_text
+                        } else {
+                            t.text
+                        }),
+                )
+                .child(visibility)
                 .child(event(
                     s,
                     t,
@@ -601,7 +621,7 @@ fn options(s: &State, t: Theme) -> El {
                         &format!("main{}", circ.id),
                         E::Project(circ.id, true),
                     )
-                    .unavailable(t, circ.id == overview.project.main),
+                    .unavailable(t, circ.id == overview.project.main || circ.is_read_only()),
                 ),
         )
     }

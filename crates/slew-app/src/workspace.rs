@@ -145,6 +145,7 @@ impl WorkspaceState {
         self.name_dialog = None;
         self.libraries.clear();
         self.file_actions.clear();
+        self.host.available_libraries.clear();
         self.host.fallback_sources.clear();
         self.groups.clear();
         self.memory = Default::default();

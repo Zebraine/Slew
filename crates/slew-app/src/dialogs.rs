@@ -193,6 +193,7 @@ pub struct HostInfo {
     pub config_error: Option<String>,
     pub fallback_directory: Option<PathBuf>,
     pub libraries: slew_preferences::model::Libraries,
+    pub(crate) available_libraries: std::collections::BTreeSet<String>,
     pub fallback_sources: Vec<PluginSource>,
 }
 

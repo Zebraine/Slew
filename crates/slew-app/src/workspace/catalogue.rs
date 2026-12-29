@@ -1,4 +1,6 @@
+mod explorer;
 use super::{Action, LayoutTab, WorkspaceState};
+pub use explorer::*;
 use slew_core::{Id, Kind};
 use slew_editor::i18n::tr;
 use std::{
@@ -33,6 +35,9 @@ impl Navigation {
         let active = m.editor.session.context.active;
         if let Some(lib) = m.groups.iter().find(|g| g.circuits.contains(&active)) {
             self.toggled.insert(format!("lib/{}", lib.circuits[0]));
+        }
+        if let Some(banner) = m.library_banner() {
+            self.toggled.insert(format!("native/{}", banner.library_id));
         }
         self.reveal.set(Some(active));
     }
@@ -69,7 +74,11 @@ pub enum Key {
 }
 impl Navigation {
     pub fn prepare_rename(&mut self, m: &WorkspaceState, id: Id) -> Option<String> {
-        let name = m.editor.session.project.circuit(id)?.name.clone();
+        let circuit = m.editor.session.project.circuit(id)?;
+        if circuit.is_read_only() {
+            return None;
+        }
+        let name = circuit.name.clone();
         let tab = LayoutTab::Circuits;
         if !matches(&name, &self.query(tab).to_lowercase()) {
             self.set_query(tab, String::new());

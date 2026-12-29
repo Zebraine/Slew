@@ -55,6 +55,8 @@ pub enum Action {
     Grid,
     Project(Id, CircuitCommand),
     Main(Id),
+    Visibility(Id, slew_core::CircuitVisibility),
+    Detach(Id),
     Open(Id, bool),
     Instance(Id),
     Ancestor(usize),

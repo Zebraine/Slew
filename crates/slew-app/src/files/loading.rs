@@ -26,6 +26,7 @@ enum Resume {
 }
 
 struct Document {
+    available: std::collections::BTreeSet<String>,
     storage: Storage,
     project: Project,
     resolution: Resolution,
@@ -40,6 +41,7 @@ type OpenResult = Result<Box<Document>, OpenError>;
 enum Prepared {
     Startup(Box<Autosave>, Option<PathBuf>, Option<OpenResult>),
     Open(OpenResult),
+    Source(String, Option<PathBuf>),
     Recovered(Box<Autosave>, Box<Document>),
     Library(PathBuf, Box<LibraryImport>, Resolution),
     Plugin(PathBuf, Registry, Vec<PluginSource>),
@@ -74,6 +76,15 @@ impl Sources {
         warnings: Vec<String>,
         cancel: &Cancellation,
     ) -> Result<Box<Document>, String> {
+        let mut paths = self.paths.clone();
+        paths.project_dir = storage.library_base.clone();
+        let mut available = std::collections::BTreeSet::new();
+        for source in &project.circuit_libraries {
+            cancel.check()?;
+            if slew_file::libraries::resolve_circuit_library(source, &paths).is_ok() {
+                available.insert(source.id.clone());
+            }
+        }
         let resolution = self.resolve(
             &project,
             plugins::base(storage.path.as_deref()),
@@ -81,6 +92,7 @@ impl Sources {
             cancel,
         )?;
         Ok(Box::new(Document {
+            available,
             storage,
             project,
             resolution,
@@ -254,6 +266,15 @@ impl Files {
                     return self.commit_open(result, workspace, sim);
                 }
             }
+            Ok(Prepared::Source(id, path)) => {
+                if let Some(path) = path {
+                    workspace.host.available_libraries.insert(id);
+                    self.navigate(NextDocument::Recent(path), workspace, sim);
+                } else {
+                    workspace.host.available_libraries.remove(&id);
+                    self.error(tr("The library source is offline. The embedded circuits are still available.").into());
+                }
+            }
             Ok(Prepared::Open(result)) => return self.commit_open(result, workspace, sim),
             Ok(Prepared::Recovered(autosave, document)) => {
                 self.autosave = *autosave;
@@ -333,6 +354,7 @@ impl Files {
         }
         self.storage = document.storage;
         workspace.replace_project(document.project);
+        workspace.host.available_libraries = document.available;
         if !recovered {
             self.storage.bind(workspace.editor.session.checkpoint());
         }
@@ -420,6 +442,27 @@ impl Files {
                 Ok(Prepared::Recovered(attempt, document))
             },
         );
+    }
+
+    pub(super) fn open_library_source(&mut self, workspace: &mut Workspace, sim: &mut impl Host) {
+        let Some(banner) = workspace.library_banner() else {
+            return;
+        };
+        let source = workspace
+            .project()
+            .circuit_libraries
+            .iter()
+            .find(|s| s.id == banner.library_id)
+            .unwrap()
+            .clone();
+        let base = self.storage.library_base.clone();
+        self.schedule(workspace, sim, Resume::None, move |mut sources, _| {
+            sources.paths.project_dir = base;
+            let path = slew_file::libraries::resolve_circuit_library(&source, &sources.paths)
+                .ok()
+                .map(|hit| hit.path);
+            Ok(Prepared::Source(source.id, path))
+        });
     }
 
     pub(super) fn repair(&mut self, workspace: &mut Workspace, sim: &mut impl Host) {

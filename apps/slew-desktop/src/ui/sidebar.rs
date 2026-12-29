@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 use super::*;
-use slew_app::workspace::{LayoutTab, catalogue};
-use slew_editor::{editor::Tool, plugins, workspace::library::groups};
+use slew_app::workspace::LayoutTab;
+use slew_editor::{FileAction, editor::Tool, plugins, tf};
 const HANDLE: f32 = 6.;
 
 pub(super) fn workspace(s: &State, t: Theme, width: f32, height: f32) -> El {
@@ -126,7 +126,61 @@ pub(super) fn workspace(s: &State, t: Theme, width: f32, height: f32) -> El {
                 ),
         )
         .child(split(true))
-        .child(canvas(s));
+        .child(if let Some(b) = s.m.library_banner() {
+            let title = tf!("Referenced from {} (read-only)", b.library_name);
+            let banner = row()
+                .key("libraryBanner")
+                .min_h(t.row + 12.)
+                .px(10.)
+                .gap(t.gap)
+                .center_y()
+                .fill(t.card)
+                .child(
+                    label(t, &title)
+                        .key("origin")
+                        .help(&title)
+                        .min_w(0.)
+                        .grow(1.)
+                        .shrink()
+                        .truncate()
+                        .color(t.accent_text),
+                )
+                .child(
+                    item(
+                        t,
+                        Item::new(tr("Detach to Local"), Action::Detach(b.circuit_id)),
+                        None,
+                        [0.; 2],
+                    )
+                    .key("detachLocal"),
+                )
+                .child(
+                    item(
+                        t,
+                        Item::new(
+                            tr("Open Source"),
+                            Action::File(FileAction::OpenLibrarySource),
+                        ),
+                        None,
+                        [0.; 2],
+                    )
+                    .key("openSource")
+                    .help(tr(if b.source_available {
+                        "Open Source"
+                    } else {
+                        "Source offline"
+                    })),
+                );
+            col()
+                .key("libraryCanvas")
+                .grow(1.)
+                .min_w(0.)
+                .h_full()
+                .child(banner)
+                .child(canvas(s).min_h(0.).shrink())
+        } else {
+            canvas(s)
+        });
     if let Some(overlay) = &s.performance {
         workspace.child(overlay.card(s, t, right, right - width - HANDLE, height))
     } else {
@@ -308,114 +362,89 @@ fn project(s: &State, t: Theme, width: f32) -> El {
             open,
         )
     };
-    if tab == LayoutTab::Components {
-        for g in groups() {
-            let tools = g
-                .tools
-                .iter()
-                .copied()
-                .filter(|k| catalogue::builtin(*k, g.key, &q))
-                .collect::<Vec<_>>();
-            if tools.is_empty() {
-                continue;
-            }
-            let (header, open) = group(
-                g.key,
-                tr(g.key),
-                tools.len(),
-                Some(Symbol::Builtin(g.tools[0])),
-            );
-            p = p.child(header);
-            if open {
-                for k in tools {
-                    let tool = Tool::Place(k);
-                    p = p.child(entry(
-                        tr(k.name()),
-                        format!("kind{}", k.name()),
-                        Action::Tool(tool),
-                        tool == s.m.editor.tool,
-                        None,
-                    ))
-                }
-            }
-        }
-        for (i, lib) in s.m.libraries.iter().enumerate() {
-            let name = |v| plugins::text(Some(&lib.presentation), v);
-            let m = &lib.manifest;
-            let tools = m
-                .tools
-                .iter()
-                .enumerate()
-                .filter(|(_, tool)| {
-                    [name(&tool.name), &tool.id, name(&m.name), &m.id]
-                        .iter()
-                        .any(|n| catalogue::matches(n, &q))
-                })
-                .collect::<Vec<_>>();
-            if tools.is_empty() {
-                continue;
-            }
-            let (header, open) = group(
-                &m.id,
-                name(&m.name),
-                tools.len(),
-                Some(Symbol::Plugin(i, 0)),
-            );
-            p = p.child(header);
-            if open {
-                for (j, v) in tools {
-                    p = p.child(entry(
-                        name(&v.name),
-                        format!("plugin-{}-{}", m.id, v.id),
-                        Action::Plugin(i, j),
-                        false,
-                        None,
-                    ))
-                }
-            }
-        }
-        return pane.child(p.key("componentList"));
+    let view = s.m.explorer(tab, &q);
+    if !view.builtins.is_empty() {
+        p = p.child(section(t, tr("Built-in")).key("builtinHeading"));
     }
-    for c in &s.m.project().circuits {
-        if !c.is_transitive()
-            && !s.m.groups.iter().any(|g| g.circuits.contains(&c.id))
-            && catalogue::matches(&c.name, &q)
-        {
-            p = p.child(entry(
-                &c.name,
-                format!("circuit{}", c.id),
-                Action::Open(c.id, false),
-                s.m.active_circuit() == c.id,
-                None,
-            ))
-        }
-    }
-    for g in &s.m.groups {
-        let Some(first) = g.circuits.first() else {
-            continue;
-        };
-        let children = g
-            .circuits
-            .iter()
-            .filter_map(|id| s.m.project().circuit(*id))
-            .filter(|c| catalogue::matches(&c.name, &q) || catalogue::matches(&g.name, &q))
-            .collect::<Vec<_>>();
-        if children.is_empty() {
-            continue;
-        }
-        let (header, open) = group(&format!("lib/{first}"), &g.name, children.len(), None);
+    for (key, tools) in view.builtins {
+        let (header, open) = group(key, tr(key), tools.len(), Some(Symbol::Builtin(tools[0])));
         p = p.child(header);
         if open {
-            for c in children {
+            for k in tools {
+                let tool = Tool::Place(k);
                 p = p.child(entry(
-                    &c.name,
-                    format!("circuit{}", c.id),
-                    Action::Open(c.id, false),
-                    s.m.active_circuit() == c.id,
+                    tr(k.name()),
+                    format!("kind{}", k.name()),
+                    Action::Tool(tool),
+                    tool == s.m.editor.tool,
                     None,
-                ))
+                ));
             }
         }
+    }
+    let circuit = |c: &slew_core::CircuitDefinition| {
+        let mut b = entry(
+            &c.name,
+            format!("circuit{}", c.id),
+            Action::Open(c.id, false),
+            s.m.active_circuit() == c.id,
+            None,
+        );
+        if c.visibility == slew_core::CircuitVisibility::Private {
+            b = b.child(
+                label(t, tr("Private"))
+                    .key("private")
+                    .color(t.text_secondary),
+            );
+        }
+        b
+    };
+    if tab == LayoutTab::Circuits {
+        p = p.child(section(t, tr("Project Circuits")).key("projectHeading"));
+        for c in view.local {
+            p = p.child(circuit(c));
+        }
+    }
+    for (libraries, groups) in [(false, view.snapshots), (true, view.libraries)] {
+        if libraries {
+            p = p.child(section(t, tr("Libraries")).key("librariesHeading"));
+        }
+        for g in groups {
+            let (header, open) = group(&g.key, g.name, g.circuits.len(), None);
+            p = p.child(header);
+            if open {
+                for c in g.circuits {
+                    p = p.child(circuit(c));
+                }
+            }
+        }
+    }
+    for (i, tools) in view.plugins {
+        let lib = &s.m.libraries[i];
+        let name = |v| plugins::text(Some(&lib.presentation), v);
+        let m = &lib.manifest;
+        let (header, open) = group(
+            &m.id,
+            name(&m.name),
+            tools.len(),
+            Some(Symbol::Plugin(i, 0)),
+        );
+        p = p.child(header);
+        if open {
+            for j in tools {
+                let v = &m.tools[j];
+                p = p.child(entry(
+                    name(&v.name),
+                    format!("plugin-{}-{}", m.id, v.id),
+                    Action::Plugin(i, j),
+                    false,
+                    None,
+                ));
+            }
+        }
+    }
+    if tab == LayoutTab::Components {
+        return pane.child(p.key("componentList"));
     }
     pane.child(
         p.key("circuitList")
