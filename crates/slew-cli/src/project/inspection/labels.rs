@@ -87,13 +87,7 @@ impl Geometry {
             .reduce(union))
     }
 
-    pub(super) fn report(
-        &self,
-        c: &Circuit,
-        nets: &BTreeMap<Id, usize>,
-        layout: &mut Value,
-    ) -> Result<()> {
-        let source = self.source();
+    pub(crate) fn layout<'a>(&self, c: &'a Circuit) -> Result<LabelLayout<'a>> {
         let mut families = BTreeSet::new();
         let mut items = Vec::new();
         for component in &c.components {
@@ -102,28 +96,28 @@ impl Geometry {
             }
         }
         items.sort_by_key(|(c, l)| (l.bounds.0.x, c.id));
-        let mut overlaps = vec![];
-        let mut collisions = vec![];
-        for (i, (component, label)) in items.iter().enumerate() {
-            let (a, b) = label.bounds;
-            for (other, rhs) in &items[i + 1..] {
-                let (x, y) = rhs.bounds;
-                if x.x >= b.x {
-                    break;
-                }
-                if let Some(bounds) = intersection(a, b, x, y, false) {
-                    overlaps.push(json!({"a":owner(component,label),"b":owner(other,rhs),"bounds":bounds,"source":source,"space":"world"}));
-                }
-            }
-            for wire in &c.wires {
-                let min = Point::new(wire.a.x.min(wire.b.x), wire.a.y.min(wire.b.y));
-                let max = Point::new(wire.a.x.max(wire.b.x), wire.a.y.max(wire.b.y));
-                if let Some([from, to]) = intersection(a, b, min, max, true) {
-                    collisions.push(json!({"wire_id":wire.id,"net_id":nets[&wire.id],"owner":owner(component,label),
-                        "from":from,"to":to,"source":source,"space":"world"}));
-                }
-            }
-        }
+        Ok(LabelLayout { c, items, families })
+    }
+
+    pub(super) fn report(
+        &self,
+        c: &Circuit,
+        nets: &BTreeMap<Id, usize>,
+        layout: &mut Value,
+    ) -> Result<()> {
+        let source = self.source();
+        let labels = self.layout(c)?;
+        let item = |i: usize| owner(labels.items[i].0, &labels.items[i].1);
+        layout["label_overlaps"] = labels.overlaps().map(|(a, b, bounds)| {
+            json!({"a":item(a),"b":item(b),"bounds":bounds,"source":source,"space":"world"})
+        }).collect();
+        layout["wire_label_collisions"] = labels
+            .collisions()
+            .map(|(i, wire, [from, to])| {
+                json!({"wire_id":wire,"net_id":nets[&wire],"owner":item(i),
+                "from":from,"to":to,"source":source,"space":"world"})
+            })
+            .collect();
         let mut report = json!({
             "source":source,"space":"world","host_font_dependent":self.sink.is_some(),
             "included":["label","text","internal","pla_internal","width_caption"],
@@ -131,16 +125,48 @@ impl Geometry {
         });
         if self.sink.is_some() {
             report["scale"] = json!(1.0);
-            report["resolved_fonts"] = json!(families);
+            report["resolved_fonts"] = json!(labels.families);
         }
-        report["items"] = items
-            .into_iter()
-            .map(|(c, label)| owner(c, &label))
-            .collect();
+        report["items"] = (0..labels.items.len()).map(item).collect();
         layout["labels"] = report;
-        layout["label_overlaps"] = overlaps.into();
-        layout["wire_label_collisions"] = collisions.into();
         Ok(())
+    }
+}
+
+/// Keep intersections lazy so rendering one category does not compute the other
+/// or build the JSON projections for every label and wire.
+pub(crate) struct LabelLayout<'a> {
+    c: &'a Circuit,
+    items: Vec<(&'a Component, LabelEstimate)>,
+    families: BTreeSet<String>,
+}
+
+type Bounds = [[i32; 2]; 2];
+
+impl LabelLayout<'_> {
+    pub(crate) fn overlaps(&self) -> impl Iterator<Item = (usize, usize, Bounds)> {
+        self.items.iter().enumerate().flat_map(|(i, (_, label))| {
+            let (a, b) = label.bounds;
+            self.items[i + 1..]
+                .iter()
+                .take_while(move |(_, rhs)| rhs.bounds.0.x < b.x)
+                .enumerate()
+                .filter_map(move |(j, (_, rhs))| {
+                    let (x, y) = rhs.bounds;
+                    intersection(a, b, x, y, false).map(|bounds| (i, i + 1 + j, bounds))
+                })
+        })
+    }
+
+    pub(crate) fn collisions(&self) -> impl Iterator<Item = (usize, Id, Bounds)> {
+        self.items.iter().enumerate().flat_map(|(i, (_, label))| {
+            let (a, b) = label.bounds;
+            self.c.wires.iter().filter_map(move |wire| {
+                let min = Point::new(wire.a.x.min(wire.b.x), wire.a.y.min(wire.b.y));
+                let max = Point::new(wire.a.x.max(wire.b.x), wire.a.y.max(wire.b.y));
+                intersection(a, b, min, max, true).map(|bounds| (i, wire.id, bounds))
+            })
+        })
     }
 }
 

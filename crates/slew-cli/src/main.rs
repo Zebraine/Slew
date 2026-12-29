@@ -213,6 +213,11 @@ fn render(service: &mut Service, args: &ArgMatches) -> Result<Value> {
             fields[key] = if key == "zoom" { value / 100. } else { value }.into();
         }
     }
+    for key in ["focus", "overlays"] {
+        if let Some(value) = args.get_one::<String>(key) {
+            fields[key] = io::json_option(value)?;
+        }
+    }
     let request = Request::from_arguments("project_render", fields)?;
     let ticks = args.get_one::<u64>("ticks").copied();
     if args.get_flag("simulate") || ticks.is_some() {

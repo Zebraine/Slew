@@ -9,6 +9,7 @@ mod diagnostics;
 mod extraction;
 mod guided;
 mod metrics;
+mod render;
 mod scope;
 mod selective;
 mod strict;

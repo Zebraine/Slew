@@ -1103,6 +1103,60 @@ with sdk.managed() as ctx, ctx.client.create("logic.lrs", main="Top", id_seed="l
 }
 
 #[test]
+fn render_cli_accepts_structured_focus_and_overlays() {
+    let fixture = Fixture::new();
+    fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/counter.lrs"),
+        fixture.0.join("counter.lrs"),
+    )
+    .unwrap();
+    let render = [
+        "render",
+        "counter.lrs",
+        "--output",
+        "crop.png",
+        "--zoom",
+        "150",
+        "--padding",
+        "0",
+    ];
+    let reply = fixture.run(
+        &[
+            &render[..],
+            &[
+                "--focus",
+                r#"{"region":[[-20,0],[100,80]]}"#,
+                "--overlays",
+                r#"{"highlight_boxes":[{"bounds":[[0,10],[70,60]],"label":"bus"}]}"#,
+            ],
+        ]
+        .concat(),
+    );
+    let result = &reply["data"];
+    assert_eq!(
+        result["world_viewport"],
+        serde_json::json!([[-20., 0.], [100., 80.]]),
+        "{reply}"
+    );
+    assert_eq!(result["width"], 180);
+    assert_eq!(result["height"], 120);
+    assert_eq!(result["overlay_counts"]["total"], 1);
+    assert!(
+        fs::read(fixture.0.join("crop.png"))
+            .unwrap()
+            .starts_with(b"\x89PNG")
+    );
+    for bad in [
+        ["--focus", r#"{"diagnostics":true,"diagnostics":false}"#],
+        ["--overlays", "null"],
+        ["--focus", "[]"],
+    ] {
+        let reply = fixture.run(&[&render[..], &bad].concat());
+        assert_eq!(reply["error"]["code"], "invalid_arguments", "{reply}");
+    }
+}
+
+#[test]
 fn render_unsaved_instance_and_live_ticks_without_mutating_the_session() {
     let fixture = Fixture::new();
     fs::copy(

@@ -1,10 +1,16 @@
 //! Shared export path for one-shot renders, sessions and Python scripts.
 use crate::{Error, Result, Service, memory::Category, native, supplied};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use slew_editor::{ColorScheme, Language, PointF, RectF, ThemeMode, Vec2F};
-use slew_render::headless::{RenderOptions, render_project_png};
+use slew_render::{
+    headless::{RenderOptions, render_project_png_with_fonts},
+    text::Fonts,
+};
 use std::path::PathBuf;
+
+mod annotations;
+use annotations::{Focus, Overlays};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,6 +42,10 @@ pub struct Render {
     #[serde(default, deserialize_with = "supplied")]
     viewport: Option<[f32; 4]>,
     #[serde(default, deserialize_with = "supplied")]
+    focus: Option<Focus>,
+    #[serde(default, deserialize_with = "supplied")]
+    overlays: Option<Overlays>,
+    #[serde(default, deserialize_with = "supplied")]
     include_simulation: Option<bool>,
     #[serde(default)]
     instance_path: Vec<Value>,
@@ -45,6 +55,14 @@ pub struct Render {
 
 impl Render {
     pub(crate) fn execute(self, service: &Service) -> Result<Value> {
+        if self.appearance && (self.focus.is_some() || self.overlays.is_some()) {
+            return Err(Error::invalid(
+                "Cannot combine appearance with focus or overlays.",
+            ));
+        }
+        if self.focus.is_some() && self.viewport.is_some() {
+            return Err(Error::invalid("Cannot combine focus and viewport."));
+        }
         let doc = service
             .sessions
             .get(&self.session)
@@ -103,12 +121,24 @@ impl Render {
             }
             None
         };
-        let image =
-            render_project_png(&doc.project, view.as_ref(), &options).map_err(Error::invalid)?;
+        let fonts = &service.cache.fonts;
+        let counts = annotations::prepare(doc, fonts, self.focus, self.overlays, &mut options)?;
+        let image = render_project_png_with_fonts(
+            &doc.project,
+            view.as_ref(),
+            &options,
+            fonts.get_or_init(Fonts::default).clone(),
+        )
+        .map_err(Error::invalid)?;
         let mut result = native::write_output(&path, &image.png, self.force)?;
         result["bytes"] = image.png.len().into();
         result["width"] = image.width.into();
         result["height"] = image.height.into();
+        let rect = image.world_viewport;
+        result["world_viewport"] = json!([[rect.min.x, rect.min.y], [rect.max.x, rect.max.y]]);
+        if let Some(counts) = counts {
+            result["overlay_counts"] = json!(counts);
+        }
         result["circuit_id"] = image.circuit_id.into();
         result["circuit_name"] = image.circuit_name.into();
         result["simulated"] = simulated.into();

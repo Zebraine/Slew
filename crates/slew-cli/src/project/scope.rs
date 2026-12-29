@@ -56,7 +56,7 @@ pub struct NetlistQuery {
     pub hops: Option<u8>,
 }
 
-pub(super) fn targets(
+pub(crate) fn targets(
     project: &Project,
     circuit: Id,
     selectors: &[Reference],

@@ -47,6 +47,13 @@ pub(crate) enum Port {
 }
 
 impl Endpoint {
+    pub(crate) fn resolve_persistent(&self, project: &Project, owner: Id) -> Result<(Id, usize)> {
+        if !matches!(self.target, Target::Id(_) | Target::AgentId(_)) {
+            return Err(Error::invalid("Use a component id or agent_id and a port."));
+        }
+        self.resolve(project, owner, &Aliases::default())
+    }
+
     pub(super) fn local((id, index): (Id, usize)) -> Self {
         Self {
             target: Target::Id(id),

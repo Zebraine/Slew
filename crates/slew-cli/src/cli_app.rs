@@ -349,7 +349,8 @@ fn render() -> Command {
         Use --ticks 0 to capture the initial simulation state.",
         "Examples\n  \
         slew-cli render examples/cli/counter.lrs --ticks 6 --output counter.png\n  \
-        slew-cli render board.lrs --circuit ALU --appearance --theme dark --output alu.png",
+        slew-cli render board.lrs --circuit ALU --appearance --theme dark --output alu.png\n  \
+        slew-cli render board.lrs --focus '{\"diagnostics\":true}' --overlays '{\"layout\":[\"unconnected_ports\"]}' --output ports.png",
     )
     .arg(path("FILE", "Native .lrs project"))
     .arg(output("OUT.png").required(true))
@@ -387,6 +388,8 @@ fn render() -> Command {
             .value_parser(value_parser!(f32)),
     )
     .arg(flag("no-grid", "Hide the background grid"))
+    .arg(option("focus", "JSON", "Frame components, endpoints, a world region or diagnostics before padding").conflicts_with("appearance"))
+    .arg(option("overlays", "JSON", "Show layout or electrical diagnostics, highlight_components, highlight_nets or highlight_boxes").conflicts_with("appearance"))
     .arg(flag("simulate", "Show live signals and plugin displays"))
     .arg(
         option(

@@ -129,6 +129,16 @@ fn progressive_help_covers_every_command() {
                 && help.contains("Example"),
             "{path}: {help}"
         );
+        if path == "render" {
+            for option in [
+                "--focus <JSON>",
+                "--overlays <JSON>",
+                "diagnostics",
+                "highlight_nets",
+            ] {
+                assert!(help.contains(option), "{help}");
+            }
+        }
         for retired in [
             "--match auto",
             "--limit",
