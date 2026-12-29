@@ -50,6 +50,11 @@ impl Layout {
             }
             Node::Binary(Op::Xor, a, b) => {
                 let a = self.nand_node(a, false)?;
+                // The shared NAND halves the distance between the two
+                // middle gates. Reserve two rows across this split.
+                if self.compact() {
+                    self.next_y += 40;
+                }
                 let b = self.nand_node(b, false)?;
                 let shared = self.nand(a, b);
                 let upper = self.nand(a, shared);

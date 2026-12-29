@@ -133,6 +133,51 @@ fn multi_input_cancellation_and_size_failure_leave_the_analysis_intact() {
         })
         .is_err()
     );
+    assert!(
+        a.generate_with_options(GenerationOptions {
+            style: SynthesisStyle::Compact,
+            basis: GateBasis::Nand,
+            ..options
+        })
+        .is_err()
+    );
     assert!(a.generate_with_options(options).is_ok());
     assert_eq!(a, original);
+}
+
+#[test]
+fn compact_fan_in_and_nand_expansion_keep_clear_channels() {
+    let mut a = chain(8, " ^ ");
+    a.add_output("Z".into()).unwrap();
+    a.apply_expression(1, "!I0 & !I1 & !I2 & !I3 & I4 & I5 & I6 & I7")
+        .unwrap();
+    for basis in [GateBasis::Standard, GateBasis::Nand] {
+        for two_input_only in [true, false] {
+            let c = a
+                .generate_with_options(GenerationOptions {
+                    basis,
+                    two_input_only,
+                    style: SynthesisStyle::Compact,
+                    ..Default::default()
+                })
+                .unwrap();
+            let layout = c.layout_diagnostics();
+            assert!(
+                layout.overlapping_components.is_empty(),
+                "{basis:?} {:?}",
+                layout.overlapping_components
+            );
+            assert!(
+                layout.wire_body_collisions.is_empty(),
+                "{basis:?} {:?}",
+                layout.wire_body_collisions
+            );
+            assert!(
+                layout.boundary_hugging_wires.is_empty(),
+                "{basis:?} {:?}",
+                layout.boundary_hugging_wires
+            );
+            assert!(layout.dangling_wire_ends.is_empty());
+        }
+    }
 }

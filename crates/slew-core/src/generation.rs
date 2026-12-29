@@ -67,12 +67,22 @@ pub enum GateBasis {
     Nand,
 }
 
+/// Placement only. Both styles use the same minimizer, gates and item limits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SynthesisStyle {
+    #[default]
+    Standard,
+    Compact,
+}
+
 /// Synthesis choices. Multi-input gates use the existing supported gate geometry.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GenerationOptions {
     /// Minimize table columns in this form. Supplied expressions keep their AST.
     pub form: Form,
     pub basis: GateBasis,
+    pub style: SynthesisStyle,
     pub two_input_only: bool,
 }
 impl From<GateBasis> for GenerationOptions {

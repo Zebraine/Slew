@@ -1,7 +1,7 @@
 //! Trees occupy disjoint vertical bands. Input rails are left of every gate;
 //! crossings have no endpoints, while actual fanout taps always have endpoints.
 use super::{
-    Analysis, Error, GateBasis, GenerationOptions, MAX_GENERATED_ITEMS, Result,
+    Analysis, Error, GateBasis, GenerationOptions, MAX_GENERATED_ITEMS, Result, SynthesisStyle,
     expression::{Node, Op},
 };
 use crate::{Circuit, Component, Facing, Gate, Kind, Point};
@@ -17,6 +17,9 @@ struct Layout {
     next_y: i32,
 }
 impl Layout {
+    fn compact(&self) -> bool {
+        self.options.style == SynthesisStyle::Compact
+    }
     fn check(&self) -> Result<()> {
         if self.circuit.components.len() + self.circuit.wires.len() > MAX_GENERATED_ITEMS {
             Err(Error::new(
@@ -28,7 +31,7 @@ impl Layout {
     }
     fn leaf(&mut self) -> Point {
         let point = Point::new(self.leaf_x, self.next_y);
-        self.next_y += 80;
+        self.next_y += if self.compact() { 40 } else { 80 };
         point
     }
     fn route(&mut self, from: Point, to: Point, elbow: i32) {
@@ -56,8 +59,15 @@ impl Layout {
     }
     fn gate(&mut self, gate: Gate, sources: &[Point]) -> Point {
         debug_assert!((2..=usize::from(Gate::MAX_INPUTS)).contains(&sources.len()));
+        // Reserve one grid step on both sides of the elbow channels, even
+        // for a skewed tree where almost all inputs bend the same way.
+        let step = if self.compact() {
+            (50 + sources.len() as i32 * 10).max(100)
+        } else {
+            140
+        };
         let p = Point::new(
-            sources.iter().map(|p| p.x).max().unwrap() + 140,
+            sources.iter().map(|p| p.x).max().unwrap() + step,
             ((sources[0].y + sources.last().unwrap().y) / 20) * 10,
         );
         let mut c = Component::new(Kind::Gate(gate), p);
@@ -123,12 +133,18 @@ pub(super) fn generate(
     work: &mut super::work::Work<'_>,
     cache: &mut super::Minimizer,
 ) -> Result<(Circuit, Analysis)> {
+    let compact = options.style == SynthesisStyle::Compact;
+    let inputs = analysis.inputs.len() as i32;
     let mut layout = Layout {
         options,
         circuit: Circuit::default(),
         taps: vec![vec![]; analysis.inputs.len()],
-        leaf_x: 300 + analysis.inputs.len() as i32 * 30,
-        next_y: 120 + analysis.inputs.len() as i32 * 60,
+        leaf_x: if compact {
+            200 + inputs * 20
+        } else {
+            300 + inputs * 30
+        },
+        next_y: if compact { 80 } else { 120 + inputs * 60 },
     };
     let mut roots = Vec::new();
     let mut expressions = Analysis::expressions();
@@ -141,7 +157,10 @@ pub(super) fn generate(
             values: Vec::new(),
             expression: Some(expression),
         });
-        layout.next_y += 80;
+        // In compact mode the final leaf already reserves the next row.
+        if !compact {
+            layout.next_y += 80;
+        }
     }
     let output_x = roots.iter().map(|p| p.x).max().unwrap() + 100;
     for (output, root) in analysis.outputs.iter().zip(roots) {
@@ -153,16 +172,28 @@ pub(super) fn generate(
         layout.circuit.add_component(pin);
     }
     for (i, name) in analysis.inputs.iter().enumerate() {
-        let mut pin = Component::new(Kind::Pin, Point::new(80, 80 + i as i32 * 60));
+        // Compact input leads run between tap rows so no two rails can
+        // short via collinear wires, even when the first tap is above its Pin.
+        let y = if compact {
+            90 + i as i32 * 40
+        } else {
+            80 + i as i32 * 60
+        };
+        let mut pin = Component::new(Kind::Pin, Point::new(80, y));
         pin.label = name.clone();
         let start = pin.position;
         layout.circuit.add_component(pin);
         if let Some(last) = layout.taps[i].last() {
-            let x = 200 + i as i32 * 30;
+            let x = if compact {
+                140 + i as i32 * 20
+            } else {
+                200 + i as i32 * 30
+            };
             layout.circuit.add_wire(start, Point::new(x, start.y));
-            layout
-                .circuit
-                .add_wire(Point::new(x, start.y), Point::new(x, last.y));
+            layout.circuit.add_wire(
+                Point::new(x, start.y.min(layout.taps[i][0].y)),
+                Point::new(x, start.y.max(last.y)),
+            );
             for tap in &layout.taps[i] {
                 layout.circuit.add_wire(Point::new(x, tap.y), *tap);
             }
