@@ -764,7 +764,26 @@ class _Seed(TypedDict, total=False):
 
 Inspection: TypeAlias = Literal["diff", "check", "netlist", "metrics", "final"]
 
-class _ProjectSnapshot(_Session, _Seed):
+class _DependencyError(TypedDict, total=False):
+    """Resolution failure for a missing or incompatible module."""
+
+    error: str
+
+class PluginDependency(_DependencyError):
+    """One external module and the distinct tool IDs used across all sheets."""
+
+    id: str
+    version: str
+    path: str | None
+    status: Literal["loaded", "missing"]
+    tools: list[str]
+
+class _Inventory(TypedDict, total=False):
+    """Present when dependencies are explicitly requested."""
+
+    dependencies: list[PluginDependency]
+
+class _ProjectSnapshot(_Session, _Seed, _Inventory):
     """All definitions and sources in memory. Check partial and warnings before editing."""
 
     schema: int
@@ -4501,6 +4520,9 @@ class Project(AbstractContextManager[Project]):
         neighborhood: NeighborhoodQuery | None = None,
     ) -> SummaryProjectSnapshot:
         """Read compact component records and sheet counts."""
+
+    def dependencies(self) -> list[PluginDependency]:
+        """Resolve the project's recorded and referenced Wasm modules without simulation."""
 
     def netlist(
         self,

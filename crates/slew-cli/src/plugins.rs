@@ -7,7 +7,7 @@ use slew_core::{
 };
 use slew_plugin::{MAX_MODULE, Plugin, Registry};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -162,11 +162,18 @@ struct Dependency<'a> {
     components: Vec<&'a api::Component>,
 }
 
-pub(crate) fn load_dependencies(
-    project: &Project,
-    base: &Path,
-    cache: Option<&Path>,
-) -> (Registry, Vec<Value>) {
+impl Dependency<'_> {
+    fn load(&self, base: &Path, cache: Option<&Path>) -> Result<(Plugin, PathBuf)> {
+        resolve(
+            self.source.ok_or_else(no_source)?,
+            base,
+            cache,
+            self.components.iter().copied(),
+        )
+    }
+}
+
+fn dependencies(project: &Project) -> BTreeMap<(&str, &str), Dependency<'_>> {
     let mut dependencies = BTreeMap::new();
     for source in &project.plugin_sources {
         dependencies.insert(
@@ -189,14 +196,41 @@ pub(crate) fn load_dependencies(
             .components
             .push(component);
     }
+    dependencies
+}
+
+/// Include recorded sources even after the last instance has been removed.
+pub(crate) fn inventory(project: &Project, base: &Path, cache: Option<&Path>) -> Vec<Value> {
+    dependencies(project)
+        .into_iter()
+        .map(|((id, version), dep)| {
+            let tools: BTreeSet<_> = dep.components.iter().map(|c| &c.tool.id).collect();
+            let mut entry = json!({"id":id, "version":version, "tools":tools});
+            match dep.load(base, cache) {
+                Ok((_, path)) => {
+                    entry["status"] = json!("loaded");
+                    entry["path"] = json!(path);
+                }
+                Err(error) => {
+                    entry["status"] = json!("missing");
+                    entry["path"] = json!(dep.source.map(|s| &s.path));
+                    entry["error"] = json!(error.message);
+                }
+            }
+            entry
+        })
+        .collect()
+}
+
+pub(crate) fn load_dependencies(
+    project: &Project,
+    base: &Path,
+    cache: Option<&Path>,
+) -> (Registry, Vec<Value>) {
     let mut registry = Registry::default();
     let mut reports = Vec::new();
-    for ((id, version), dep) in dependencies {
-        match dep
-            .source
-            .ok_or_else(no_source)
-            .and_then(|source| resolve(source, base, cache, dep.components.iter().copied()))
-        {
+    for ((id, version), dep) in dependencies(project) {
+        match dep.load(base, cache) {
             Ok((plugin, path)) => {
                 registry
                     .insert(plugin)

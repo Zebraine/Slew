@@ -2498,6 +2498,12 @@ def byte_lanes(sim:s.Simulation, target:s.ByAgentId)->None:
     sim.plugin_action("input",s.keyboard_text("a"),id=1)
     actions:list[s.TestStep] = [s.step.plugin_action(1,"input",s.keyboard_special(key)),
                               s.step.plugin_action(1,"input",s.keyboard_ctrl(ctrl))]
+def inventory(project:s.Project)->None:
+    deps:list[s.PluginDependency] = project.dependencies()
+    for dep in deps:
+        path:str | None = dep["path"]
+        tools:list[str] = dep["tools"]
+        if dep["status"] == "missing": print(dep.get("error"))
 def render_findings(project:s.Project, blocker:s.RouteBlocker, zone:s.KeepoutRect)->None:
     box:s.HighlightBox={"bounds":zone,"label":"reserved"}
     if "bounds" in blocker and blocker["bounds"] is not None: box={"bounds":blocker["bounds"]}
@@ -2849,6 +2855,9 @@ s.keyboard_text(b"keys")
 s.keyboard_special("Return")
 s.keyboard_ctrl("c")
 s.keyboard_ctrl("Enter")
+def bad_dependencies(p:s.Project)->str: return p.dependencies()[0]["tools"]
+def bad_status(d:s.PluginDependency)->None: d["status"]="available"
+def bad_source(d:s.PluginDependency)->None: print(d["manifest"])
 def bad_focus(p:s.Project)->None: p.render("frame.png",focus={"components":[{"label":"A"}]})
 def bad_overlays(p:s.Project)->None: p.render("frame.png",overlays={"layout":["crossings"]})
 bad_render_port:s.RenderFocus={"endpoints":[{"alias":"x","port":0}]}
@@ -3586,5 +3595,63 @@ with s.managed() as ctx, ctx.client.create("lanes.lrs") as p:
     )
     .unwrap();
     let reply = fixture.run(&["run", "lanes.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+#[test]
+fn c4_dependencies_validate_project_paths_tools_and_missing_modules() {
+    let fixture = Fixture::new();
+    for name in ["input", "lumen-io"] {
+        fs::copy(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("../../plugins/{name}/{name}.wasm")),
+            fixture.0.join(format!("{name}.wasm")),
+        )
+        .unwrap();
+    }
+    fs::write(
+        fixture.0.join("inventory.py"),
+        r#"
+import slew as s
+
+with s.managed() as ctx, ctx.client.create("inventory.lrs") as p:
+    assert p.dependencies() == []
+    with p.edit() as batch:
+        source = {"plugin":"org.slew.lumen-io","version":"1.0.0","path":"lumen-io.wasm"}
+        top = batch.circuit(1)
+        top.add_plugin(source, "ext_keyboard", (0, 0))
+        bank = batch.add_circuit("Bank")
+        bank.add_plugin(source, "ext_keyboard", (0, 0))
+        bank.add_plugin(source, "ext_buzzer", (500, 0))
+        keys = top.add_plugin({"plugin":"org.slew.input","version":"1.0.0","path":"input.wasm"},
+                              "keyboard", (500, 0))
+        top.remove(keys)
+    before = p.snapshot()
+    assert "dependencies" not in before
+    deps = p.dependencies()
+    assert deps == p.snapshot(1, fields=["dependencies"])["dependencies"]
+    assert [d["id"] for d in deps] == ["org.slew.input", "org.slew.lumen-io"]
+    assert [d["tools"] for d in deps] == [[], ["ext_buzzer", "ext_keyboard"]]
+    for d in deps:
+        assert d["version"] == "1.0.0" and d["status"] == "loaded"
+        assert d["path"] == str(ctx.root / (d["id"].split(".")[-1]+".wasm"))
+    assert p.snapshot() == before
+    p.save()
+    sim = p.simulation
+    sim.open()
+    live = sim.state()
+    assert p.dependencies() == deps and sim.state() == live
+    # Remove one module and replace the other with a valid module of the wrong identity.
+    (ctx.root / "input.wasm").replace(ctx.root / "lumen-io.wasm")
+    missing = p.dependencies()
+    assert [d["tools"] for d in missing] == [d["tools"] for d in deps]
+    for dep in missing:
+        assert dep["status"] == "missing" and dep["error"]
+        assert dep["path"].endswith(".wasm")
+    assert sim.state() == live
+"#,
+    )
+    .unwrap();
+    let reply = fixture.run(&["run", "inventory.py"]);
     assert_eq!(reply["ok"], true, "{reply}");
 }

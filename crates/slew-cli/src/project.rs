@@ -113,6 +113,7 @@ impl Session {
             "appearance",
             "artwork",
             "plugin_sources",
+            "dependencies",
         ];
         if let Some(field) = fields
             .into_iter()
@@ -196,6 +197,14 @@ impl Session {
         result["circuits"] = circuits.into();
         if wants("plugin_sources") {
             result["plugin_sources"] = json!(self.project.plugin_sources);
+        }
+        if fields.is_some() && wants("dependencies") {
+            result["dependencies"] = crate::plugins::inventory(
+                &self.project,
+                self.path.parent().expect("absolute project file"),
+                self.wasm_cache.as_deref(),
+            )
+            .into();
         }
         Ok(result)
     }
