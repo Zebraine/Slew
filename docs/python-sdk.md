@@ -29,7 +29,7 @@ Both `python stubs` and `python sdk` print raw source without `--output`. An exi
 
 ### Run the standalone recipes
 
-Put `slew-cli` on PATH and run `slew-cli python sdk --output .` in an empty directory. Leave the [lock file](#guard-a-publication) beside the export. Save each block under the filename on its first line and run it with Python 3.10+ (for example, `python3 storage.py`). Try [storage controls](#test-register-and-ram-controls), [instruction fields](#split-and-recombine-an-instruction), [clock phase](#restart-after-halt) or the [complete RAM store](#trace-a-store-from-synthesis-to-readback). Each builds its own project in memory.
+Put `slew-cli` on PATH and run `slew-cli python sdk --output .` in an empty directory. Leave the [lock file](#guard-a-publication) beside the export. Save each block under the filename on its first line and run it with Python 3.10+ (for example, `python3 storage.py`). Try [storage controls](#test-register-and-ram-controls), [instruction fields](#split-and-recombine-an-instruction), [a 32-bit data path](#build-a-32-bit-data-path), [clock phase](#restart-after-halt) or the [complete RAM store](#trace-a-store-from-synthesis-to-readback). Each builds its own project in memory.
 
 ## Choose a host
 
@@ -210,6 +210,78 @@ with slew.Client() as client, client.create("fields.lrs") as p:
     expected = [0x5D, 3, 2, 1, 0xA, 0x29B5D]  # K, B, A, D, OP, Copy
     assert [v["number"] for v in state["watch"]] == expected
 ```
+
+### Build a 32-bit data path
+
+For this [standalone recipe](#run-the-standalone-recipes), copy `plugins/lumen-io/lumen-io.wasm` from the distribution beside `ergonomics.py`. Run `python3 ergonomics.py` there. It splits and repacks four bytes, checks a duplicate driver before submission, sends a keystroke and verifies the same word in live and isolated RAM.
+
+```python
+# ergonomics.py
+import slew as s
+
+word = 0x80FE2301
+labels = ["B0", "B1", "B2", "B3"]
+fields = [s.BusSlice(8*i, 8, name) for i, name in enumerate(labels)]
+with s.Client() as client, client.create("ergonomics.lrs") as p:
+    with p.edit() as batch:
+        patch, sheet = batch.patch, batch.circuit(1)
+        patch.add_text(s.snap_point((103.5, 46)), "Bytes", color=s.color_rgba((20, 60, 90)))
+        src = sheet.add("Pin", (60, 160), bits=32, label="Word")
+        split = patch.split_bus((200, 160), width=32, slices=fields)
+        join = patch.pack_bus((400, 110), width=32, slices=fields)
+        dst = sheet.add("Pin", (740, 110), bits=32, label="Copy", output=True, facing="west")
+        sheet.connect(src[0], split.combined)
+        for i, name in enumerate(labels):
+            sheet.connect(split.branches[name], join.branches[i])
+            sheet.add("RAM", (200*i, 400), bits=8, label=name)
+        nets = patch.net_domain()
+        nets.register("Data", 32, join.combined)
+        nets.sink("Data", dst[0], width=32)
+        try:
+            nets.register("Data", 32, src[0])
+        except ValueError:
+            pass  # The first driver still owns Data.
+        else:
+            raise AssertionError("accepted a second driver")
+        nets.emit()
+        assert nets.summary()["Data"]["tunnels"] == 2
+        keys = sheet.add_plugin(
+            {"plugin": "org.slew.lumen-io", "version": "1.0.0", "path": "lumen-io.wasm"},
+            "ext_keyboard", (900, 300),
+        )
+
+    dep, = p.dependencies()
+    assert dep["status"] == "loaded" and dep["tools"] == ["ext_keyboard"]
+    keyboard = batch.final(keys)
+    assert "id" in keyboard
+    sim = p.simulation
+    sim.open()
+    sim.set_input(word, label="Word")
+    sim.plugin_action("input", s.keyboard_text("A"), id=keyboard["id"])
+    state = sim.state(["Copy", {"id": keyboard["id"], "port": "avail"}])
+    assert "watch" in state and [v["number"] for v in state["watch"]] == [word, 1]
+
+    bank = s.ByteLaneRam(labels)
+    steps: list[s.TestStep] = []
+    for name, data in zip(labels, bank.write_u32_words([word])):
+        sim.memory_write(data, label=name, address=7)
+        steps.append(s.step.memory_write(name, words=data, address=7))
+    assert bank.read_u32(sim, 7) == word
+    steps.extend(bank.assert_u32_steps(7, word))
+    assert sim.batch([{"steps": steps}])["cases"][0]["passed"]
+```
+
+**Grid and color.** `snap_coord(value, step=10)` and `snap_point((x, y), step=10)` round to the nearest grid line, with ties away from zero. Use a positive integer step. A `Color` is an `RGB` or `RGBA` tuple or list of integer channels from 0 to 255. `color_rgba(color, alpha=255)` supplies missing alpha and preserves existing alpha. `patch.add_text(position, text, color=...)` and built-in component property edits accept either form. Text accepts transparency. Use `color_rgb(color)` to drop alpha for symbol fills, strokes and circuit labels.
+
+**Bus order.** `BusSlice(lsb, width, name=None)` and plain `(lsb, width)` pairs select contiguous fields in a 1–32 bit bus. Input list order sets the branch indices. Both helpers reject overlaps, duplicate names and out-of-range bits. Gaps produce unconnected mapping entries. `split_bus` faces east and `pack_bus` faces west by default. Both accept `alias`, `facing` and `owner`. Use the returned `BusHandle.component` with `batch.final`, and its `combined` and `branches` port references with `sheet.connect` or `patch.connect_ports`.
+
+**Named nets.** `NetDomain(patch, owner)` and `patch.net_domain(owner)` share registrations for that sheet and patch. Omit `owner` for the default sheet. Register one driver with optional `sinks=[...]` or call `sink` before `emit()`. A second driver or a conflicting declared sink width raises `ValueError` immediately. Each net accepts 1–63 sinks. Emission requests exact labels and explicit tunnel stubs in one `route_nets` operation. `summary()` reports declared width, sink fanout and requested tunnel count by name. The host resolves physical widths and existing labels. Check the route result for actual counts when terminals already share wires. The registry only tracks nets declared through this helper.
+
+**Byte addresses.** Lane 0 holds bits 7–0 and lane 3 holds bits 31–24. Pass four labels, numeric IDs or explicit `{"agent_id": ...}`, `{"id": ...}` or `{"label": ...}` selectors. Use `ByteLaneRam(labels, path=["CPU", "Memory"])` to scope reads and assertion steps to one instance. Supply that same path when writing. All four lanes use the same **word index**. `write_u32_words` returns four byte lists without editing RAM. `read_u32` checks for 8-bit RAM on each live read. `assert_u32_steps` returns four `step.assert_memory` operations. An isolated batch needs its own writes or a checkpoint.
+
+**Keyboard input.** For bindings that accept text, pass `keyboard_text("A")`, `keyboard_special("ArrowLeft")` or `keyboard_ctrl("C")` directly as the argument to `sim.plugin_action` or `step.plugin_action(key_id, "input", argument)`. Each returns a JSON string. Text requires 1–256 UTF-8 bytes without NUL. `KeyboardSpecialKey` covers Enter, Backspace, Tab, Escape, Delete, Home, End and the four Arrow keys. `KeyboardCtrlKey` accepts uppercase A–Z. The plugin determines which characters it queues.
+
+**Deployment.** `project.dependencies()` resolves all external Wasm modules across the project without starting simulation. Each `PluginDependency` gives the module `id`, `version`, `status`, `path` and sorted unique `tools` used in the project. Recorded sources with no remaining instances have an empty tool list. A loaded entry reports the resolved file. A missing or incompatible entry has status `"missing"`, an `error` and the recorded path or `None` if absent. Ship the required modules alongside the project and check resolution again after moving it.
 
 ### Preview final geometry and align by port
 

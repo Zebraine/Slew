@@ -52,7 +52,18 @@ fn standalone_guide_recipes_run_with_the_exported_sdk() {
         std::iter::once(bin_dir).chain(env::split_paths(&env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    for name in ["storage.py", "fields.py", "phase.py", "store.py"] {
+    fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/lumen-io/lumen-io.wasm"),
+        fixture.0.join("lumen-io.wasm"),
+    )
+    .unwrap();
+    for name in [
+        "storage.py",
+        "fields.py",
+        "phase.py",
+        "store.py",
+        "ergonomics.py",
+    ] {
         let marker = format!("```python\n# {name}\n");
         let (_, block) = guide
             .split_once(&marker)
