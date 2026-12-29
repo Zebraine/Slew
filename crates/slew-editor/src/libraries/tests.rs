@@ -217,3 +217,229 @@ fn shared_helper_stays_owned_until_last_detach() {
     editor.detach_library_circuit(ids[1]).unwrap();
     assert!(editor.session.project.circuit_libraries.is_empty());
 }
+
+fn wired(up: &Project) -> (Editor, Id) {
+    let mut editor = Editor::<()>::default();
+    let id = editor.import_circuit_library(source(), up, &[]).unwrap()[0];
+    let mut p = editor.session.project.clone();
+    let other = p.add("other".into()).unwrap();
+    for (owner, facing) in [
+        (p.main, slew_core::Facing::East),
+        (other, slew_core::Facing::North),
+    ] {
+        let mut instance = p.instance(id, Point::new(300, 200)).unwrap();
+        instance.facing = facing;
+        let points = instance.ports();
+        let parent = &mut p.circuit_mut(owner).unwrap().circuit;
+        parent.add_component(instance);
+        for point in points {
+            let end = point + facing.transform(Point::new(-40, 0));
+            parent.add_wire(point, end).unwrap();
+            parent.add_component(Component::new(Kind::Constant, end));
+        }
+    }
+    (Editor::new(p, Default::default()), id)
+}
+
+#[test]
+fn pull_keeps_pin_identity_and_unchanged_parent_wires() {
+    let mut up = upstream();
+    let (mut editor, id) = wired(&up);
+    let old = editor.session.project.clone();
+    assert_eq!(
+        editor
+            .preview_library_update("blocks", &up, &source().content_sha256)
+            .unwrap()
+            .status,
+        LibraryStatus::Synced
+    );
+    up.circuits[1].circuit.components[0].kind = Kind::Gate(Gate::Or);
+    let sha = "b".repeat(64);
+    let preview = editor.preview_library_update("blocks", &up, &sha).unwrap();
+    assert_eq!(preview.status, LibraryStatus::UpdateAvailable);
+    assert!(preview.interface_compatible);
+    let change = preview.circuits.iter().find(|c| c.circuit == id).unwrap();
+    assert_eq!(change.parent_contacts.len(), 6);
+    assert!(
+        change
+            .parent_contacts
+            .iter()
+            .all(|c| !c.disconnects && !c.width_mismatch && c.old_world == c.new_world)
+    );
+    assert_eq!(editor.session.project, old);
+    editor
+        .apply_library_update("blocks", &up, &sha, false)
+        .unwrap();
+    let p = &editor.session.project;
+    assert_eq!(p.circuit_libraries[0].content_sha256, sha);
+    assert_eq!(
+        p.named("Blocks::leaf").unwrap().circuit.components[0].kind,
+        Kind::Gate(Gate::Or)
+    );
+    assert_eq!(p.circuit(id), old.circuit(id));
+    assert_eq!(p.main_circuit(), old.main_circuit());
+    assert_eq!(
+        editor
+            .preview_library_update("blocks", &up, &sha)
+            .unwrap()
+            .status,
+        LibraryStatus::Synced
+    );
+    editor.undo();
+    assert_eq!(editor.session.project, old);
+    assert!(!editor.can_undo());
+}
+
+#[test]
+fn breaking_pull_matches_reordered_pins_and_projects_both_parent_orientations() {
+    let mut up = upstream();
+    let (mut editor, id) = wired(&up);
+    let old = editor.session.project.clone();
+    let main = &mut up.main_circuit_mut().circuit;
+    let gone = main.components[1].id;
+    let moved = main.components[3].id;
+    main.components[2].bits = 8;
+    main.components[2].output = true;
+    main.components[2].label = "renamed".into();
+    main.remove(&BTreeSet::from([gone]));
+    main.components.swap(1, 2);
+    let added = main.add_component(Component::new(Kind::Pin, Point::new(0, 100)));
+    main.agent_ids.items.insert(added, 333);
+    let shape = main.appearance.as_mut().unwrap();
+    shape.ports.remove(&gone);
+    shape.ports.get_mut(&moved).unwrap().x += 40;
+    shape.ports.insert(added, Point::new(200, 200));
+    let sha = "c".repeat(64);
+    let preview = editor.preview_library_update("blocks", &up, &sha).unwrap();
+    let change = preview.circuits.iter().find(|c| c.circuit == id).unwrap();
+    assert!(!change.interface_compatible);
+    assert_eq!(
+        change.removed_pins[0].source_pin_agent_id,
+        Tag::Component.encode(12)
+    );
+    assert_eq!(
+        change.added_pins[0].source_pin_agent_id,
+        Tag::Component.encode(333)
+    );
+    assert_eq!(change.changed_pins.len(), 2);
+    assert_eq!(change.changed_pins[0].new.bits, 8);
+    assert!(change.changed_pins[0].new.output);
+    assert_eq!(change.parent_contacts.len(), 8);
+    for contact in &change.parent_contacts {
+        let parent = old.circuit(contact.parent_circuit).unwrap();
+        let instance = parent.circuit.component(contact.instance).unwrap();
+        match Tag::Component.decode(&contact.source_pin_agent_id).unwrap() {
+            12 => {
+                assert!(contact.disconnects);
+                assert_eq!(contact.old_world, Some(instance.ports()[0]));
+                assert_eq!(contact.new_world, None);
+            }
+            13 => {
+                assert!(contact.width_mismatch && !contact.disconnects);
+                assert_eq!(contact.old_world, contact.new_world);
+            }
+            14 => {
+                assert!(contact.disconnects);
+                assert_eq!(contact.old_world, Some(instance.ports()[2]));
+                assert_eq!(
+                    contact.new_world,
+                    Some(instance.ports()[2] + instance.facing.transform(Point::new(40, 0)))
+                );
+            }
+            333 => {
+                assert_eq!(contact.old_world, None);
+                assert!(!contact.disconnects);
+            }
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(
+        editor.apply_library_update("blocks", &up, &sha, false),
+        Err(LibraryUpdateError::Breaking(preview))
+    );
+    assert_eq!(editor.session.project, old);
+    assert!(!editor.can_undo());
+    editor
+        .apply_library_update("blocks", &up, &sha, true)
+        .unwrap();
+    let p = &editor.session.project;
+    let d = p.circuit(id).unwrap();
+    assert_eq!(
+        d.interface_fingerprint(),
+        up.main_circuit().interface_fingerprint()
+    );
+    assert_eq!(
+        d.library_origin.as_ref().unwrap().interface_hash,
+        d.interface_fingerprint()
+    );
+    for parent in p.circuits.iter().filter(|d| !d.is_read_only()) {
+        assert_eq!(
+            parent.circuit.wires,
+            old.circuit(parent.id).unwrap().circuit.wires
+        );
+        assert_eq!(parent.circuit.components[0].interface, d.interface());
+    }
+    editor.undo();
+    assert_eq!(editor.session.project, old);
+    assert!(!editor.can_undo());
+}
+
+#[test]
+fn pull_adds_and_prunes_transitive_children_and_detects_upstream_removal() {
+    let mut up = upstream();
+    let (mut editor, id) = wired(&up);
+    let previous = editor.session.project.clone();
+    let replacement = up.add("new helper".into()).unwrap();
+    let d = up.circuit_mut(replacement).unwrap();
+    d.circuit.agent_ids.circuit = Some(7);
+    d.visibility = CircuitVisibility::Private;
+    up.main_circuit_mut().circuit.components[0].kind = Kind::Subcircuit(replacement);
+    up.refresh_interfaces(false);
+    editor
+        .apply_library_update("blocks", &up, &"e".repeat(64), false)
+        .unwrap();
+    let p = &editor.session.project;
+    assert!(p.named("Blocks::leaf").is_none());
+    assert!(p.named("Blocks::new helper").unwrap().is_transitive());
+    editor.undo();
+    assert_eq!(editor.session.project, previous);
+    up.main_circuit_mut().circuit.agent_ids.circuit = Some(100);
+    let preview = editor
+        .preview_library_update("blocks", &up, &"b".repeat(64))
+        .unwrap();
+    let removed = preview.circuits.iter().find(|c| c.circuit == id).unwrap();
+    assert!(removed.removed_upstream && removed.retained_as_local && !removed.interface_compatible);
+    editor
+        .apply_library_update("blocks", &up, &"b".repeat(64), true)
+        .unwrap();
+    assert!(!editor.session.project.circuit(id).unwrap().is_read_only());
+    assert!(editor.session.project.circuit_libraries.is_empty());
+    editor.session.project.validate().unwrap();
+}
+
+#[test]
+fn import_and_pull_reject_invalid_pin_ids_and_item_limits_before_commit() {
+    let mut up = upstream();
+    let (mut editor, _) = wired(&up);
+    let before = editor.session.project.clone();
+    let pin = up.main_circuit().circuit.components[1].id;
+    up.main_circuit_mut().circuit.agent_ids.items.remove(&pin);
+    assert!(
+        editor
+            .apply_library_update("blocks", &up, &"1".repeat(64), true)
+            .is_err()
+    );
+    let mut up = upstream();
+    for i in 0..MAX_CIRCUIT_ITEMS {
+        up.main_circuit_mut()
+            .circuit
+            .add_component(Component::new(Kind::Led, Point::new(0, i as i32 * 10)));
+    }
+    assert!(
+        editor
+            .apply_library_update("blocks", &up, &"1".repeat(64), true)
+            .is_err()
+    );
+    assert_eq!(editor.session.project, before);
+    assert!(!editor.can_undo());
+}

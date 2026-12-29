@@ -1,10 +1,12 @@
 //! Native snapshot transactions and legacy editable library groups.
+mod update;
 use crate::{EditSession, Editor, editor::ProjectObserver};
 use slew_core::{
     AgentIdKind as Tag, CircuitDefinition, CircuitLibrarySource, CircuitOrigin, Id, Kind,
     LibraryImport, MAX_CIRCUIT_ITEMS, MAX_PROJECT_ITEMS, Project,
 };
 use std::collections::{BTreeMap, BTreeSet};
+pub use update::*;
 
 #[cfg(test)]
 mod tests;
