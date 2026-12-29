@@ -31,6 +31,11 @@ Point: TypeAlias = tuple[int, int] | list[int]
 RGB: TypeAlias = tuple[int, int, int] | list[int]
 Selector: TypeAlias = int | str
 Facing: TypeAlias = Literal["east", "west", "north", "south"]
+LabelMode: TypeAlias = Literal["estimated", "measured"]
+LabelSource: TypeAlias = Literal["core_estimate", "renderer_measured"]
+LabelKind: TypeAlias = Literal["label", "text", "internal", "pla_internal", "width_caption"]
+NetSelection: TypeAlias = Literal["top10", "all"]
+NetSort: TypeAlias = Literal["span", "wire_length"]
 PortRole: TypeAlias = Literal["input", "output", "bidirectional"]
 SeedDirectionCase: TypeAlias = Literal["lowercase", "display"]
 ThemeMode: TypeAlias = Literal["light", "dark"]
@@ -217,6 +222,7 @@ class ComponentGeometry(_GeometrySource):
     kind: BuiltinKind | str
     facing: Facing
     bounds: list[list[int]]
+    label_source: LabelSource
     label_bounds: list[list[int]] | None
     visual_bounds: list[list[int]]
     visual_size: list[int]
@@ -862,14 +868,8 @@ class NetlistResult(TypedDict):
     circuits: list[CircuitNetlist]
 
 
-class _LongestNetMetricDetails(TypedDict, total=False):
-    """Indices into the sheet crossing points."""
-
-    crossing_indices: list[int]
-
-
-class LongestNetMetric(_LongestNetMetricDetails):
-    """Ranked by bounding-box span, then wire length, then ID. Fanout excludes tunnels."""
+class NetMetric(TypedDict):
+    """Physical net costs in world units. Fanout excludes tunnels."""
 
     id: int
     label: str | None
@@ -878,6 +878,12 @@ class LongestNetMetric(_LongestNetMetricDetails):
     span: int
     wire_length: int
     crossings: int
+
+
+class LongestNetMetric(NetMetric):
+    """One ranked net with indices into the full sheet crossing list."""
+
+    crossing_indices: list[int]
 
 
 class _Counts(TypedDict):
@@ -930,26 +936,77 @@ class UnconnectedPort(TypedDict):
     position: list[int]
 
 
-class _CrossingPointDetails(TypedDict, total=False):
-    """Optional net and wire pairs in segment order."""
+class CrossingLeg(TypedDict):
+    """One segment at a crossing and its definition-local physical net."""
 
-    wire_ids: list[int]
-    legs: list[JsonObject]
+    net_id: int
+    wire_id: int
 
 
-class CrossingPoint(_CrossingPointDetails):
-    """A crossing of distinct logical nets with both segment IDs in increasing order."""
+class CrossingPoint(TypedDict):
+    """Both segment IDs and their legs in increasing wire ID order."""
 
     point: list[int]
     wires: list[int]
+    wire_ids: list[int]
+    legs: list[CrossingLeg]
+
+
+class LabelItem(TypedDict):
+    """One document label and its enclosing integer world bounds."""
+
+    id: int
+    kind: str
+    object_kind: LabelKind
+    label: str
+    bounds: list[list[int]]
+
+
+class _LabelEvidence(TypedDict):
+    """The coordinate system and measurement method for label diagnostics."""
+
+    source: LabelSource
+    space: Literal["world"]
+
+
+class _MeasuredFonts(TypedDict, total=False):
+    """Only measured labels report the rendering scale and actual font families."""
+
+    scale: float
+    resolved_fonts: list[str]
+
+
+class LabelReport(_LabelEvidence, _MeasuredFonts):
+    """Document labels measured or estimated without runtime values."""
+
+    host_font_dependent: bool
+    included: list[LabelKind]
+    excluded: list[str]
+    items: list[LabelItem]
+
+
+class LabelOverlap(_LabelEvidence):
+    """Positive-area intersection of two label boxes."""
+
+    a: LabelItem
+    b: LabelItem
+    bounds: list[list[int]]
+
+
+class WireLabelCollision(_LabelEvidence, _WireEnds):
+    """Portion of a wire inside the owner's label box."""
+
+    owner: LabelItem
+    wire_id: int
+    net_id: int
 
 
 class _LayoutDiagnosticsDetails(TypedDict, total=False):
-    """Estimated label and wire intersections in world coordinates."""
+    """Present when the query includes a label mode."""
 
-    label_overlaps: list[JsonObject]
-    wire_label_collisions: list[JsonObject]
-    labels: JsonObject
+    label_overlaps: list[LabelOverlap]
+    wire_label_collisions: list[WireLabelCollision]
+    labels: LabelReport
 
 
 class LayoutDiagnostics(_LayoutDiagnosticsDetails):
@@ -963,9 +1020,9 @@ class LayoutDiagnostics(_LayoutDiagnosticsDetails):
 
 
 class _CircuitMetricsDetails(TypedDict, total=False):
-    """Complete ranked net list when requested."""
+    """Continuation token omitted on the last page."""
 
-    nets: list[LongestNetMetric]
+    next_cursor: str
 
 
 class CircuitMetrics(_Definition, _Geometry, _CircuitMetricsDetails):
@@ -974,6 +1031,8 @@ class CircuitMetrics(_Definition, _Geometry, _CircuitMetricsDetails):
     multi_endpoint_nets: int
     max_net_span: int
     bounds: list[list[int]] | None
+    nets: list[LongestNetMetric]
+    nets_total: int
     top_longest_nets: list[LongestNetMetric]
     layout: LayoutDiagnostics
 
@@ -988,9 +1047,25 @@ class MetricsTotals(_Geometry):
     unconnected_ports: int
 
 
+class _MetricsOptions(TypedDict, total=False):
+    """Label analysis and per-sheet pagination when selected."""
+
+    labels: LabelMode
+    net_limit: int
+    net_cursor: str
+
+
+class MetricsQuery(_MetricsOptions):
+    """Effective selection and ranking, including protocol defaults."""
+
+    nets: NetSelection
+    sort: NetSort
+
+
 class MetricsResult(TypedDict):
     """Compare totals and per-sheet wiring costs across placement or routing policies."""
 
+    query: MetricsQuery
     circuits: list[CircuitMetrics]
     totals: MetricsTotals
 
@@ -1064,7 +1139,7 @@ class RouteExplanation(AttemptEvidence):
     reversed: bool
     tunnel_trigger: str | None
     mode: str
-    measured: LongestNetMetric | None
+    measured: NetMetric | None
     wire_ids: list[int]
     hard_limits: HardLimits | None
 
@@ -2255,17 +2330,17 @@ class FinalComponent(_FinalStatus, total=False):
     ports: list[PortSnapshot]
 
 
-class _CheckInspection(TypedDict, total=False):
-    """Definition check on the disposable plan or patch candidate."""
+class _CandidateInspections(TypedDict, total=False):
+    """Default inspections on the disposable plan or patch candidate."""
 
     check: CheckResult
+    metrics: MetricsResult
 
 
-class _Inspections(_CheckInspection, total=False):
+class _Inspections(_CandidateInspections, total=False):
     """Optional projections from the same normalized candidate."""
 
     diff: PatchDiff
-    metrics: MetricsResult
     netlist: NetlistResult
     final: list[FinalSheet]
     moved: list[MoveDestination]
@@ -2434,7 +2509,7 @@ class _ResolvedCut(TypedDict, total=False):
     resolved_op: ExtractSubcircuitOp | AutoPartitionOp
 
 
-class PlanResult(_Baseline, _ResolvedCut, _CheckInspection):
+class PlanResult(_Baseline, _ResolvedCut, _CandidateInspections):
     """Read-only proposal with a revision for explicit replay."""
 
     base_revision: int
@@ -3520,11 +3595,19 @@ class Client(AbstractContextManager["Client"]):
         facing: Facing | None = None,
         wasm: File | None = None,
         tool: str | None = None,
+        labels: LabelMode = "estimated",
     ) -> ComponentGeometry:
         """Measure a built-in kind or a wasm/tool pair before placement. Plugin values are strings."""
         return self._geometry(
-            kind=kind, properties=properties, facing=facing, wasm=wasm, tool=tool
+            kind=kind,
+            properties=properties,
+            facing=facing,
+            wasm=wasm,
+            tool=tool,
+            labels=labels,
         )
+
+    geometry = component_geometry
 
     def _geometry(
         self, *, properties: Mapping[str, object] | None, **selectors: object
@@ -3640,6 +3723,7 @@ class Project(AbstractContextManager["Project"]):
         facing: Facing | None = None,
         wasm: File | None = None,
         tool: str | None = None,
+        labels: LabelMode = "estimated",
     ) -> ComponentGeometry:
         """Measure a built-in, a Wasm tool or the current symbol of a circuit by ID or name."""
         return self.client._geometry(
@@ -3650,7 +3734,10 @@ class Project(AbstractContextManager["Project"]):
             facing=facing,
             wasm=wasm,
             tool=tool,
+            labels=labels,
         )
+
+    geometry = component_geometry
 
     def snapshot(
         self, circuit: Selector | None = None, *, fields: Sequence[str] | None = None
@@ -3685,16 +3772,25 @@ class Project(AbstractContextManager["Project"]):
         self,
         circuit: Selector | None = None,
         *,
-        labels: Literal["estimated"] | None = None,
-        nets: Literal["top10", "all"] | None = None,
-        sort: Literal["span", "wire_length"] | None = None,
+        labels: LabelMode | None = None,
+        nets: NetSelection = "all",
+        sort: NetSort = "wire_length",
+        net_limit: int | None = None,
+        net_cursor: str | None = None,
     ) -> MetricsResult:
-        """Measure wiring and inspect layout for one circuit or all definitions."""
+        """Rank each sheet's nets. Continue with a circuit and its next_cursor."""
         return cast(
             MetricsResult,
             self.call(
                 "project_metrics",
-                **_supplied(circuit=circuit, labels=labels, nets=nets, sort=sort),
+                nets=nets,
+                sort=sort,
+                **_supplied(
+                    circuit=circuit,
+                    labels=labels,
+                    net_limit=net_limit,
+                    net_cursor=net_cursor,
+                ),
             ),
         )
 
@@ -3790,7 +3886,7 @@ class Project(AbstractContextManager["Project"]):
         *,
         after: PatchBuilder | Sequence[PatchOp] = (),
         guard: Guard | None = None,
-        inspect: Sequence[Literal["check"]] | None = None,
+        inspect: Sequence[Literal["check", "metrics"]] | None = None,
     ) -> PlanResult:
         """Review an operation after a disposable prefix. Check session_id and replay with guard.revision set to base_revision."""
         return cast(

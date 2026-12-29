@@ -1245,6 +1245,39 @@ with s.managed() as ctx,ctx.client.create("review.lrs") as p:
 }
 
 #[test]
+fn w7_managed_sdk_measures_geometry_and_continues_rankings() {
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("label_metrics.py"),r#"
+import slew as s
+with s.managed() as ctx, ctx.client.create("labels.lrs",id_seed="labels") as p:
+    props={"text":"WWWWWW\n引脚","valign":"center"}
+    geom=ctx.client.geometry("Text",properties=props,labels="measured")
+    assert geom==p.component_geometry("Text",properties=props,labels="measured")
+    assert geom["label_source"]=="renderer_measured"
+    assert p.geometry("Text",properties=props)["label_source"]=="core_estimate"
+    prefix=s.PatchBuilder()
+    sheet=s.CircuitBuilder(prefix,1)
+    sheet.add("Text",(0,0),props=props)
+    sheet.add("Pin",(100,200),label="A")
+    sheet.add("Pin",(400,200),label="B")
+    prefix.reset_appearance(1)
+    op=prefix.pop_plan()
+    candidate=p.plan(op,after=prefix,inspect=["metrics"])["metrics"]
+    assert p.metrics()["totals"]["components"]==0
+    result=p.patch(prefix.ops+(op,),inspect=["metrics"])
+    assert candidate==result["metrics"]==p.metrics()
+    assert candidate["query"]=={"nets":"all","sort":"wire_length"}
+    first=p.metrics(1,net_limit=1,labels="measured",nets="top10",sort="span")["circuits"][0]
+    assert first["layout"]["labels"]["items"][0]["bounds"]==geom["label_bounds"]
+    second=p.metrics(1,net_cursor=first["next_cursor"],labels="measured",nets="top10",sort="span")["circuits"][0]
+    assert "next_cursor" not in second and first["nets_total"]==2
+    assert first["nets"]+second["nets"]==p.metrics(1,sort="span")["circuits"][0]["nets"]
+"#).unwrap();
+    let reply = fixture.run(&["run", "label_metrics.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+#[test]
 fn authoring_proposals() {
     let fixture = Fixture::new();
     fs::write(
@@ -1885,6 +1918,33 @@ p.reset_appearance(1)
 infer:s.PlanOp={"op":"auto_partition","circuit":1,"appearance":{"kind":"default"},"eligibility":{"include":[{"id":1}],"exclude_kinds":["Button"]},"policy":{"subcircuits":{"max_external_ports":2}}}
 manual:s.PatchOp={"op":"auto_partition","circuit":1,"groups":[{"name":"A","components":[{"id":1}],"appearance":{}}]}
 p.extract_subcircuit("Box",[{"id":2}],appearance={"kind":"default"},boundaries=[{"endpoint":{"id":1,"port":0},"bits":1,"output":True}])
+def layout(project:s.Project,client:s.Client)->None:
+    mode:s.LabelMode="measured"
+    geom:s.ComponentGeometry=client.geometry("Text",labels=mode)
+    source:s.LabelSource=project.geometry(circuit=1,labels="estimated")["label_source"]
+    metrics:s.MetricsResult=project.metrics(1,nets="all",sort="wire_length",labels=mode,net_limit=3)
+    query:s.MetricsQuery=metrics["query"]
+    sort:s.NetSort=query["sort"]
+    nets:s.NetSelection=query["nets"]
+    circuit:s.CircuitMetrics=metrics["circuits"][0]
+    ids:list[int]=circuit["nets"][0]["crossing_indices"]
+    if "next_cursor" in circuit:
+        page=project.metrics(1,net_cursor=circuit["next_cursor"],labels=mode)
+    report:s.LayoutDiagnostics=circuit["layout"]
+    leg:s.CrossingLeg=report["crossing_points"][0]["legs"][0]
+    if "labels" in report:
+        labels:s.LabelReport=report["labels"]
+        owner:s.LabelItem=labels["items"][0]
+        if "resolved_fonts" in labels:
+            families:list[str]=labels["resolved_fonts"]
+    if "wire_label_collisions" in report:
+        clipped:s.WireLabelCollision=report["wire_label_collisions"][0]
+        start:list[int]=clipped["from"]
+    if "label_overlaps" in report:
+        overlap:s.LabelOverlap=report["label_overlaps"][0]
+    plan=project.plan(regen,inspect=["metrics"])
+    if "metrics" in plan:
+        count:int=plan["metrics"]["circuits"][0]["nets_total"]
 def electrical(project:s.Project,output:s.DriverWitness)->None:
     summary:s.CheckResult=project.check(circuit=1,scope="hierarchy",detail="all")
     planned=project.plan(regen,inspect=["check"])
@@ -1948,6 +2008,18 @@ if "diff" in result:
 "#;
     let negative = r#"import slew as s
 p=s.PatchBuilder()
+def bad_sort(p:s.Project)->None: p.metrics(sort="length")
+def bad_nets(p:s.Project)->None: p.metrics(nets="top")
+def bad_labels(p:s.Project)->None: p.metrics(labels="exact")
+def bad_geom(c:s.Client)->None: c.geometry("Pin",labels="ink")
+def bad_limit(p:s.Project)->None: p.metrics(net_limit="1")
+def bad_cursor(p:s.Project)->None: p.metrics(net_cursor=1)
+def bad_leg(point:s.CrossingPoint)->str: return point["legs"][0]["net_id"]
+def bad_wire(c:s.WireLabelCollision)->str: return c["from"][0]
+def bad_source(g:s.ComponentGeometry)->s.LabelMode: return g["label_source"]
+def bad_box(overlap:s.LabelOverlap)->str: return overlap["a"]["bounds"][0][0]
+def bad_report(report:s.LabelReport)->int: return report["items"][0]["kind"]
+def bad_query(r:s.MetricsResult)->int: return r["query"]["sort"]
 bad_scope:s.CheckScope="all"
 bad_detail:s.CheckDetail="nets"
 def plan_inspect(project:s.Project,op:s.PlanOp)->None: project.plan(op,inspect=["bogus"])
