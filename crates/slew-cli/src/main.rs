@@ -216,9 +216,9 @@ fn render(service: &mut Service, args: &ArgMatches) -> Result<Value> {
             fields[key] = if key == "zoom" { value / 100. } else { value }.into();
         }
     }
-    for key in ["focus", "overlays"] {
+    for key in ["focus", "overlays", "memory-views"] {
         if let Some(value) = args.get_one::<String>(key) {
-            fields[key] = io::json_option(value)?;
+            fields[key.replace('-', "_")] = io::json_option(value)?;
         }
     }
     let request = Request::from_arguments("project_render", fields)?;

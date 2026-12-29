@@ -391,6 +391,7 @@ fn render() -> Command {
     .arg(flag("no-grid", "Hide the background grid"))
     .arg(option("focus", "JSON", "Frame components, endpoints, a world region or diagnostics before padding").conflicts_with("appearance"))
     .arg(option("overlays", "JSON", "Show layout or electrical diagnostics, highlight_components, highlight_nets or highlight_boxes").conflicts_with("appearance"))
+    .arg(option("memory-views", "JSON", "Show eight words per RAM from a chosen address with --simulate or --ticks").conflicts_with("appearance"))
     .arg(flag("simulate", "Show live signals and plugin displays"))
     .arg(
         option(

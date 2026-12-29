@@ -3174,3 +3174,45 @@ with s.managed() as ctx, ctx.client.create("guides.lrs") as project:
     let result = fixture.run(&["run", "guides.py"]);
     assert_eq!(result["ok"], true, "{result}");
 }
+
+#[test]
+fn b3_shell_and_sdk_use_the_same_live_ram_view() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("bank.lrs"),
+        super::memory_project::memory_project(),
+    )
+    .unwrap();
+    let args = [
+        "render",
+        "bank.lrs",
+        "--circuit",
+        "Bank",
+        "--output",
+        "bank.png",
+        "--memory-views",
+        r#"[{"target":{"id":1},"address":5}]"#,
+    ];
+    assert_eq!(fixture.run(&args)["error"]["code"], "invalid_arguments");
+    let image = fixture.run(&[&args[..], &["--simulate"]].concat());
+    assert_eq!(image["ok"], true, "{image}");
+    fs::write(
+        fixture.0.join("bank.py"),
+        r#"
+import slew as s
+with s.managed() as ctx, ctx.client.open("bank.lrs") as project:
+    project.simulation.open("Bank")
+    plain = project.render("plain.png")
+    frame = project.render("sdk.png", memory_views=[{"target":{"id":1},"address":5}])
+    assert plain["sha256"] != frame["sha256"]
+    print(frame["sha256"])
+"#,
+    )
+    .unwrap();
+    let result = fixture.run(&["run", "bank.py"]);
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(
+        result["data"]["stdout"].as_str().unwrap().trim(),
+        image["data"]["sha256"]
+    );
+}
