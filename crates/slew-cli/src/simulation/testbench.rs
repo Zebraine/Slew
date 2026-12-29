@@ -530,7 +530,6 @@ impl Bench<'_> {
             } => {
                 rt.plugin_action(
                     self.project,
-                    self.session,
                     Reference::Id(root_id(&target)?),
                     action,
                     argument,

@@ -273,7 +273,9 @@ impl Runtime {
         if let Some(trace) = trace {
             data["trace"] = trace.project();
         }
-        if request.include_state || fault.is_some() {
+        if request.include_state
+            || fault.is_some_and(|f| !matches!(f.reason, super::FaultReason::Plugin))
+        {
             let selected = match request.state_scope.unwrap_or_default() {
                 StateScope::Root => Scope::root(project, &self.sim),
                 StateScope::Selected => scope.clone(),
@@ -293,6 +295,9 @@ impl Runtime {
                 _ => "invalid_state",
             };
             let mut error = Error::new(code, &fault.message);
+            if code == "plugin_error" {
+                self.attach_recovery(&mut data);
+            }
             error.details = data;
             return Err(error);
         }

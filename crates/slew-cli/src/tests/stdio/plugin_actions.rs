@@ -172,11 +172,11 @@ fn root_plugin_actions_report_execution_errors() {
             json!({"id":1,"agent_id":"c-00000000000000000000000000000042","action":"write"}),
             Some("invalid_arguments"),
         ),
-        // The ABI receives an empty string for an omitted argument. The course plugin rejects it at execution.
+        // The optional NonEmpty constraint rejects an omitted argument before execution.
         (
             "simulation_plugin_action",
             json!({"id":1,"action":"write"}),
-            Some("plugin_error"),
+            Some("invalid_argument"),
         ),
         ("simulation_reset", json!({}), None),
     ] {

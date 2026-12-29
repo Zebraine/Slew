@@ -306,3 +306,59 @@ fn w8_cursor_binds_session_generation_scope_filter_and_offset() {
         );
     }
 }
+
+#[test]
+fn catalog_validator_rejects_invalid_bytes_before_guest_execution() {
+    let (source, tool) = super::super::action_project::plugin_tool("lumen-io", "ext_keyboard");
+    let mut project = slew_core::Project::default();
+    let mut service = crate::Service::default();
+    let catalog = service
+        .call(crate::Request::ComponentCatalog {
+            kind: None,
+            compact: false,
+            wasm: Some(source.path.clone().into()),
+        })
+        .unwrap();
+    let keyboard = catalog["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "ext_keyboard")
+        .unwrap();
+    assert_eq!(
+        keyboard["actions"][1]["validator"],
+        json!({"type":"hex_bytes","max_bytes":255,"allow_whitespace":true})
+    );
+    assert!(
+        keyboard["registers"][0]["side_effects"]
+            .as_str()
+            .unwrap()
+            .contains("pop")
+    );
+    project.plugin_sources.push(source);
+    let id = project
+        .main_circuit_mut()
+        .circuit
+        .add_component(slew_core::Component::from_plugin(
+            tool,
+            slew_core::Point::ZERO,
+        ));
+    let mut s = session(&native(project));
+    let before = s.state();
+    let command = |arg: &str| json!({"id":id,"action":"keys_hex","argument":arg});
+    for arg in ["zz", "F", &"AA".repeat(256)] {
+        let e = s
+            .call("simulation_plugin_action", command(arg))
+            .unwrap_err();
+        assert_eq!(e.code, "invalid_argument");
+        assert_eq!(e.details["field_path"], "argument");
+        assert_eq!(e.details["enabled"], true);
+        assert_eq!(e.details.get("fault"), Some(&Value::Null));
+        assert_eq!(s.state(), before);
+    }
+    let valid = s.act("simulation_plugin_action", command("41 0A"));
+    for k in ["enabled", "fault", "pending_count", "settled"] {
+        assert_eq!(valid.get(k), valid["state"].get(k));
+    }
+    assert_eq!(valid["enabled"], true);
+}

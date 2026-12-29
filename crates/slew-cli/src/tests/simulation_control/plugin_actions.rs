@@ -207,7 +207,15 @@ fn w8_paused_actions_keep_outputs_pending_and_guest_errors_can_be_reset() {
     assert_eq!(error.code, "plugin_error");
     assert!(error.message.contains("1–31"), "{}", error.message);
     let failed = s.state();
-    assert_eq!(failed, error.details["state"]);
+    assert!(error.details.get("state").is_none());
+    assert_eq!(
+        error.details["recovery_hints"],
+        json!(["restore_checkpoint", "reset_then_settle_or_enable"])
+    );
+    for k in ["enabled", "pending_count", "settled"] {
+        assert_eq!(error.details[k], failed[k]);
+    }
+    assert!(error.details.to_string().len() < 2048);
     assert_eq!(failed["fault"]["reason"], "plugin");
     assert_eq!(failed["fault"]["component"], rf["id"]);
     assert_eq!(failed["fault"], error.details["fault"]);
@@ -239,6 +247,10 @@ fn w8_paused_actions_keep_outputs_pending_and_guest_errors_can_be_reset() {
     assert_eq!(s.state(), failed);
     let reset = s.act("simulation_reset", json!({}));
     assert!(reset["state"].get("fault") == Some(&Value::Null));
+    for k in ["enabled", "fault", "pending_count", "settled"] {
+        assert_eq!(reset.get(k), reset["state"].get(k));
+    }
+    assert_eq!(reset["enabled"], false);
     assert_eq!(reset["state"]["probes"][0]["value"]["number"], 0);
     s.act("simulation_set_enabled", json!({"enabled":true}));
     let repaired = s.act("simulation_plugin_action", write("1 ABC"));

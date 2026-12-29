@@ -177,7 +177,6 @@ impl Runtime {
     pub(super) fn plugin_action(
         &mut self,
         project: &Project,
-        session: &str,
         target: Reference,
         action: String,
         argument: String,
@@ -207,21 +206,39 @@ impl Runtime {
             .ok_or_else(|| {
                 Error::new("invalid_action", "The tool does not declare this action.")
             })?;
-        if argument.len() > 1024 || (declared.argument.is_none() && !argument.is_empty()) {
-            return Err(Error::new(
-                "invalid_argument",
-                if declared.argument.is_none() {
-                    "This action accepts only an empty argument."
-                } else {
-                    "Action arguments must fit in 1024 UTF-8 bytes."
-                },
+        let invalid_argument = |message: String| {
+            let mut e = Error::new("invalid_argument", message);
+            e.details["field_path"] = "argument".into();
+            self.attach_status(&mut e.details);
+            e
+        };
+        if argument.len() > 1024 {
+            return Err(invalid_argument(
+                "Action arguments must fit in 1024 UTF-8 bytes.".into(),
             ));
+        }
+        if declared.argument.is_none() && !argument.is_empty() {
+            return Err(invalid_argument(
+                "This action accepts only an empty argument.".into(),
+            ));
+        }
+        if let Some(validator) = self
+            .template
+            .registry
+            .catalog_meta(definition)
+            .and_then(|tool| tool.actions.iter().find(|a| a.action_id == action))
+            .and_then(|a| a.validator.as_ref())
+        {
+            validator
+                .validate_argument(&argument)
+                .map_err(invalid_argument)?;
         }
         // An unavailable module has a saved tool definition, but no executable instance.
         let root = self.sim.view(&[]).ok_or_else(invalid_target)?;
         if let Some((_, reason)) = root.plugin_errors().find(|(component, _)| *component == id) {
             let mut error = Error::new("plugin_error", reason);
             self.attach_progress(&mut error.details);
+            self.attach_recovery(&mut error.details);
             error.details["fault"] = json!(super::RuntimeFault::plugin(vec![], id, reason));
             self.attach_fault_capture(&mut error.details);
             return Err(error);
@@ -232,7 +249,7 @@ impl Runtime {
             .keyboard(definition)
             .filter(|binding| binding.action == action)
         {
-            keyboard_argument(&argument, binding)?
+            keyboard_argument(&argument, binding).map_err(|e| invalid_argument(e.message))?
         } else {
             argument
         };
@@ -253,8 +270,7 @@ impl Runtime {
             let mut error = Error::new("plugin_error", reason);
             self.account()?;
             self.attach_progress(&mut error.details);
-            error.details["state"] = self.state(project, session);
-            self.attach_capture(&mut error.details["state"]);
+            self.attach_recovery(&mut error.details);
             return Err(error);
         }
         Ok(changed || propagate)
@@ -287,7 +303,7 @@ impl Runtime {
                 argument,
             } => (
                 "plugin_action",
-                self.plugin_action(project, session, target, action, argument)?,
+                self.plugin_action(project, target, action, argument)?,
             ),
             Action::SetInput(target, input) => (
                 "set_input",
@@ -339,6 +355,7 @@ impl Runtime {
         }
         let mut result =
             json!({"session_id":session, "action":name, "changed":changed, "state":state});
+        self.attach_status(&mut result);
         if let Some(reason) = reason {
             result["reason"] = reason.into();
         }

@@ -138,6 +138,18 @@ impl Progress {
 }
 
 impl Runtime {
+    pub(super) fn attach_status(&self, data: &mut Value) {
+        data["enabled"] = self.sim.enabled().into();
+        data["pending_count"] = self.sim.pending_count().into();
+        data["settled"] = self.sim.is_settled().into();
+        data["fault"] = json!(self.progress.fault);
+    }
+
+    pub(super) fn attach_recovery(&self, data: &mut Value) {
+        self.attach_status(data);
+        data["recovery_hints"] = json!(["restore_checkpoint", "reset_then_settle_or_enable"]);
+    }
+
     pub(super) fn attach_progress(&self, data: &mut Value) {
         self.attach_outcome(data, true);
         if self.progress.fault.is_some() {

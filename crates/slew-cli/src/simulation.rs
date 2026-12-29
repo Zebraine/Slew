@@ -314,7 +314,7 @@ impl Runtime {
     ) -> Value {
         let sim = &self.sim;
         let mut data = json!({"session_id":session,"main":project.main,"root":self.root_info(project),"enabled":sim.enabled(),"limited":sim.limited(),
-            "steps":sim.steps() - self.step_origin,"ticks":sim.ticks(),"pending_count":sim.pending_count(),
+            "steps":sim.steps() - self.step_origin,"ticks":sim.ticks(),"pending_count":sim.pending_count(),"settled":sim.is_settled(),
             "diagnostics":self.diagnostics(&scope.path)});
         self.attach_outcome(&mut data, false);
         scope.describe(&mut data);
@@ -386,7 +386,7 @@ impl Runtime {
         }
         let diagnostics = self.diagnostics(&scope.path);
         let mut data = json!({"session_id":session,"main":project.main,"root":self.root_info(project),"enabled":sim.enabled(),"limited":sim.limited(),"steps":sim.steps() - self.step_origin,"ticks":sim.ticks(),
-        "pending_count":sim.pending_count(),"components":components,"wires":wires,"pins":pins,"probes":probes,"inputs":inputs,"diagnostics":diagnostics,"plugins":self.template.plugins});
+        "pending_count":sim.pending_count(),"settled":sim.is_settled(),"components":components,"wires":wires,"pins":pins,"probes":probes,"inputs":inputs,"diagnostics":diagnostics,"plugins":self.template.plugins});
         scope.describe(&mut data);
         self.attach_outcome(&mut data, false);
         data

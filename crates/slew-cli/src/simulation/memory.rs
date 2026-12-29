@@ -228,7 +228,11 @@ impl Runtime {
                 &fault.message,
             );
             self.attach_progress(&mut error.details);
-            error.details["state"] = self.state(project, session);
+            if error.code == "plugin_error" {
+                self.attach_recovery(&mut error.details);
+            } else {
+                error.details["state"] = self.state(project, session);
+            }
             return Err(error);
         }
         let mut data = scope.describe_component(c);
