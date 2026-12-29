@@ -136,9 +136,9 @@ fn invalid_snapshot_references_never_open_or_save() {
                 .as_mut()
                 .unwrap(),
         );
-        let mut bad = limits::Output(valid[..6].to_vec(), None);
+        let mut bad = limits::Output::native(valid[..6].to_vec());
         cbor::encode(&mut bad, &dto).unwrap();
-        assert!(parse_native(&bad.0).is_err());
+        assert!(parse_native(&bad.bytes).is_err());
     }
     let mut dto = cbor::document(&valid).unwrap();
     dto.main = dto.circuits[0].agent_id.clone();
@@ -149,9 +149,9 @@ fn invalid_snapshot_references_never_open_or_save() {
         .as_mut()
         .unwrap()
         .transitive = false;
-    let mut bad = limits::Output(valid[..6].to_vec(), None);
+    let mut bad = limits::Output::native(valid[..6].to_vec());
     cbor::encode(&mut bad, &dto).unwrap();
-    assert!(parse_native(&bad.0).unwrap_err().0.contains("main"));
+    assert!(parse_native(&bad.bytes).unwrap_err().0.contains("main"));
     let mut p = p;
     p.main = p.named("helper").unwrap().id;
     assert!(serialize_native(&p).unwrap_err().0.contains("main"));
@@ -569,9 +569,9 @@ fn binary_header_versions_keys_types_and_limits_are_checked_before_open() {
         (4, json!(dto.plugin_sources)),
     ]);
     let open = |fields: &BTreeMap<u8, serde_json::Value>| {
-        let mut output = limits::Output(header.to_vec(), None);
+        let mut output = limits::Output::native(header.to_vec());
         cbor::encode(&mut output, fields).unwrap();
-        parse_native(&output.0)
+        parse_native(&output.bytes)
     };
     assert_eq!(open(&fields).unwrap(), p);
     for (key, value) in [

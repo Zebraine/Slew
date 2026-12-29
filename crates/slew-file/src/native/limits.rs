@@ -105,17 +105,35 @@ impl<'de> Visitor<'de> for Node<'_> {
     }
 }
 
-/// Bound native output while encoding.
+/// Bound the entire framed file while encoding.
 #[derive(Default)]
-pub(super) struct Output(pub(super) Vec<u8>, pub(super) Option<usize>);
+pub(super) struct Output {
+    pub(super) bytes: Vec<u8>,
+    pub(super) overflow: Option<usize>,
+    pub(super) bundle: bool,
+}
 impl Output {
+    pub(super) fn native(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            ..Self::default()
+        }
+    }
     #[inline(always)]
     pub(super) fn append(&mut self, buf: &[u8]) -> std::result::Result<(), Box<Error>> {
-        if buf.len() > super::MAX_BYTES - self.0.len() {
-            self.1 = Some(self.0.len() + buf.len());
-            return Err(Box::new(Error("Native project exceeds 8 MiB".into())));
+        let (limit, reason) = if self.bundle {
+            (
+                crate::bundle::MAX_BUNDLE_BYTES,
+                "Portable bundle exceeds 64 MiB",
+            )
+        } else {
+            (super::MAX_BYTES, "Native project exceeds 8 MiB")
+        };
+        if buf.len() > limit.saturating_sub(self.bytes.len()) {
+            self.overflow = Some(self.bytes.len() + buf.len());
+            return Err(Box::new(Error(reason.into())));
         }
-        self.0.extend_from_slice(buf);
+        self.bytes.extend_from_slice(buf);
         Ok(())
     }
 }

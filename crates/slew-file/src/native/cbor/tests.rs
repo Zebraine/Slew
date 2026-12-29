@@ -22,11 +22,11 @@ fn native_versions_require_matching_headers_and_exact_library_fields() {
                 8 => dto.circuits[0].library_origin = v1.then_some(None),
                 _ => unreachable!(),
             }
-            let mut out = limits::Output(Vec::from(*MAGIC), None);
-            out.0.extend_from_slice(&version.to_be_bytes());
+            let mut out = limits::Output::native(Vec::from(*MAGIC));
+            out.bytes.extend_from_slice(&version.to_be_bytes());
             encode(&mut out, &dto).unwrap();
             assert!(
-                parse_native(&out.0)
+                parse_native(&out.bytes)
                     .unwrap_err()
                     .0
                     .contains("Library fields")
@@ -43,7 +43,7 @@ fn native_versions_require_matching_headers_and_exact_library_fields() {
 fn bytes(value: &impl Serialize) -> Vec<u8> {
     let mut out = limits::Output::default();
     encode(&mut out, value).unwrap();
-    out.0
+    out.bytes
 }
 
 fn fixture<T: Serialize + for<'de> Deserialize<'de> + std::fmt::Debug + PartialEq>(
@@ -224,11 +224,11 @@ fn encoder_rejects_unsupported_types_and_bounds_the_entire_output() {
     assert!(ser::Encoder(&mut out).serialize_map(None).is_err());
     assert!(encode(&mut out, &1.0f32).is_err());
     assert!(encode(&mut out, &1.0f64).is_err());
-    assert!(out.0.is_empty());
-    out.0.resize(MAX_BYTES - 1, 0);
+    assert!(out.bytes.is_empty());
+    out.bytes.resize(MAX_BYTES - 1, 0);
     encode(&mut out, &false).unwrap();
     assert!(encode(&mut out, &true).unwrap_err().0.contains("8 MiB"));
-    assert_eq!(out.0.len(), MAX_BYTES);
+    assert_eq!(out.bytes.len(), MAX_BYTES);
 }
 
 #[test]

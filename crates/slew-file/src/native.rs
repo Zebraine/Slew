@@ -1,6 +1,6 @@
 //! Versioned native document. Local IDs and derived interfaces never cross this boundary.
 mod binary;
-mod cbor;
+pub(crate) mod cbor;
 mod component;
 mod limits;
 #[cfg(feature = "codec-study")]
@@ -443,7 +443,7 @@ pub fn diagnostic_json(project: &Project) -> Result<Vec<u8>> {
     let mut out = limits::Output::default();
     serde_json::to_writer_pretty(&mut out, &Native::encode(project)?)
         .map_err(|e| Error(format!("Cannot write JSON diagnostic: {e}")))?;
-    Ok(out.0)
+    Ok(out.bytes)
 }
 
 mod identities;

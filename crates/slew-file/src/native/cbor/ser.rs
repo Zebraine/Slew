@@ -104,8 +104,14 @@ impl<'a> Serializer for Encoder<'a> {
         self.head(3, v.len() as u64)?;
         self.0.append(v.as_bytes())
     }
-    fn serialize_bytes(self, _: &[u8]) -> Result<()> {
-        Err(invalid("CBOR byte strings are unsupported"))
+    fn serialize_bytes(mut self, bytes: &[u8]) -> Result<()> {
+        if !self.0.bundle {
+            return Err(invalid(
+                "CBOR byte strings are unsupported in native projects",
+            ));
+        }
+        self.head(2, bytes.len() as u64)?;
+        self.0.append(bytes)
     }
     fn serialize_none(self) -> Result<()> {
         self.serialize_unit()

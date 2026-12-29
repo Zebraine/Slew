@@ -78,7 +78,7 @@ pub fn report(p: &Project, runs: usize) -> Result<Value> {
         |n| {
             let mut out = limits::Output::default();
             cbor::encode(&mut out, n).unwrap();
-            out.0
+            out.bytes
         },
         |b| cbor::decode(b).unwrap(),
         Native::decode,
@@ -109,8 +109,8 @@ pub fn report(p: &Project, runs: usize) -> Result<Value> {
         || {
             let mut out = limits::Output::default();
             serde_json::to_writer(&mut out, &make(p)).unwrap();
-            limits::check(&out.0).unwrap();
-            out.0
+            limits::check(&out.bytes).unwrap();
+            out.bytes
         },
         runs,
     );

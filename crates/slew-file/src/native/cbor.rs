@@ -61,24 +61,34 @@ pub fn serialize_native_with(
 ) -> Result<Vec<u8>> {
     let dto = Native::encode_with(project, context)?;
     context.at(None, None, "native");
-    let mut output = limits::Output(Vec::from(*MAGIC), None);
-    output.0.extend_from_slice(&dto.version.to_be_bytes());
+    let mut output = limits::Output::native(Vec::from(*MAGIC));
+    output.bytes.extend_from_slice(&dto.version.to_be_bytes());
     encode(&mut output, &dto).map_err(|e| {
-        if let Some(actual) = output.1 {
+        if let Some(actual) = output.overflow {
             context.limit("native.bytes", actual, MAX_BYTES);
         }
         Error(format!("Cannot encode .lrs: {e}"))
     })?;
-    check_with(&output.0[HEADER_LEN..], context)?;
-    Ok(output.0)
+    check_with(&output.bytes[HEADER_LEN..], context)?;
+    Ok(output.bytes)
 }
 
 pub(super) fn encode(output: &mut limits::Output, value: &impl Serialize) -> Result<()> {
     value.serialize(ser::Encoder(output)).map_err(|e| *e)
 }
 
+pub(crate) fn encode_bundle(header: &[u8], value: &impl Serialize) -> Result<Vec<u8>> {
+    let mut output = limits::Output {
+        bytes: header.to_vec(),
+        bundle: true,
+        overflow: None,
+    };
+    encode(&mut output, value)?;
+    Ok(output.bytes)
+}
+
 // Only for preflighted payloads and the study's own in-memory buffers.
-pub(super) fn decode<'de, T: Deserialize<'de>>(payload: &'de [u8]) -> Result<T> {
+pub(crate) fn decode<'de, T: Deserialize<'de>>(payload: &'de [u8]) -> Result<T> {
     let mut input = Input { bytes: payload };
     let value = T::deserialize(&mut input).map_err(|e| *e)?;
     input.end()?;
@@ -102,13 +112,13 @@ fn check_with(payload: &[u8], context: &mut slew_core::ValidationContext) -> Res
 }
 
 // Share the definite-length head and string readers between both passes.
-struct Input<'a> {
-    bytes: &'a [u8],
+pub(crate) struct Input<'a> {
+    pub(crate) bytes: &'a [u8],
 }
 impl<'a> Input<'a> {
-    fn end(self) -> Result<()> {
+    pub(crate) fn end(self) -> Result<()> {
         if !self.bytes.is_empty() {
-            return Err(Error("Trailing data in native project".into()));
+            return Err(Error("Trailing data in CBOR payload".into()));
         }
         Ok(())
     }
@@ -122,7 +132,7 @@ impl<'a> Input<'a> {
     }
 
     #[inline]
-    fn head(&mut self) -> Result<(u8, u64)> {
+    pub(crate) fn head(&mut self) -> Result<(u8, u64)> {
         let [first] = self.take()?;
         if first >> 5 == 7 && !matches!(first, 0xf4..=0xf6) {
             return Err(Error("Unsupported CBOR simple value".into()));
@@ -141,9 +151,13 @@ impl<'a> Input<'a> {
         if n > limits::MAX_STRING as u64 {
             return Err(Error("CBOR string length limit exceeded".into()));
         }
+        self.slice(n)
+    }
+    pub(crate) fn slice(&mut self, n: u64) -> Result<&'a [u8]> {
+        let n = usize::try_from(n).map_err(|_| Error("CBOR length overflow".into()))?;
         let (bytes, tail) = self
             .bytes
-            .split_at_checked(n as usize)
+            .split_at_checked(n)
             .ok_or_else(|| Error("Truncated CBOR item".into()))?;
         self.bytes = tail;
         Ok(bytes)

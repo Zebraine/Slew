@@ -242,7 +242,7 @@ fn stem(path: &Path) -> Option<&str> {
     path.file_stem()?.to_str()
 }
 
-fn load(path: &Path) -> Result<(Project, String)> {
+fn load(path: &Path) -> Result<(Project, Vec<u8>)> {
     let bytes = read(path, MAX_BYTES).map_err(|e| Error(e.to_string()))?;
     let mut project = parse_native(&bytes)?;
     // External modules are relative to this library, not the consuming document.
@@ -263,11 +263,11 @@ fn load(path: &Path) -> Result<(Project, String)> {
             }
         }
     }
-    Ok((project, sha256(&bytes)))
+    Ok((project, bytes))
 }
 
 pub fn inspect_circuit_library(path: &Path) -> Result<CircuitLibrary> {
-    let (project, content_sha256) = load(path)?;
+    let (project, bytes) = load(path)?;
     let name = stem(path).ok_or_else(|| Error("Invalid library filename.".into()))?;
     let source = CircuitLibrarySource {
         id: slug(name),
@@ -277,7 +277,7 @@ pub fn inspect_circuit_library(path: &Path) -> Result<CircuitLibrary> {
             .map_err(|e| Error(e.to_string()))?
             .to_string_lossy()
             .into_owned(),
-        content_sha256,
+        content_sha256: sha256(&bytes),
     };
     source.validate().map_err(Error)?;
     let circuits = project
@@ -320,15 +320,26 @@ pub fn resolve_circuit_library(
     source: &CircuitLibrarySource,
     paths: &LibrarySearchPaths,
 ) -> std::result::Result<ResolvedCircuitLibrary, Offline> {
+    resolve_circuit_file(source, paths).map(|(hit, _)| hit)
+}
+
+/// Retain the exact bytes used for resolution when exporting a locked source.
+pub(crate) fn resolve_circuit_file(
+    source: &CircuitLibrarySource,
+    paths: &LibrarySearchPaths,
+) -> std::result::Result<(ResolvedCircuitLibrary, Vec<u8>), Offline> {
     source.validate().map_err(|_| Offline)?;
     let probe = |path: PathBuf, tier| {
-        let (project, sha256) = load(&path).ok()?;
-        Some(ResolvedCircuitLibrary {
-            path,
-            tier,
-            sha256,
-            project,
-        })
+        let (project, bytes) = load(&path).ok()?;
+        Some((
+            ResolvedCircuitLibrary {
+                path,
+                tier,
+                sha256: sha256(&bytes),
+                project,
+            },
+            bytes,
+        ))
     };
     if let Some(base) = &paths.project_dir
         && !source.path.is_empty()

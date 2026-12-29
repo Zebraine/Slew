@@ -1,9 +1,10 @@
 //! Native v1 and v2 CBOR projects and the supported legacy .circ subset.
-//! Only the library store accesses the filesystem. Unsupported content is never silently saved.
+//! The library store and bundle transfer helpers access the filesystem. Unsupported content is never silently saved.
 mod agent_ids;
 mod appearance;
 mod arithmetic;
 mod attributes;
+pub mod bundle;
 mod bus;
 mod component;
 mod diagnostics;

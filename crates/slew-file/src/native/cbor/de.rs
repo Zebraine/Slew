@@ -48,8 +48,16 @@ impl<'de> Deserializer<'de> for &mut Input<'de> {
     }
 
     serde::forward_to_deserialize_any! {
-        bool i8 i16 i32 i64 f32 f64 char str string bytes byte_buf
+        bool i8 i16 i32 i64 f32 f64 char str string byte_buf
         unit unit_struct ignored_any
+    }
+
+    // Only the bundle preflight permits CBOR byte strings.
+    fn deserialize_bytes<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {
+        let (2, len) = self.head()? else {
+            return Err(invalid("Expected CBOR byte string"));
+        };
+        visitor.visit_borrowed_bytes(self.slice(len)?)
     }
 
     fn deserialize_u8<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value> {
