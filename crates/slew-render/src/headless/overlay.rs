@@ -162,3 +162,36 @@ pub(super) fn draw(
         observe(bounds, caption);
     }
 }
+
+/// A fixed-size legend follows the crop, including nonzero viewport origins.
+/// Scale down on narrow exports without changing the requested image size.
+pub(super) fn legend(sink: &SceneSink, viewport: RectF, theme: ThemeMode, label: &str) {
+    let (ink, fill) = match theme {
+        ThemeMode::Light => (Rgba8::WHITE, rgb(0x253956)),
+        ThemeMode::Dark => (rgb(0x101522), rgb(0xd8e5fa)),
+    };
+    let mut text = TextOp::new(
+        viewport.min,
+        Align::LeftTop,
+        label,
+        Font::proportional(12.),
+        ink,
+    );
+    let size = sink.measure(&text).size + Vec2F::new(30., 22.);
+    let scale = (viewport.width() / size.x)
+        .min(viewport.height() / size.y)
+        .min(1.);
+    text.font = Font::proportional(12. * scale);
+    text.anchor = viewport.min + Vec2F::new(15., 11.) * scale;
+    let metrics = sink.measure(&text);
+    let rect = RectF::from_min_size(text.anchor, metrics.size)
+        .union(metrics.ink)
+        .shrink2(Vec2F::new(-7., -3.) * scale);
+    sink.emit(DrawOp::Rect {
+        rect,
+        radius: 4. * scale,
+        fill,
+        stroke: Stroke::default(),
+    });
+    sink.emit(DrawOp::Text(text));
+}

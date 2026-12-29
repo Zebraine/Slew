@@ -35,6 +35,8 @@ pub struct RenderOptions {
     pub world_bounds: Option<RectF>,
     /// World-space annotations, in paint order.
     pub overlays: Vec<Overlay>,
+    /// Viewport legend, independent of annotation counts and document bounds.
+    pub overlay_badge: Option<String>,
 }
 
 impl Default for RenderOptions {
@@ -54,6 +56,7 @@ impl Default for RenderOptions {
             viewport: None,
             world_bounds: None,
             overlays: Vec::new(),
+            overlay_badge: None,
         }
     }
 }
@@ -303,6 +306,9 @@ pub fn render_project_png_with_fonts(
                 }
             },
         );
+        if let Some(label) = &options.overlay_badge {
+            overlay::legend(&sink, viewport, options.theme, label);
+        }
         // Keep exact integer dimensions even at fractional scale and nonzero origins.
         let png = cpu::render_sized(&sink, viewport, &sink.take(), width, height, options.scale)?
             .encode_png()

@@ -211,6 +211,9 @@ fn render_rejects_empty_conflicting_and_malformed_sources_without_publishing() {
     for mut args in [
         json!({"appearance":true,"focus":{"region":[[0,0],[10,10]]}}),
         json!({"appearance":true,"overlays":{"electrical":true}}),
+        json!({"overlays":{"electrical":false,"electrical_scope":"hierarchy","layout":["crossing_points"]}}),
+        json!({"overlays":{"electrical":true,"electrical_scope":null}}),
+        json!({"overlays":{"electrical":true,"electrical_scope":"invalid"}}),
         json!({"viewport":[0,0,10,10],"focus":{"diagnostics":true}}),
         json!({"focus":{}}),
         json!({"focus":null}),
@@ -319,4 +322,39 @@ fn b3_cropped_markers_count_partial_shapes_and_cut_off_captions() {
     assert_eq!(all["visible_overlay_counts"], all["overlay_counts"]);
     assert_eq!(all["omitted_overlays"], 0);
     assert_eq!(all["clipped_captions"], 0);
+}
+
+#[test]
+fn electrical_scope_uses_main_for_reachable_children_and_badges_empty_views() {
+    let mut board = Board::new();
+    board.patch(json!([
+        {"op":"add_circuit","name":"Child","alias":"child"},
+        {"op":"add_component","circuit_alias":"child","kind":"Pin","position":[0,0],"properties":{"label":"A"}},
+        {"op":"add_component","circuit":1,"kind":"subcircuit","circuit_target_alias":"child","alias":"cell","position":[200,100]},
+        {"op":"add_component","circuit":1,"kind":"Register","properties":{"bits":1},"position":{"x":{"of":{"alias":"cell"},"port":"A"},"y":{"of":{"alias":"cell"},"port":"A"}}},
+        {"op":"add_circuit","name":"Detached","alias":"other"},
+        {"op":"add_component","circuit_alias":"other","kind":"NOT Gate","position":[0,0]}
+    ]),false).unwrap();
+    let args = json!({"circuit":"Child","viewport":[300,100,240,120]});
+    let plain = render(&mut board, args.clone());
+    assert!(plain.get("overlay_electrical_scope").is_none());
+    let mut args = args;
+    args["overlays"] = json!({"electrical":true});
+    let local = render(&mut board, args.clone());
+    assert_eq!(local["overlay_electrical_scope"], "definition");
+    assert_eq!(local["overlay_counts"]["total"], 0);
+    assert_ne!(local["sha256"], plain["sha256"]);
+    args["overlays"]["electrical_scope"] = "hierarchy".into();
+    let hierarchy = render(&mut board, args.clone());
+    assert_eq!(hierarchy["overlay_electrical_scope"], "hierarchy");
+    assert_eq!(hierarchy["overlay_counts"]["electrical_warnings"], 1);
+    assert_eq!(hierarchy["visible_overlay_counts"]["total"], 0);
+    assert_eq!(hierarchy["omitted_overlays"], 1);
+    assert_eq!(hierarchy["clipped_captions"], 0);
+    assert_ne!(local["sha256"], hierarchy["sha256"]);
+    args["circuit"] = "Detached".into();
+    assert_eq!(
+        render(&mut board, args)["overlay_counts"]["electrical_warnings"],
+        1
+    );
 }

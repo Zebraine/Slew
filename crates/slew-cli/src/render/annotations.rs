@@ -90,6 +90,8 @@ pub(super) struct Overlays {
     labels: Option<LabelMode>,
     #[serde(default)]
     electrical: bool,
+    #[serde(default, deserialize_with = "supplied")]
+    electrical_scope: Option<CheckScope>,
     #[serde(default, deserialize_with = "nonempty")]
     highlight_components: Vec<Reference>,
     #[serde(default, deserialize_with = "nonempty")]
@@ -223,7 +225,17 @@ fn visual(c: &Component) -> RectF {
 }
 
 impl Overlays {
+    pub(super) fn scope(&self) -> Option<CheckScope> {
+        self.electrical
+            .then_some(self.electrical_scope.unwrap_or_default())
+    }
+
     fn validate(&self) -> Result<()> {
+        if self.electrical_scope.is_some() && !self.electrical {
+            return Err(Error::invalid(
+                "overlays.electrical_scope requires electrical=true.",
+            ));
+        }
         if self.labels.is_some() && !self.layout.iter().any(Kind::uses_labels) {
             return Err(Error::invalid(
                 "overlays.labels requires label_overlaps or wire_label_collisions.",
@@ -347,10 +359,16 @@ impl Overlays {
     }
 }
 
-fn electrical(doc: &Session, owner: Id, circuit: &Circuit, out: &mut Markers) -> Result<()> {
-    let check = doc
-        .inspecting()
-        .check(Some(&owner.into()), None, CheckScope::Definition)?;
+fn electrical(
+    doc: &Session,
+    owner: Id,
+    circuit: &Circuit,
+    scope: CheckScope,
+    out: &mut Markers,
+) -> Result<()> {
+    let use_main = scope == CheckScope::Hierarchy && doc.project.reaches(doc.project.main, owner);
+    let root = (!use_main).then(|| owner.into());
+    let check = doc.inspecting().check(root.as_ref(), None, scope)?;
     let components: HashMap<_, _> = circuit.components.iter().map(|c| (c.id, c)).collect();
     for finding in check["diagnostics"].as_array().expect("check diagnostics") {
         if finding["circuit_id"] != owner {
@@ -489,8 +507,15 @@ pub(super) fn prepare(
         }
     }
     overlays.diagnostics(circuit, fonts, &mut out)?;
-    if overlays.electrical {
-        electrical(doc, owner, circuit, &mut out)?;
+    if let Some(scope) = overlays.scope() {
+        electrical(doc, owner, circuit, scope, &mut out)?;
+        options.overlay_badge = Some(
+            match scope {
+                CheckScope::Definition => "Electrical: definition",
+                CheckScope::Hierarchy => "Electrical: hierarchy",
+            }
+            .into(),
+        );
     }
     for b in overlays.highlight_boxes {
         out.push(

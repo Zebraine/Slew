@@ -161,6 +161,7 @@ impl Render {
             None
         };
         let fonts = &service.cache.fonts;
+        let electrical_scope = self.overlays.as_ref().and_then(Overlays::scope);
         let categories = annotations::prepare(doc, fonts, self.focus, self.overlays, &mut options)?;
         let image = render_project_png_with_fonts(
             &doc.project,
@@ -175,6 +176,9 @@ impl Render {
         result["height"] = image.height.into();
         let rect = image.world_viewport;
         result["world_viewport"] = json!([[rect.min.x, rect.min.y], [rect.max.x, rect.max.y]]);
+        if let Some(scope) = electrical_scope {
+            result["overlay_electrical_scope"] = json!(scope);
+        }
         if let Some(categories) = categories {
             let (counts, visible, omitted) = categories.counts(&image.visible_overlays);
             result["overlay_counts"] = json!(counts);

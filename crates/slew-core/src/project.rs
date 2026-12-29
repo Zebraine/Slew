@@ -263,14 +263,18 @@ impl Project {
         Ok(())
     }
     pub fn can_instantiate(&self, parent: Id, target: Id) -> bool {
-        if self.circuit(parent).is_none() || self.circuit(target).is_none() {
-            return false;
-        }
-        let mut stack = vec![target];
+        self.circuit(parent).is_some()
+            && self.circuit(target).is_some()
+            && !self.reaches(target, parent)
+    }
+
+    /// Whether a definition is the root itself or occurs below it.
+    pub fn reaches(&self, root: Id, target: Id) -> bool {
+        let mut stack = vec![root];
         let mut visited = BTreeSet::new();
         while let Some(id) = stack.pop() {
-            if id == parent {
-                return false;
+            if id == target {
+                return true;
             }
             if visited.insert(id)
                 && let Some(c) = self.circuit(id)
@@ -284,7 +288,7 @@ impl Project {
                 }));
             }
         }
-        true
+        false
     }
     pub fn validate(&self) -> Result<(), String> {
         self.validate_with(&mut Default::default())
