@@ -20,6 +20,8 @@ Point: TypeAlias = tuple[int, int] | list[int]
 Region: TypeAlias = tuple[Point, Point] | list[Point]
 SnapshotDetail: TypeAlias = Literal["full", "topology", "summary"]
 RGB: TypeAlias = tuple[int, int, int] | list[int]
+RGBA: TypeAlias = tuple[int, int, int, int] | list[int]
+Color: TypeAlias = RGB | RGBA
 Selector: TypeAlias = int | str
 Facing: TypeAlias = Literal["east", "west", "north", "south"]
 LabelAvoidance: TypeAlias = Literal["none", "estimated", "measured"]
@@ -126,6 +128,18 @@ BuiltinKind: TypeAlias = Literal[
     "XNOR Gate",
     "XOR Gate",
 ]
+
+def color_rgba(color: Color, alpha: int = 255) -> tuple[int, int, int, int]:
+    """Validate byte channels and supply alpha only for a three-channel color."""
+
+def color_rgb(color: Color) -> tuple[int, int, int]:
+    """Validate all channels and drop alpha for a symbol or circuit label."""
+
+def snap_coord(value: int | float, step: int = 10) -> int:  # noqa: PYI041
+    """Round to the nearest grid line, with halfway points away from zero."""
+
+def snap_point(point: Point | tuple[float, float], step: int = 10) -> tuple[int, int]:
+    """Snap both world coordinates to the same grid."""
 
 class PointDict(TypedDict):
     """Named canvas coordinates returned by point_dict([x, y])."""
@@ -6090,6 +6104,45 @@ class PatchBuilder:
     def add_circuit(self, name: str, alias: str | None = None) -> PatchBuilder:
         """Add a named definition. Bind alias for subsequent operations in this batch."""
 
+    def net_domain(self, owner: Owner | None = None) -> NetDomain:
+        """Share the named tunnel registrations for one sheet in this patch."""
+
+    def split_bus(
+        self,
+        position: Point,
+        *,
+        width: int,
+        slices: Sequence[BusSlice | tuple[int, int]],
+        facing: Facing = "east",
+        alias: str | None = None,
+        owner: Owner | None = None,
+    ) -> BusHandle:
+        """Map combined bits to branches in slice order. Gaps stay unconnected."""
+
+    def pack_bus(
+        self,
+        position: Point,
+        *,
+        width: int,
+        slices: Sequence[BusSlice | tuple[int, int]],
+        facing: Facing = "west",
+        alias: str | None = None,
+        owner: Owner | None = None,
+    ) -> BusHandle:
+        """Place a reverse-facing Splitter using the same LSB-first field order."""
+
+    def add_text(
+        self,
+        position: Position,
+        text: str,
+        *,
+        color: Color | None = None,
+        font: FontFields | None = None,
+        alias: str | None = None,
+        owner: Owner | None = None,
+    ) -> PatchBuilder:
+        """Place a Text annotation. RGB colors default to full opacity."""
+
     def add_component(
         self,
         kind: BuiltinKind | str,
@@ -6150,8 +6203,8 @@ class PatchBuilder:
 
     def connect_ports(
         self,
-        source: Endpoint,
-        target: Endpoint,
+        source: Endpoint | PortRef,
+        target: Endpoint | PortRef,
         *,
         owner: Owner | None = None,
         style: RouteStyle | None = None,
@@ -6173,7 +6226,7 @@ class PatchBuilder:
         keepouts: Sequence[KeepoutRect] | None = None,
         forbid_dangling: bool | None = None,
     ) -> PatchBuilder:
-        """Connect two endpoint mappings via waypoints or a trunk. Returns this builder."""
+        """Connect endpoint mappings or port references via waypoints or a trunk."""
 
     def connect_net(
         self,
@@ -6581,6 +6634,65 @@ class PortRef:
     @property
     def y(self) -> Axis:
         """Select the world y coordinate of this port."""
+
+@dataclass(frozen=True)
+class BusSlice:
+    """A contiguous field starting at zero-based lsb, optionally named."""
+
+    lsb: int
+    width: int
+    name: str | None = None
+
+    def __post_init__(self) -> None:
+        """Reject fields outside a 32-bit word."""
+
+@dataclass(frozen=True)
+class BusHandle:
+    """Splitter ports keyed by zero-based branch index and optional field name."""
+
+    component: ComponentRef
+    combined: PortRef
+    branches: Mapping[Selector, PortRef]
+
+class NetSummary(TypedDict):
+    """Declared width, number of sinks and requested tunnel stubs."""
+
+    width: int
+    fanout: int
+    tunnels: int
+
+@dataclass
+class _NamedNet:
+    """The driver is always the first endpoint."""
+
+    width: int
+    endpoints: list[Endpoint]
+    emitted: bool = False
+
+class NetDomain:
+    """Collect single-driver tunnel nets for one patch and sheet before routing."""
+
+    def __init__(self, patch: PatchBuilder, owner: Owner | None = None) -> None:
+        """Use the patch's default owner unless another sheet is selected."""
+
+    def register(
+        self,
+        name: str,
+        width: int,
+        driver: PortRef | Endpoint,
+        *,
+        sinks: Sequence[PortRef | Endpoint] = (),
+    ) -> None:
+        """Reserve a fresh name for one driver and optional initial sinks."""
+
+    def sink(self, name: str, port: PortRef | Endpoint, *, width: int | None = None) -> None:
+        """Add a sink before emission, optionally checking its declared width."""
+
+    def summary(self) -> dict[str, NetSummary]:
+        """Return counts by exact tunnel label, including previously emitted nets."""
+
+    def emit(self) -> None:
+        """Append a single exact-name tunnel routing request for pending nets."""
 
 @dataclass(frozen=True)
 class AppearancePort:

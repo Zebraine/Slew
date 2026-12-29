@@ -8,6 +8,7 @@ at a time per client. Tool failures raise CliError. Close projects before client
 from __future__ import annotations
 
 import json
+import math
 import os
 import socket
 import subprocess
@@ -31,6 +32,8 @@ Point: TypeAlias = tuple[int, int] | list[int]
 Region: TypeAlias = tuple[Point, Point] | list[Point]
 SnapshotDetail: TypeAlias = Literal["full", "topology", "summary"]
 RGB: TypeAlias = tuple[int, int, int] | list[int]
+RGBA: TypeAlias = tuple[int, int, int, int] | list[int]
+Color: TypeAlias = RGB | RGBA
 Selector: TypeAlias = int | str
 Facing: TypeAlias = Literal["east", "west", "north", "south"]
 LabelAvoidance: TypeAlias = Literal["none", "estimated", "measured"]
@@ -137,6 +140,40 @@ BuiltinKind: TypeAlias = Literal[
     "XNOR Gate",
     "XOR Gate",
 ]
+
+
+def color_rgba(color: Color, alpha: int = 255) -> tuple[int, int, int, int]:
+    """Validate byte channels and supply alpha only for a three-channel color."""
+    if len(color) not in (3, 4):
+        raise ValueError("Expected three RGB or four RGBA channels.")
+    for channel in (*color, alpha):
+        if type(channel) is not int or not 0 <= channel <= 255:
+            raise ValueError("Color channels must be integers from 0 to 255.")
+    r, g, b, *opacity = color
+    return r, g, b, opacity[0] if opacity else alpha
+
+
+def color_rgb(color: Color) -> tuple[int, int, int]:
+    """Validate all channels and drop alpha for a symbol or circuit label."""
+    r, g, b, _ = color_rgba(color)
+    return r, g, b
+
+
+def snap_coord(value: int | float, step: int = 10) -> int:  # noqa: PYI041
+    """Round to the nearest grid line, with halfway points away from zero."""
+    if type(step) is not int or step <= 0:
+        raise ValueError("Grid step must be a positive integer.")
+    if type(value) is not int and (type(value) is not float or not math.isfinite(value)):
+        raise ValueError("Expected a finite coordinate.")
+    units, remainder = divmod(abs(value), step)
+    snapped = (int(units) + (2 * remainder >= step)) * step
+    return -snapped if value < 0 else snapped
+
+
+def snap_point(point: Point | tuple[float, float], step: int = 10) -> tuple[int, int]:
+    """Snap both world coordinates to the same grid."""
+    x, y = point
+    return snap_coord(x, step), snap_coord(y, step)
 
 
 class PointDict(TypedDict):
@@ -7353,6 +7390,7 @@ class PatchBuilder:
         _selector(owner)
         self._owner = owner
         self._aliases: set[str] = set()
+        self._named_nets: dict[Owner, dict[str, _NamedNet]] = {}
         if isinstance(policy, RoutingPolicy):
             policy = AuthoringPolicy(policy)
         # Snapshot the entire binding once. Every emitted operation is then
@@ -7404,6 +7442,14 @@ class PatchBuilder:
 
     def _encode_op(self, owner: Owner, operation: Mapping[str, Any]) -> PatchOp:
         op = operation["op"]
+        if op in ("add_component", "update_component"):
+            props = operation.get("properties")
+            if props is not None and "color" in props:
+                # Built-in document colors are RGBA. Plugin property values are strings.
+                operation = {
+                    **operation,
+                    "properties": {**props, "color": color_rgba(props["color"])},
+                }
         if op in ("connect_ports", "connect_net"):
             operation = _expand_guide(operation)
         elif op in ("route_nets", "reroute_nets"):
@@ -7616,6 +7662,90 @@ class PatchBuilder:
         """Add a named definition. Bind alias for subsequent operations in this batch."""
         return self._add("add_circuit", name=name, alias=alias)
 
+    def net_domain(self, owner: Owner | None = None) -> NetDomain:
+        """Share the named tunnel registrations for one sheet in this patch."""
+        return NetDomain(self, owner)
+
+    def split_bus(
+        self,
+        position: Point,
+        *,
+        width: int,
+        slices: Sequence[BusSlice | tuple[int, int]],
+        facing: Facing = "east",
+        alias: str | None = None,
+        owner: Owner | None = None,
+    ) -> BusHandle:
+        """Map combined bits to branches in slice order. Gaps stay unconnected."""
+        _bus_width(width)
+        if not 1 <= len(slices) <= width:
+            raise ValueError(f"Supply between 1 and {width} non-overlapping slices.")
+        mapping: list[int | None] = [None] * width
+        names: dict[str, int] = {}
+        for index, spec in enumerate(slices):
+            if isinstance(spec, BusSlice):
+                part = spec
+            else:
+                lsb, size = spec
+                part = BusSlice(lsb, size)
+            end = part.lsb + part.width
+            if end > width:
+                raise ValueError(f"Slice {index} exceeds the {width}-bit bus.")
+            for bit in range(part.lsb, end):
+                if mapping[bit] is not None:
+                    raise ValueError(f"Overlapping slices at bit {bit}.")
+                mapping[bit] = index
+            if part.name is not None:
+                if part.name in names:
+                    raise ValueError(f"Duplicate slice name {part.name!r}.")
+                names[part.name] = index
+        sheet = CircuitBuilder(self, self._owner if owner is None else owner)
+        component = sheet.add(
+            "Splitter", position, facing=facing, alias=alias,
+            props={"input_bits": width, "fanout": len(slices), "mapping": mapping},
+        )
+        branches: dict[Selector, PortRef] = {
+            i: component[f"split{i}"] for i in range(len(slices))
+        }
+        for name, index in names.items():
+            branches[name] = branches[index]
+        return BusHandle(component, component["combined"], MappingProxyType(branches))
+
+    def pack_bus(
+        self,
+        position: Point,
+        *,
+        width: int,
+        slices: Sequence[BusSlice | tuple[int, int]],
+        facing: Facing = "west",
+        alias: str | None = None,
+        owner: Owner | None = None,
+    ) -> BusHandle:
+        """Place a reverse-facing Splitter using the same LSB-first field order."""
+        return self.split_bus(
+            position, width=width, slices=slices, facing=facing, alias=alias, owner=owner
+        )
+
+    def add_text(
+        self,
+        position: Position,
+        text: str,
+        *,
+        color: Color | None = None,
+        font: FontFields | None = None,
+        alias: str | None = None,
+        owner: Owner | None = None,
+    ) -> PatchBuilder:
+        """Place a Text annotation. RGB colors default to full opacity."""
+        props: DocumentProperties = {"text": text}
+        if color is not None:
+            props["color"] = color
+        if font is not None:
+            props["font"] = font
+        return self.add_component(
+            "Text", position, alias=alias, owner=owner, properties=props
+        )
+
     def add_component(
         self,
         kind: BuiltinKind | str,
@@ -7739,8 +7869,8 @@ class PatchBuilder:
 
     def connect_ports(
         self,
-        source: Endpoint,
-        target: Endpoint,
+        source: Endpoint | PortRef,
+        target: Endpoint | PortRef,
         *,
         owner: Owner | None = None,
         style: RouteStyle | None = None,
@@ -7762,7 +7892,7 @@ class PatchBuilder:
         keepouts: Sequence[KeepoutRect] | None = None,
         forbid_dangling: bool | None = None,
     ) -> PatchBuilder:
-        """Connect two endpoint mappings via waypoints or a trunk. Returns this builder."""
+        """Connect endpoint mappings or port references via waypoints or a trunk."""
         return self._add(
             "connect_ports",
             owner,
@@ -8466,6 +8596,136 @@ class PortRef:
     def y(self) -> Axis:
         """Select the world y coordinate of this port."""
         return Axis(self.component, "y", port=self.port)
+
+
+def _bus_width(width: int) -> None:
+    if type(width) is not int or not 1 <= width <= 32:
+        raise ValueError("Bus width must be an integer from 1 to 32.")
+
+
+@dataclass(frozen=True)
+class BusSlice:
+    """A contiguous field starting at zero-based lsb, optionally named."""
+
+    lsb: int
+    width: int
+    name: str | None = None
+
+    def __post_init__(self) -> None:
+        """Reject fields outside a 32-bit word."""
+        _bus_width(self.width)
+        if type(self.lsb) is not int or not 0 <= self.lsb <= 32 - self.width:
+            raise ValueError("Slice must lie within a 32-bit bus.")
+        if self.name is not None and (not isinstance(self.name, str) or not self.name.strip()):
+            raise ValueError("A slice name must be a nonblank string.")
+
+
+@dataclass(frozen=True)
+class BusHandle:
+    """Splitter ports keyed by zero-based branch index and optional field name."""
+
+    component: ComponentRef
+    combined: PortRef
+    branches: Mapping[Selector, PortRef]
+
+
+class NetSummary(TypedDict):
+    """Declared width, number of sinks and requested tunnel stubs."""
+
+    width: int
+    fanout: int
+    tunnels: int
+
+
+@dataclass
+class _NamedNet:
+    """The driver is always the first endpoint."""
+
+    width: int
+    endpoints: list[Endpoint]
+    emitted: bool = False
+
+
+class NetDomain:
+    """Collect single-driver tunnel nets for one patch and sheet before routing."""
+
+    def __init__(self, patch: PatchBuilder, owner: Owner | None = None) -> None:
+        """Use the patch's default owner unless another sheet is selected."""
+        self._patch = patch
+        self._owner = patch._owner if owner is None else owner
+        _selector(self._owner)
+        self._nets = patch._named_nets.setdefault(self._owner, {})
+
+    def _endpoint(self, port: PortRef | Endpoint) -> Endpoint:
+        return cast(Endpoint, self._patch._encode(self._owner, port))
+
+    def register(
+        self,
+        name: str,
+        width: int,
+        driver: PortRef | Endpoint,
+        *,
+        sinks: Sequence[PortRef | Endpoint] = (),
+    ) -> None:
+        """Reserve a fresh name for one driver and optional initial sinks."""
+        _bus_width(width)
+        if not 1 <= len(name) <= 64 or name != name.strip() or not name.isprintable():
+            raise ValueError("Expected a trimmed, printable tunnel name of 1 to 64 characters.")
+        if name in self._nets:
+            raise ValueError(f"{name!r} already has a {self._nets[name].width}-bit driver.")
+        net = _NamedNet(width, [self._endpoint(driver)])
+        for port in sinks:
+            self._append_sink(net, port)
+        self._nets[name] = net
+
+    def _append_sink(self, net: _NamedNet, port: PortRef | Endpoint) -> None:
+        endpoint = self._endpoint(port)
+        if endpoint in net.endpoints or len(net.endpoints) >= 64:
+            raise ValueError("Each net accepts up to 64 distinct endpoints.")
+        net.endpoints.append(endpoint)
+
+    def sink(self, name: str, port: PortRef | Endpoint, *, width: int | None = None) -> None:
+        """Add a sink before emission, optionally checking its declared width."""
+        net = self._nets.get(name)
+        if net is None or net.emitted:
+            raise ValueError(f"Expected a registered, unrouted net named {name!r}.")
+        if width is not None:
+            _bus_width(width)
+            if width != net.width:
+                raise ValueError(f"{name!r} requires {net.width} bits, got {width}.")
+        self._append_sink(net, port)
+
+    def summary(self) -> dict[str, NetSummary]:
+        """Return counts by exact tunnel label, including previously emitted nets."""
+        return {
+            name: {
+                "width": net.width,
+                "fanout": len(net.endpoints) - 1,
+                "tunnels": len(net.endpoints),
+            }
+            for name, net in self._nets.items()
+        }
+
+    def emit(self) -> None:
+        """Append a single exact-name tunnel routing request for pending nets."""
+        pending = {k: v for k, v in self._nets.items() if not v.emitted}
+        if not pending:
+            return
+        requests: list[NetRequest] = []
+        for name, net in pending.items():
+            if len(net.endpoints) < 2:
+                raise ValueError(f"{name!r} needs at least one sink.")
+            requests.append(
+                {
+                    "name": name,
+                    "name_mode": "exact",
+                    "style": "tunnel",
+                    "endpoints": net.endpoints,
+                }
+            )
+        self._patch.route_nets(self._owner, requests, policy={"tunnel_policy": "explicit"})
+        for net in pending.values():
+            net.emitted = True
 
 
 @dataclass(frozen=True)

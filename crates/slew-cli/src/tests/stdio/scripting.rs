@@ -2470,6 +2470,22 @@ assert tags(s.PlanOp) == plans, tags(s.PlanOp) ^ plans
     let positive = r#"import slew as s
 import json
 from typing import cast
+def author(p:s.PatchBuilder, source:s.PortRef, target:s.Endpoint)->None:
+    color:s.Color = (10, 20, 30, 40)
+    rgb:s.RGB = s.color_rgb(color)
+    rgba:s.RGBA = s.color_rgba(rgb, 42)
+    point:s.Point = s.snap_point((0.5, s.snap_coord(15)), 5)
+    p.add_text(point, "control", color=rgb).add_text((20, 20), "bus", color=rgba)
+    parts:list[s.BusSlice | tuple[int,int]] = [s.BusSlice(24,8,"top"), (0,24)]
+    split:s.BusHandle = p.split_bus(point,width=32,slices=parts,alias="src")
+    join = p.pack_bus((200,0),width=32,slices=parts,facing="west")
+    p.connect_ports(split.branches["top"], join.branches[0])
+    d:s.NetDomain = p.net_domain()
+    d.register("Wr",32,source,sinks=[split.combined])
+    d.sink("Wr",target,width=32)
+    info:s.NetSummary = d.summary()["Wr"]
+    count:int = info["tunnels"]
+    d.emit()
 def render_findings(project:s.Project, blocker:s.RouteBlocker, zone:s.KeepoutRect)->None:
     box:s.HighlightBox={"bounds":zone,"label":"reserved"}
     if "bounds" in blocker and blocker["bounds"] is not None: box={"bounds":blocker["bounds"]}
@@ -2800,6 +2816,18 @@ if "diff" in result:
 "#;
     let negative = r#"import slew as s
 p=s.PatchBuilder()
+s.color_rgb((0,0))
+s.color_rgba((1,2,3),alpha="ff")
+s.snap_coord("10")
+s.snap_point((0.5,0.5),step=1.2)
+p.add_text((0,0),"Bus",color=(0,0,1,"2"))
+s.BusSlice("lo",0,4)
+p.split_bus((0,0),width=32,slices=[(0,1,2)])
+p.pack_bus((0,0),width=32,slices=[],facing="West")
+def bad_branch(handle:s.BusHandle)->str: return handle.branches[0]
+p.net_domain().register("Wr",1,{"alias":"x"})
+p.net_domain().sink("Wr",{"id":1,"port":0},width="1")
+def bad_net_summary(net:s.NetDomain)->str: return net.summary()["D"]["fanout"]
 def bad_focus(p:s.Project)->None: p.render("frame.png",focus={"components":[{"label":"A"}]})
 def bad_overlays(p:s.Project)->None: p.render("frame.png",overlays={"layout":["crossings"]})
 bad_render_port:s.RenderFocus={"endpoints":[{"alias":"x","port":0}]}
@@ -3348,5 +3376,100 @@ with s.managed() as ctx, ctx.client.create("targets.lrs") as project:
     )
     .unwrap();
     let reply = fixture.run(&["run", "targets.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+#[test]
+fn c4_authoring_checks_colors_slices_and_single_driver_tunnels() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("author.py"),
+        r#"
+import slew as s
+
+def rejected(f, *args, **kw):
+    try:
+        f(*args, **kw)
+    except ValueError:
+        return
+    raise AssertionError((f, args, kw))
+
+assert s.color_rgb([1, 2, 255, 0]) == (1, 2, 255)
+assert s.color_rgba((1, 2, 3), 0) == (1, 2, 3, 0)
+assert s.color_rgba([1, 2, 3, 4], 5) == (1, 2, 3, 4)
+for bad in ([], [1, 2], [1, 2, 3, 4, 5], (0, -1, 0), (0, True, 1), (0, 0, 0, 256), (1.0, 2, 3)):
+    rejected(s.color_rgb, bad)
+    rejected(s.color_rgba, bad)
+rejected(s.color_rgba, (1, 2, 3), False)
+assert s.snap_point((-5, 15)) == (-10, 20)
+assert s.snap_point([2, -2], 3) == (3, -3)
+assert s.snap_point((4.99, -4.99)) == (0, 0)
+for bad in (0, -1, 3.5, True):
+    rejected(s.snap_coord, 1, bad)
+for bad in (float("inf"), float("nan"), True):
+    rejected(s.snap_coord, bad)
+
+patch = s.PatchBuilder()
+for part in [(-1, 2), (0, 0), (1, 32), (True, 1), (0, 1, "")]:
+    rejected(s.BusSlice, *part)
+for width, parts in [
+    (33, [(0, 2)]), (0, []), (True, [(0, 1)]), (8, []), (8, [(6, 3)]),
+    (8, [(0, 4, "field")]), (8, [(0, 4), (3, 2)]), (8, [s.BusSlice(0, 1, "A"), s.BusSlice(1, 2, "A")]),
+]:
+    rejected(patch.split_bus, (0, 0), width=width, slices=parts)
+rejected(patch.add_text, (0, 0), "invalid", color=[0, 0, 256])
+assert not patch.ops
+bus = patch.split_bus((100, 0), width=32, slices=[s.BusSlice(24, 8, "hi"), (0, 4)])
+assert bus.branches["hi"] == bus.branches[0]
+assert patch.ops[0]["properties"]["mapping"] == (1,)*4 + (None,)*20 + (0,)*8
+packed = patch.pack_bus((400, 0), width=32, slices=[(31-i, 1) for i in range(32)])
+assert patch.ops[-1]["properties"]["mapping"] == tuple(reversed(range(32)))
+assert bus.component.selector != packed.component.selector
+
+with s.managed() as ctx, ctx.client.create("author.lrs") as project:
+    with project.edit() as batch:
+        p = batch.patch
+        p.add_text((0, 200), "RGB", color=(12, 34, 56))
+        sheet = batch.circuit(1)
+        note = sheet.add("Text", (0, 260), props={"text":"RGBA", "color":[9,8,7]})
+        sheet.update(note, {"color": (1, 2, 3, 0)})
+        wr = sheet.add("Pin", (0, 0), bits=8, label="Enable")
+        a = sheet.add("Pin", (400, 0), bits=8, label="A", output=True, facing="west")
+        b = sheet.add("Pin", (400, 100), bits=8, label="B", output=True, facing="west")
+        nets = p.net_domain()
+        for name in ("", " Wr", "A\nB", "x"*65):
+            rejected(nets.register, name, 8, wr[0])
+        rejected(nets.register, "Wr", 33, wr[0])
+        rejected(nets.register, "Wr", 8, wr[0], sinks=[bus.combined])
+        nets.register("Wr", 8, wr[0])
+        before = p.ops
+        rejected(nets.emit)
+        rejected(p.net_domain(1).register, "Wr", 8, a[0])
+        rejected(s.NetDomain(p).register, "Wr", 4, b[0])
+        rejected(nets.sink, "Other", a[0])
+        rejected(nets.sink, "Wr", a[0], width=4)
+        rejected(nets.sink, "Wr", bus.combined)
+        rejected(nets.sink, "Wr", wr[0])
+        assert p.ops == before and not p.net_domain("other").summary()
+        nets.sink("Wr", a[0], width=8)
+        nets.sink("Wr", {"alias": b.selector, "port": 0})
+        nets.emit()
+        nets.emit()
+        assert nets.summary() == {"Wr": {"width": 8, "fanout": 2, "tunnels": 3}}
+        rejected(nets.sink, "Wr", a[0])
+        rejected(nets.register, "Wr", 8, wr[0])
+        assert len(p.ops) == len(before)+1 and p.ops[-1]["op"] == "route_nets"
+    components = project.snapshot()["circuits"][0]["components"]
+    assert [c["color"] for c in components if c["kind"] == "Text"] == [[12,34,56,255], [1,2,3,0]]
+    tunnels = [c for c in components if c["kind"] == "Tunnel"]
+    assert [(c["label"], c["bits"]) for c in tunnels] == [("Wr", 8)] * 3
+    sim = project.simulation
+    sim.open()
+    sim.set_input(0xA5, label="Enable")
+    assert [v["number"] for v in sim.state(["A", "B"])["watch"]] == [0xA5, 0xA5]
+"#,
+    )
+    .unwrap();
+    let reply = fixture.run(&["run", "author.py"]);
     assert_eq!(reply["ok"], true, "{reply}");
 }
