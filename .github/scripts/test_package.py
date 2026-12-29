@@ -16,11 +16,11 @@ from pathlib import Path
 
 from package import archive_sha256, cli_data
 
-# The shipped projects predate Protocol 2's seeded component and routing IDs.
-# Pin the complete native bytes produced by the new generators independently.
+# The shipped LumenSoC predates Protocol 2's seeded component and routing IDs.
+# Pin the complete native bytes produced by each generator independently.
 REBUILD_SHA256 = {
     "lumen_soc.lrs": "9da2613cca068f94ca8e1a248080f4fd140740531943b0b1fefbf05b34e8e3db",
-    "pipeline-interrupt.lrs": "fd27339fa7bfea6602155f398eb8b88d378c5ca490e5b288dfdb43e450cd5438",
+    "pipeline-interrupt.lrs": "1aebd547f21f7e5aa8ec63934049acdb0f1df99c364c09f3aeb4480af6d46f4c",
 }
 
 

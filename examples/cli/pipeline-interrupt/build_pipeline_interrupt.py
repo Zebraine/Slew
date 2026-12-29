@@ -715,9 +715,14 @@ def arrange_dashboard(
             title=group["name"],
             pin_labels=True,
         )
+    # Face the LedData splitter toward the row of hex digits in bit order.
+    patch.update_component({"facing": "north"}, target=main.ids[139])
     dashboard.route_nets(
         [sdk.NetSpec([dashboard.component(k)[i] for k, i in group], allow_reverse=True)
          for group in signals if len(group) > 1],
+        policy=sdk.RoutingPolicy(
+            preset="low_crossing", avoid_labels="estimated", forbid_dangling=True
+        ),
         order="optimized",
     )
     print("Routing dashboard", flush=True)

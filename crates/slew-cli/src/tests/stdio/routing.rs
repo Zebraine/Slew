@@ -406,7 +406,7 @@ fn project_metrics_match_between_inspect_and_serve_on_both_pipeline_projects() {
             95,
             72,
             0,
-            5,
+            4,
         ),
         ("course/pipeline-interrupt.lrs", 649, 601, 1283, 28),
     ] {
