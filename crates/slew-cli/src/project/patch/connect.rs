@@ -795,8 +795,30 @@ pub(super) fn route_error(
             }
             e
         }
-        RouteError::StubFailed { start, blockers } => {
+        RouteError::StubFailed { summary, blockers } => {
             let mut e = Error::new("route_blocked", "No clear tunnel stub.");
+            let start = summary.point;
+            let mut directions = json!({});
+            let mut free = Vec::new();
+            for (side, blocked) in summary.directions {
+                directions[side.name().to_ascii_lowercase()] = if let Some(b) = blocked {
+                    json!({"reason":b.reason,"component_id":b.component,"wire_id":b.wire,"point":point(b.point)})
+                } else {
+                    free.push(side);
+                    "free".into()
+                };
+            }
+            e.details["stub"] = json!({"component":summary.component,"port":summary.port,"point":point(start),
+                "directions":directions,"free_directions":free});
+            if let Some((side, offset)) = summary.escape {
+                e.details["stub"]["min_clear_offset"] = offset.into();
+                e.details["stub"]["clear_direction"] = json!(side);
+            }
+            e.details["endpoint_index"] = json!(
+                ports
+                    .iter()
+                    .position(|&key| key == (summary.component, summary.port))
+            );
             e.details["reason"] = blockers.first().map_or("off_grid", |b| b.reason).into();
             e.details["leg"] = json!({"from":point(start)});
             e.details["blockers"] = blockers.iter().map(blocker).collect();

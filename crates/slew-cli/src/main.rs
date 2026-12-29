@@ -4,7 +4,7 @@ mod cli_app;
 
 use clap::{ArgMatches, error::ErrorKind};
 use serde_json::{Value, json};
-use slew_cli::{Error, Patch, Request, Result, Service, cli, envelope, io, python, script};
+use slew_cli::{Error, Patch, Request, Result, Service, cli, io, python, script, wire_envelope};
 use std::{
     ffi::OsString,
     io::{BufReader, Write},
@@ -346,7 +346,7 @@ fn sim(service: &mut Service, args: &ArgMatches) -> Result<Value> {
 
 fn respond(out: &mut impl Write, result: Result<Value>) -> std::io::Result<bool> {
     let success = result.as_ref().is_ok_and(|v| v["passed"] != false);
-    io::write(out, &envelope(result))?;
+    io::write(out, &wire_envelope(result))?;
     Ok(success)
 }
 

@@ -62,9 +62,27 @@ pub enum SeedDirectionCase {
 #[derive(Clone, Debug, Serialize)]
 pub struct Error {
     pub code: &'static str,
-    pub message: String,
+    #[serde(serialize_with = "serialize_details")]
     pub details: Value,
+    pub message: String,
 }
+
+// Keep the actionable local evidence ahead of the bounded trial history.
+// The default JSON object serializer would alphabetize "attempts" first.
+fn serialize_details<S: serde::Serializer>(
+    details: &Value,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    if let Some(map) = details.as_object()
+        && let Some(stub) = map.get_key_value("stub")
+    {
+        return serializer.collect_map(
+            std::iter::once(stub).chain(map.iter().filter(|(key, _)| *key != "stub")),
+        );
+    }
+    details.serialize(serializer)
+}
+
 impl Error {
     pub fn new(code: &'static str, message: impl ToString) -> Self {
         debug_assert!(
@@ -84,13 +102,36 @@ impl Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 pub fn envelope(result: Result<Value>) -> Value {
+    serde_json::to_value(wire_envelope(result)).expect("JSON envelope")
+}
+
+/// Serialize directly to preserve diagnostic order on all protocol transports.
+pub fn wire_envelope(result: Result<Value>) -> impl Serialize {
+    #[derive(Serialize)]
+    #[serde(untagged)]
+    enum Envelope {
+        Success {
+            data: Value,
+            ok: bool,
+            protocol: u8,
+        },
+        Failure {
+            error: Error,
+            ok: bool,
+            protocol: u8,
+        },
+    }
     match result {
-        Ok(data) => {
-            let mut result = json!({"ok":true,"protocol":PROTOCOL});
-            result["data"] = data;
-            result
-        }
-        Err(error) => json!({"ok":false,"protocol":PROTOCOL,"error":error}),
+        Ok(data) => Envelope::Success {
+            data,
+            ok: true,
+            protocol: PROTOCOL,
+        },
+        Err(error) => Envelope::Failure {
+            error,
+            ok: false,
+            protocol: PROTOCOL,
+        },
     }
 }
 

@@ -1,7 +1,7 @@
 //! Serve JSON lines in order, even when workers finish out of order. A command waiting for
 //! its session never occupies one of the active execution slots.
 mod router;
-use crate::{Error, Request, Service, envelope, io};
+use crate::{Error, Request, Service, io, wire_envelope};
 use router::{Completion, Router};
 use serde_json::Value;
 use std::{
@@ -19,7 +19,7 @@ enum Event {
 }
 
 fn frame(result: crate::Result<Value>) -> Vec<u8> {
-    let mut frame = serde_json::to_vec(&envelope(result)).expect("JSON envelope");
+    let mut frame = serde_json::to_vec(&wire_envelope(result)).expect("JSON envelope");
     frame.push(b'\n');
     frame
 }
@@ -53,7 +53,7 @@ pub fn run(
             let result = line
                 .and_then(Request::from_json)
                 .and_then(|r| service.call(r));
-            io::write(&mut out, &envelope(result))
+            io::write(&mut out, &wire_envelope(result))
         });
     }
     let mut router = Router::new(service.peer());

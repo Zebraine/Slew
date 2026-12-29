@@ -5,6 +5,7 @@ use std::{fs, path::Path};
 mod authoring;
 mod batch;
 mod checkpoints;
+mod clearance;
 mod diagnostics;
 mod extraction;
 mod guided;

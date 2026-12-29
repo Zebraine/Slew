@@ -62,6 +62,16 @@ pub struct SearchFailure {
     pub waypoint: Option<usize>,
 }
 
+/// Local escape evidence independent of the bounded candidate history.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StubSummary {
+    pub component: Id,
+    pub port: usize,
+    pub point: Point,
+    pub directions: [(Facing, Option<Blocker>); 4],
+    pub escape: Option<(Facing, i32)>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RouteError {
     InvalidEndpoint,
@@ -87,7 +97,7 @@ pub enum RouteError {
     WidthMismatch(Vec<Option<u8>>),
     Blocked,
     StubFailed {
-        start: Point,
+        summary: Box<StubSummary>,
         blockers: Vec<Blocker>,
     },
     OffGrid {

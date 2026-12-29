@@ -45,7 +45,7 @@ impl Layout<'_> {
                 })
             else {
                 let error = RouteError::StubFailed {
-                    start: t.point,
+                    summary: Box::new(self.stub_summary(t, &plan, &label, bits)),
                     blockers,
                 };
                 if allow_taps {
@@ -99,122 +99,33 @@ impl Layout<'_> {
         plan: &Route,
         blockers: &mut Vec<Blocker>,
     ) -> Option<Component> {
-        let reject = |b: &Blocker| {
-            let mut attempts = self.attempts.borrow_mut();
-            attempts.record("stub", b.segment, 0, Some(b.reason));
-            attempts.reject(b);
-        };
         let p = terminal.point;
-        if !routable(p) {
-            return None;
-        }
-        let body = Rect::body(terminal.component);
         let mut directions = Facing::ALL;
-        directions.sort_by_key(|dir| match dir {
-            Facing::East => body.max.x.abs_diff(p.x),
-            Facing::South => body.max.y.abs_diff(p.y),
-            Facing::West => body.min.x.abs_diff(p.x),
-            Facing::North => body.min.y.abs_diff(p.y),
-        });
+        let side = terminal.component.port_side(terminal.index);
+        directions.sort_by_key(|&dir| Some(dir) != side);
         let mut fallback = None;
         for dir in directions {
-            let mut hugs = false;
-            let step = dir.transform(Point::new(GRID, 0));
-            let mut q = p;
             for length in 1..=4 {
-                let previous = q;
-                q = q + step;
-                if !routable(q) {
-                    break;
-                }
-                if let Some(mut blocker) = self.obstruction(previous, q) {
-                    blocker.segment = (p, q);
-                    reject(&blocker);
-                    attempts::sample(blockers, &blocker);
-                    break;
-                }
-                let mut rejection = Blocker {
-                    reason: "body",
-                    point: q,
-                    segment: (p, q),
-                    component: None,
-                    wire: None,
-                    foreign_net: None,
-                    bounds: None,
-                };
-                hugs |= self.hugs_any_body(previous, q);
-                if let Some(i) = self.blocking_bodies(previous, q).next() {
-                    let (id, body) = self.bodies[i];
-                    rejection.component = Some(id);
-                    rejection.point = body.nearest(q);
-                    rejection.bounds = Some((body.min, body.max));
-                    reject(&rejection);
-                    if blockers.len() < 8 {
-                        blockers.push(rejection);
+                let tunnel = stub_component(p, dir, length, label, bits);
+                let q = tunnel.position;
+                let bounds = (length >= 2).then(|| Rect::body(&tunnel));
+                if let Some(b) = self.stub_blocker(terminal, plan, dir, q, bounds) {
+                    let mut attempts = self.attempts.borrow_mut();
+                    attempts.record("stub", b.segment, 0, Some(b.reason));
+                    attempts.reject(&b);
+                    attempts::sample(blockers, &b);
+                    // A label may fit farther away. A blocked conductor cannot.
+                    if bounds.is_none() || self.stub_blocker(terminal, plan, dir, q, None).is_some()
+                    {
+                        break;
                     }
-                    break;
-                }
-                if length < 2 {
-                    continue;
-                }
-                let mut tunnel = Component::new(Kind::Tunnel, q);
-                tunnel.label = label.into();
-                tunnel.bits = bits;
-                tunnel.facing = dir.next().next();
-                let bounds = Rect::body(&tunnel);
-                // Check the whole label footprint as well as the anchor. The
-                // open stub may touch an existing conductor only at its root.
-                let stub = Rect::new(p + dir.transform(Point::new(1, 0)), q);
-                let touches = |r: Rect| r.touches(bounds) || r.touches(stub);
-                if let Some(&(id, body)) = self.bodies.iter().find(|(_, b)| b.touches(bounds)) {
-                    rejection.component = Some(id);
-                    rejection.point = body.nearest(q);
-                    rejection.bounds = Some((body.min, body.max));
-                } else if let Some((&pin, &net)) =
-                    self.pins.iter().find(|(pin, _)| stub.contains(**pin))
-                {
-                    rejection.reason = "foreign_contact";
-                    rejection.point = pin;
-                    rejection.foreign_net = (net != terminal.net).then_some(net);
-                    rejection.component = self
-                        .nets
-                        .terminals
-                        .iter()
-                        .find(|t| t.point == pin)
-                        .map(|t| t.component.id);
-                } else if let Some((i, w)) = self
-                    .circuit
-                    .wires
-                    .iter()
-                    .enumerate()
-                    .find(|(_, w)| touches(Rect::new(w.a, w.b)))
-                {
-                    let net = self.nets.wire_nets[i];
-                    rejection.reason = "foreign_contact";
-                    rejection.wire = Some(w.id);
-                    rejection.foreign_net = (net != terminal.net).then_some(net);
-                    rejection.bounds = Some((w.a, w.b));
-                    rejection.point = Rect::new(w.a, w.b).nearest(q);
-                } else if let Some(t) = plan.tunnels.iter().find(|t| touches(Rect::body(t))) {
-                    rejection.bounds = Some(t.grid_bounds());
-                    rejection.point = Rect::body(t).nearest(q);
-                } else if let Some(&(a, b)) =
-                    plan.wires.iter().find(|&&(a, b)| touches(Rect::new(a, b)))
-                {
-                    rejection.reason = "foreign_contact";
-                    rejection.bounds = Some((a, b));
-                    rejection.point = Rect::new(a, b).nearest(q);
-                } else {
-                    if hugs {
+                } else if length >= 2 {
+                    if self.hugs_any_body(p, q) {
                         fallback.get_or_insert(tunnel);
                         break;
                     }
                     self.attempts.borrow_mut().record("stub", (p, q), 0, None);
                     return Some(tunnel);
-                }
-                reject(&rejection);
-                if blockers.len() < 8 {
-                    blockers.push(rejection);
                 }
             }
         }
@@ -225,4 +136,131 @@ impl Layout<'_> {
         }
         fallback
     }
+
+    fn stub_summary(&self, t: &Terminal<'_>, plan: &Route, label: &str, bits: u8) -> StubSummary {
+        let mut escape = None;
+        let directions = Facing::ALL.map(|dir| {
+            let mut first = None;
+            // Probe four extra grid steps only for guidance. These are not route attempts.
+            for length in 1..=8 {
+                let tunnel = stub_component(t.point, dir, length, label, bits);
+                let q = tunnel.position;
+                if let Some(b) = self.stub_blocker(t, plan, dir, q, None) {
+                    if length == 1 {
+                        first = Some(b);
+                    }
+                    break;
+                }
+                if length > 4
+                    && self
+                        .stub_blocker(t, plan, dir, q, Some(Rect::body(&tunnel)))
+                        .is_none()
+                {
+                    let offset = length * GRID;
+                    if escape.is_none_or(|(_, best)| offset < best) {
+                        escape = Some((dir, offset));
+                    }
+                    break;
+                }
+            }
+            (dir, first)
+        });
+        StubSummary {
+            component: t.component.id,
+            port: t.index,
+            point: t.point,
+            directions,
+            escape,
+        }
+    }
+
+    // Call in increasing offset order. Test this step against bodies and
+    // keepouts, and the full open stub and optional label against conductors.
+    fn stub_blocker(
+        &self,
+        terminal: &Terminal<'_>,
+        plan: &Route,
+        dir: Facing,
+        q: Point,
+        bounds: Option<Rect>,
+    ) -> Option<Blocker> {
+        let p = terminal.point;
+        let previous = q - dir.transform(Point::new(GRID, 0));
+        let mut rejection = Blocker {
+            reason: "body",
+            point: q,
+            segment: (p, q),
+            component: None,
+            wire: None,
+            foreign_net: None,
+            bounds: None,
+        };
+        if !routable(p) || !routable(q) {
+            rejection.reason = "off_grid";
+            return Some(rejection);
+        }
+        if let Some(b) = self.obstruction(previous, q) {
+            return Some(Blocker {
+                segment: (p, q),
+                ..b
+            });
+        }
+        let stub = Rect::new(p + dir.transform(Point::new(1, 0)), q);
+        let touches = |r: Rect| r.touches(stub) || bounds.is_some_and(|b| r.touches(b));
+        if let Some(i) = self.blocking_bodies(previous, q).next().or_else(|| {
+            bounds.and_then(|rect| {
+                self.body_candidates(rect)
+                    .find(|&i| self.bodies[i].1.touches(rect))
+            })
+        }) {
+            let (id, body) = self.bodies[i];
+            rejection.component = Some(id);
+            rejection.point = body.nearest(q);
+            rejection.bounds = Some((body.min, body.max));
+        } else if let Some((&pin, &net)) = self.pins.iter().find(|(pin, _)| stub.contains(**pin)) {
+            rejection.reason = "foreign_contact";
+            rejection.point = pin;
+            rejection.foreign_net = (net != terminal.net).then_some(net);
+            rejection.component = self
+                .nets
+                .terminals
+                .iter()
+                .find(|t| t.point == pin)
+                .map(|t| t.component.id);
+        } else if let Some((i, w)) = self
+            .circuit
+            .wires
+            .iter()
+            .enumerate()
+            .find(|(_, w)| touches(Rect::new(w.a, w.b)))
+        {
+            let net = self.nets.wire_nets[i];
+            rejection.reason = "foreign_contact";
+            rejection.wire = Some(w.id);
+            rejection.foreign_net = (net != terminal.net).then_some(net);
+            rejection.bounds = Some((w.a, w.b));
+            rejection.point = Rect::new(w.a, w.b).nearest(q);
+        } else if let Some(t) = plan.tunnels.iter().find(|t| touches(Rect::body(t))) {
+            rejection.bounds = Some(t.grid_bounds());
+            rejection.point = Rect::body(t).nearest(q);
+        } else if let Some(&(a, b)) = plan.wires.iter().find(|&&(a, b)| touches(Rect::new(a, b))) {
+            rejection.reason = "foreign_contact";
+            rejection.bounds = Some((a, b));
+            rejection.point = Rect::new(a, b).nearest(q);
+        } else {
+            return None;
+        }
+        Some(rejection)
+    }
+}
+
+fn stub_component(p: Point, dir: Facing, length: i32, label: &str, bits: u8) -> Component {
+    let mut tunnel = Component::new(
+        Kind::Tunnel,
+        p + dir.transform(Point::new(length * GRID, 0)),
+    );
+    tunnel.label = label.into();
+    tunnel.bits = bits;
+    tunnel.facing = dir.next().next();
+    tunnel
 }

@@ -1,6 +1,6 @@
 //! One service per script, including across reconnects. Keep a shutdown
 //! handle for each peer so a silent client cannot stall script teardown.
-use crate::{Request, Service, envelope, io};
+use crate::{Request, Service, io, wire_envelope};
 use serde_json::json;
 use std::{
     io::{self as stdio, BufRead, BufReader, BufWriter, Read},
@@ -35,7 +35,7 @@ impl State {
         }
         socket.set_read_timeout(None)?;
         let mut writer = BufWriter::new(socket);
-        io::write(&mut writer, &envelope(Ok(json!({}))))?;
+        io::write(&mut writer, &wire_envelope(Ok(json!({}))))?;
         io::lines(reader, |line| {
             let request = line.and_then(Request::from_json);
             let mut service = self
@@ -50,7 +50,7 @@ impl State {
                 service.call(request)
             });
             drop(service);
-            io::write(&mut writer, &envelope(result))
+            io::write(&mut writer, &wire_envelope(result))
         })
     }
 }
