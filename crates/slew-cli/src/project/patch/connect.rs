@@ -132,6 +132,12 @@ impl Port {
         if let Self::Name(name) = self
             && !name.is_empty()
         {
+            // The legacy single digit uses "in", extended displays use "value".
+            if c.kind == slew_core::Kind::HexDisplay
+                && (name.eq_ignore_ascii_case("in") || name.eq_ignore_ascii_case("value"))
+            {
+                return Ok((c.id, 0));
+            }
             if let Some(index) = names.iter().position(|n| n == name) {
                 return Ok((c.id, index));
             }

@@ -304,7 +304,7 @@ fn render(service: &mut Service, args: &ArgMatches) -> Result<Value> {
         if let Some(ticks) = ticks.filter(|t| *t > 0) {
             let result = service.call(Request::from_arguments(
                 "simulation_run",
-                json!({"session":session,"ticks":ticks}),
+                json!({"session":session,"ticks":ticks,"stop_on_breakpoint":false}),
             )?)?;
             if result["stop_reason"] != "tick_limit" {
                 let mut error = Error::new(
@@ -344,7 +344,31 @@ fn sim(service: &mut Service, args: &ArgMatches) -> Result<Value> {
         fields["plan_only"] = args.get_flag("plan-only").into();
     }
     let (tool, structured, numbers): (_, &[_], &[_]) = match cmd {
+        "inspect" => {
+            service.call(Request::SimulationOpen {
+                capture: None,
+                options: Default::default(),
+                session: session.clone(),
+                circuit: circuit(args, "circuit"),
+            })?;
+            if let Some(ticks) = args.get_one::<u64>("ticks").filter(|&&n| n > 0) {
+                service.call(Request::from_arguments(
+                    "simulation_run",
+                    json!({"session":session,"ticks":ticks,"stop_on_breakpoint":false}),
+                )?)?;
+            }
+            if let Some(target) = args.get_one::<String>("trigger-reset-pulse") {
+                service.call(Request::from_arguments(
+                    "simulation_trigger_reset_pulse",
+                    json!({"session":session,"target":io::json_option(target)?}),
+                )?)?;
+            }
+            ("simulation_state", &["path"], &[])
+        }
         "run" => {
+            if args.get_flag("ignore-breakpoints") {
+                fields["stop_on_breakpoint"] = false.into();
+            }
             service.call(Request::SimulationOpen {
                 capture: None,
                 options: Default::default(),

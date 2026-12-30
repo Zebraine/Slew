@@ -14,6 +14,7 @@ pub(crate) enum Input {
 
 pub(crate) enum Action {
     SetInput(Identity, Input),
+    TriggerResetPulse(Identity),
     Plugin {
         target: Reference,
         action: String,
@@ -174,6 +175,24 @@ impl Runtime {
         Ok(target != current || propagated)
     }
 
+    pub(super) fn trigger_reset_pulse(
+        &mut self,
+        scope: &Scope<'_>,
+        target: &Identity,
+    ) -> Result<()> {
+        let c = scope.component(target)?;
+        if c.kind != Kind::ResetPulse || !self.sim.trigger_reset_pulse(&scope.path, c.id) {
+            return Err(Error::new(
+                "invalid_target",
+                "Expected a Reset Pulse in the selected instance.",
+            ));
+        }
+        self.changed();
+        self.propagate_pending();
+        self.record();
+        Ok(())
+    }
+
     pub(super) fn plugin_action(
         &mut self,
         project: &Project,
@@ -276,11 +295,12 @@ impl Runtime {
         Ok(changed || propagate)
     }
 
-    pub(crate) fn control(
+    pub(super) fn control(
         &mut self,
         project: &Project,
         session: &str,
         action: Action,
+        scope: &Scope<'_>,
     ) -> Result<Value> {
         // Reset is an explicit recovery path. A propagation limit can also be retried by resuming.
         match action {
@@ -293,10 +313,15 @@ impl Runtime {
         if self.progress.fault.is_none() {
             self.progress = Default::default();
         }
+        let triggering = matches!(action, Action::TriggerResetPulse(_));
         let pausing = matches!(action, Action::SetEnabled(false));
         let mut reason = None;
         let mut before_reset = None;
         let (name, changed) = match action {
+            Action::TriggerResetPulse(target) => {
+                self.trigger_reset_pulse(scope, &target)?;
+                ("trigger_reset_pulse", true)
+            }
             Action::Plugin {
                 target,
                 action,
@@ -346,7 +371,12 @@ impl Runtime {
             }
         };
         self.account()?;
-        let mut state = self.state(project, session);
+        let hits = self.take_hits();
+        let mut state = if triggering {
+            self.full_state(project, session, scope)
+        } else {
+            self.state(project, session)
+        };
         let changed = before_reset.map_or(changed, |old| old != state);
         self.attach_capture(&mut state);
         if !pausing && let Err(mut error) = self.require_ready() {
@@ -356,6 +386,12 @@ impl Runtime {
         let mut result =
             json!({"session_id":session, "action":name, "changed":changed, "state":state});
         self.attach_status(&mut result);
+        result["breakpoint_hits"] = super::breakpoint_hits(&hits);
+        result["stop_reason"] = if hits.is_empty() {
+            Value::Null
+        } else {
+            "breakpoint".into()
+        };
         if let Some(reason) = reason {
             result["reason"] = reason.into();
         }

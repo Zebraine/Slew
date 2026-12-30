@@ -90,7 +90,7 @@ impl Runtime {
         } else {
             Scope::resolve(project, &self.sim, path)?
         };
-        let mut result = self.control(project, session, action);
+        let mut result = self.control(project, session, action, &scope);
         let data = match &mut result {
             Ok(v) => v,
             Err(e) => &mut e.details,

@@ -23,7 +23,7 @@ use crate::plugins::load_dependencies;
 use crate::project::{Cache, Compilation, Session};
 use serde_json::{Value, json};
 use slew_core::{Kind, Project};
-use slew_sim::{Bit, Problem, ProjectSimulator, Value as Signal};
+use slew_sim::{Bit, BreakpointHit, Problem, ProjectSimulator, Value as Signal};
 use std::sync::Arc;
 use target::{Port, Scope, resolve_watch};
 
@@ -57,6 +57,18 @@ pub(crate) fn word(value: &Value, width: u8) -> Result<u32> {
 fn value(v: Signal) -> Value {
     json!({"bits":v.width(),"binary":v.binary(),"number":v.number()})
 }
+fn breakpoint_hits<'a>(hits: impl IntoIterator<Item = &'a BreakpointHit>) -> Value {
+    hits.into_iter()
+        .map(|hit| {
+            json!({
+                "instance_path":hit.instance_path,"component":hit.component,
+                "label":hit.label,"message":hit.message,"mode":hit.mode,
+                "actual":value(hit.actual),"expected":value(hit.expected),"hit_count":hit.hit_count
+            })
+        })
+        .collect()
+}
+
 fn tone(v: Option<Signal>, mismatch: bool) -> &'static str {
     if mismatch {
         return "width_mismatch";
@@ -90,6 +102,7 @@ pub(crate) struct Template {
     plugins: Vec<Value>,
     memory: Arc<MemoryGovernor>,
     root: slew_core::Id,
+    has_breakpoints: bool,
 }
 
 impl Template {
@@ -106,6 +119,12 @@ impl Template {
         );
         let compilation = cache.compile(project, root, &registry, &doc.source)?;
         Ok(Arc::new(Self {
+            has_breakpoints: project.circuits.iter().any(|d| {
+                d.circuit
+                    .components
+                    .iter()
+                    .any(|c| c.kind == Kind::Breakpoint)
+            }),
             compilation,
             project: project.clone(),
             registry,
@@ -125,6 +144,36 @@ fn next_generation() -> u64 {
 }
 
 impl Runtime {
+    // Avoid scanning all instances on every tick in projects without observers.
+    fn take_hits(&mut self) -> Vec<BreakpointHit> {
+        if self.template.has_breakpoints && self.sim.is_settled() {
+            self.sim.take_breakpoint_hits()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn instrument_state(&self, scope: &Scope<'_>, data: &mut Value) {
+        data["breakpoint_hits"] = breakpoint_hits(self.sim.breakpoint_hits());
+        let mut remaining = serde_json::Map::new();
+        let mut active = Vec::new();
+        if let Some(view) = self.sim.view(&scope.path) {
+            for c in &scope.def.circuit.components {
+                match c.kind {
+                    Kind::ResetPulse => {
+                        if let Some(ticks) = view.reset_pulse_remaining(c.id) {
+                            remaining.insert(c.id.to_string(), ticks.into());
+                        }
+                    }
+                    Kind::Breakpoint if view.is_breakpoint_active(c.id) => active.push(c.id),
+                    _ => {}
+                }
+            }
+        }
+        data["reset_pulse_remaining"] = Value::Object(remaining);
+        data["active_breakpoints"] = json!(active);
+    }
+
     fn changed(&mut self) {
         self.generation = next_generation();
     }
@@ -318,6 +367,7 @@ impl Runtime {
             "diagnostics":self.diagnostics(&scope.path)});
         self.attach_outcome(&mut data, false);
         scope.describe(&mut data);
+        self.instrument_state(scope, &mut data);
         if let Some(ports) = watch {
             data["watch"] = ports.iter().map(|port| port.project(sim)).collect();
         } else if let Some(view) = sim.view(&scope.path) {
@@ -352,7 +402,16 @@ impl Runtime {
                     }
                 }
                 let input = root.input(c.id);
-                let observed = if matches!(c.kind, Kind::Pin | Kind::Probe | Kind::Led) {
+                let read_port = matches!(
+                    c.kind,
+                    Kind::Pin
+                        | Kind::Probe
+                        | Kind::Led
+                        | Kind::LedBar
+                        | Kind::HexDisplay
+                        | Kind::Breakpoint
+                );
+                let observed = if read_port {
                     root.port_value(c.id, 0)
                 } else {
                     root.stored_value(c.id)
@@ -362,12 +421,16 @@ impl Runtime {
                             _ => None,
                         })
                 };
-                let observed_tone = tone(
-                    observed,
-                    matches!(c.kind, Kind::Pin | Kind::Probe | Kind::Led)
-                        && root.port_mismatch(c.id, 0),
-                );
-                components.push(json!({"id":c.id,"kind":c.kind.name(),"label":c.label,"value":observed.map(value),"tone":observed_tone,"ports":ports}));
+                let observed_tone = tone(observed, read_port && root.port_mismatch(c.id, 0));
+                let mut item = json!({"id":c.id,"kind":c.kind.name(),"label":c.label,"value":observed.map(value),"tone":observed_tone,"ports":ports});
+                match c.kind {
+                    Kind::ResetPulse => {
+                        item["remaining_ticks"] = json!(root.reset_pulse_remaining(c.id))
+                    }
+                    Kind::Breakpoint => item["active"] = root.is_breakpoint_active(c.id).into(),
+                    _ => {}
+                }
+                components.push(item);
                 let reading = || json!({"id":c.id,"label":c.label,"value":observed.map(value),"tone":observed_tone});
                 match c.kind {
                     Kind::Pin => pins.push(reading()),
@@ -388,6 +451,7 @@ impl Runtime {
         let mut data = json!({"session_id":session,"main":project.main,"root":self.root_info(project),"enabled":sim.enabled(),"limited":sim.limited(),"steps":sim.steps() - self.step_origin,"ticks":sim.ticks(),
         "pending_count":sim.pending_count(),"settled":sim.is_settled(),"components":components,"wires":wires,"pins":pins,"probes":probes,"inputs":inputs,"diagnostics":diagnostics,"plugins":self.template.plugins});
         scope.describe(&mut data);
+        self.instrument_state(scope, &mut data);
         self.attach_outcome(&mut data, false);
         data
     }

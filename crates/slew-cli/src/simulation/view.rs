@@ -114,7 +114,31 @@ impl Runtime {
             {
                 view.joysticks.insert(c.id, offset);
             }
-            if matches!(c.kind, Kind::Led | Kind::SevenSegment | Kind::HexDisplay)
+            match c.kind {
+                Kind::HexDisplay => {
+                    if let Some(digits) = sim.hex_indicators(c.id) {
+                        if let Some(first) = digits.first() {
+                            view.indicators.insert(c.id, *first);
+                        }
+                        view.hex_indicators.insert(c.id, digits);
+                    }
+                }
+                Kind::LedBar => {
+                    if let Some(lights) = sim.led_bar_lights(c.id) {
+                        view.led_bar_lights.insert(c.id, lights);
+                    }
+                }
+                Kind::ResetPulse => {
+                    if let Some(ticks) = sim.reset_pulse_remaining(c.id) {
+                        view.reset_pulse_remaining.insert(c.id, ticks);
+                    }
+                }
+                Kind::Breakpoint if sim.is_breakpoint_active(c.id) => {
+                    view.active_breakpoints.insert(c.id);
+                }
+                _ => {}
+            }
+            if matches!(c.kind, Kind::Led | Kind::SevenSegment)
                 && let Some(lights) = sim.indicator(c.id)
             {
                 view.indicators.insert(c.id, lights);

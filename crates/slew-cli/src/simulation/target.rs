@@ -248,7 +248,7 @@ struct Target {
     port: Option<crate::project::patch::connect::Port>,
 }
 
-pub(super) fn component_target(item: &Value) -> Result<(Identity, Vec<Value>)> {
+pub(crate) fn component_target(item: &Value) -> Result<(Identity, Vec<Value>)> {
     let target = Target::parse(item)?;
     if target.port.is_some() {
         return Err(Error::invalid(

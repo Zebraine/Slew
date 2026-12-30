@@ -762,3 +762,42 @@ fn w10_shell_reports_exact_plans_and_distinct_coverage() {
     c.finish();
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn slice_then_reduce_matches_a_nor_inverter_on_every_lane() {
+    let mut project = Project::default();
+    let other = project.add("Equivalent".into()).unwrap();
+    for id in [project.main, other] {
+        let c = &mut project.circuit_mut(id).unwrap().circuit;
+        pin(c, Point::ZERO, "Data", 4, false);
+        let mut slice = Component::new(Kind::BitSlice, Point::new(40, 0));
+        slice.input_bits = 4;
+        slice.bit_slice.lsb = 1;
+        slice.bits = 2;
+        c.add_component(slice);
+        let mut reduction = Component::new(Kind::ReductionGate, Point::new(80, 0));
+        reduction.bits = 2;
+        let mut output = reduction.position;
+        if id == other {
+            reduction.reduction.op = slew_core::ReductionOp::Nor;
+            let invert = Component::new(Kind::Gate(Gate::Not), Point::new(100, 0));
+            output = invert.position;
+            c.add_component(invert);
+        }
+        c.add_component(reduction);
+        pin(c, output, "Any", 1, true);
+    }
+    let path = std::env::temp_dir().join(format!("reduce-{:016x}.lrs", getrandom::u64().unwrap()));
+    std::fs::write(&path, super::memory_project::native(project)).unwrap();
+    let file = path.to_str().unwrap();
+    let table = super::command(&["sim", "truth-table", file]);
+    assert_eq!(table["evaluated_vectors"], 16);
+    for row in table["rows"].as_array().unwrap() {
+        let data = row["inputs"]["Data"].as_u64().unwrap();
+        assert_eq!(row["outputs"]["Any"]["number"], u64::from(data & 6 != 0));
+    }
+    let proof = super::command(&["sim", "equiv", file, "--circuit-b", "Equivalent"]);
+    assert_eq!(proof["proof"], "exhaustive");
+    assert_eq!(proof["evaluated_vectors"], 16);
+    std::fs::remove_file(path).unwrap();
+}

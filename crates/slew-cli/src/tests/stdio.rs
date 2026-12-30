@@ -199,6 +199,7 @@ fn progressive_help_covers_every_command() {
         "inspect metrics",
         "sim",
         "sim run",
+        "sim inspect",
         "sim test",
         "sim truth-table",
         "sim equivalence",
@@ -378,3 +379,38 @@ mod plugins;
 mod action_project;
 #[path = "stdio/plugin_actions.rs"]
 mod plugin_actions;
+
+#[test]
+fn shell_breakpoint_stop_and_reset_pulse_inspection() {
+    use slew_core::{Component, Kind, Point, Project};
+    let mut project = Project::default();
+    let circuit = &mut project.main_circuit_mut().circuit;
+    let mut reset = Component::new(Kind::ResetPulse, Point::ZERO);
+    reset.label = "Boot".into();
+    circuit.add_component(reset);
+    let mut bp = Component::new(Kind::Breakpoint, Point::ZERO);
+    bp.breakpoint.active_high = false;
+    circuit.add_component(bp);
+    let path = std::env::temp_dir().join(format!("pulse-{:016x}.lrs", getrandom::u64().unwrap()));
+    std::fs::write(&path, memory_project::native(project)).unwrap();
+    let file = path.to_str().unwrap();
+    let stop = command(&["sim", "run", file, "--ticks", "10"]);
+    assert_eq!(stop["stop_reason"], "breakpoint");
+    assert_eq!(stop["ticks_advanced"], 2);
+    assert_eq!(stop["fault"], Value::Null);
+    assert_eq!(stop["breakpoint_hits"][0]["component"], 2);
+    let full = command(&["sim", "run", file, "--ticks", "10", "--ignore-breakpoints"]);
+    assert_eq!(full["ticks_advanced"], 10);
+    let state = command(&[
+        "sim",
+        "inspect",
+        file,
+        "--ticks",
+        "10",
+        "--trigger-reset-pulse",
+        r#"{"label":"Boot"}"#,
+    ]);
+    assert_eq!(state["reset_pulse_remaining"]["1"], 2);
+    assert_eq!(state["active_breakpoints"], json!([]));
+    std::fs::remove_file(path).unwrap();
+}

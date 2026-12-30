@@ -66,6 +66,9 @@ enum Step {
         #[serde(default, deserialize_with = "supplied")]
         unknown: Option<bool>,
     },
+    TriggerResetPulse {
+        target: Value,
+    },
     PluginAction {
         target: Value,
         action: String,
@@ -142,6 +145,9 @@ fn parse(item: &Value, setup: bool, service: &Service) -> Result<Step> {
     }
     let mut step = Step::deserialize(item).map_err(Error::invalid)?;
     match &mut step {
+        Step::TriggerResetPulse { target } => {
+            component_target(target)?;
+        }
         Step::MemoryWrite { target, edit } => {
             component_target(target)?;
             if let Some(path) = &mut edit.hex_path {
@@ -162,7 +168,7 @@ fn parse(item: &Value, setup: bool, service: &Service) -> Result<Step> {
         }
         _ if setup => {
             return Err(Error::invalid(
-                "Setup accepts memory_write, set_input or plugin_action.",
+                "Setup accepts memory_write, set_input, trigger_reset_pulse or plugin_action.",
             ));
         }
         Step::Run {
@@ -379,7 +385,11 @@ impl Plan {
             let assertion = matches!(step, Step::Assert { .. } | Step::AssertMemory { .. });
             bench.index = (!setup).then_some(index);
             let result = match bench.execute(step) {
-                Ok(result) => result,
+                Ok(result) => {
+                    // Tests and batch cases run to their own assertions and deadlines.
+                    bench.runtime.take_hits();
+                    result
+                }
                 Err(mut e) => {
                     self.options
                         .attach(&bench.runtime, &project, &scope, None, &mut e.details)?;
@@ -468,18 +478,20 @@ impl Bench<'_> {
             .map(|v| Condition::compile(self.project, &self.runtime.sim, &scope, v, 1, &mut budget))
             .transpose()?;
         let start = self.runtime.sim.ticks();
-        let outcome = self
-            .runtime
-            .run_ticks(ticks, condition.as_mut(), None, |sim, offset| {
-                let tick = self.ticks + offset;
-                self.trace.record(&self.watch, sim, self.index, tick);
-                if let Some(wave) = &mut self.wave {
-                    wave.capture(sim, tick)?;
-                }
-                Ok(())
-            });
+        let outcome =
+            self.runtime
+                .run_ticks(ticks, condition.as_mut(), false, None, |sim, offset| {
+                    let tick = self.ticks + offset;
+                    self.trace.record(&self.watch, sim, self.index, tick);
+                    if let Some(wave) = &mut self.wave {
+                        wave.capture(sim, tick)?;
+                    }
+                    Ok(())
+                });
         self.ticks += self.runtime.sim.ticks().saturating_sub(start);
-        let (advanced, matched) = outcome?;
+        let super::run::RunOutcome {
+            advanced, matched, ..
+        } = outcome?;
         self.runtime.require_ready()?;
         if let (Some(condition), Some(spec)) = (condition, until) {
             let mut deadline = condition.deadline(&spec, ticks, advanced, matched, require_match);
@@ -522,6 +534,11 @@ impl Bench<'_> {
                     _ => return Err(Error::invalid("Specify value or unknown:true.")),
                 };
                 rt.set_input(self.project, root_id(&target)?, input)?;
+            }
+            Step::TriggerResetPulse { target } => {
+                let (identity, path) = component_target(&target)?;
+                let scope = Scope::resolve(self.project, &rt.sim, &path)?;
+                rt.trigger_reset_pulse(&scope, &identity)?;
             }
             Step::PluginAction {
                 target,

@@ -637,7 +637,7 @@ fn sim() -> Command {
         command(
             "run",
             "Advance settled clock ticks and watch signals",
-            "Open a fresh simulation and stop at a tick limit or a matching condition.\n\
+            "Open a fresh simulation and stop at a breakpoint, tick limit or matching condition.\n\
             Return counters, stop reason and selected signals. JSON options take inline values.",
             "Examples\n  \
             slew-cli sim run examples/counter.lrs --ticks 6 --watch '[3]' --sample-every 1\n  \
@@ -676,11 +676,26 @@ fn sim() -> Command {
         .arg(option("capture","JSON",r#"Record bounded watches or abnormal changes, e.g. {"watch":[3],"edge_summary":true,"max_edges":64,"include_table":true}"#))
         .arg(option("path","JSON","Instance path for watches and observations"))
         .arg(flag("include-state", "Return the full final state"))
+        .arg(flag("ignore-breakpoints","Continue past breakpoint hits to a predicate or tick limit"))
         .arg(option(
             "vcd",
             "JSON",
             r#"Waveform options, e.g. {"output":"trace.vcd","signals":[3]}"#,
         )),
+    )
+    .subcommand(
+        command(
+            "inspect",
+            "Inspect live components and pulse counters",
+            "Open a fresh simulation, optionally advance ticks, then trigger a Reset Pulse and inspect the selected instance.",
+            r#"Example
+  slew-cli sim inspect board.lrs --ticks 4 --trigger-reset-pulse '{"label":"Reset"}'"#,
+        )
+        .arg(path("FILE", "Project to simulate"))
+        .arg(circuit("circuit"))
+        .arg(option("ticks","N","Advance this many ticks before inspection").value_parser(value_parser!(u64)))
+        .arg(option("trigger-reset-pulse","JSON","Reset Pulse target with optional instance path"))
+        .arg(option("path","JSON","Instance path for inspection"))
     )
     .subcommand(
         command(

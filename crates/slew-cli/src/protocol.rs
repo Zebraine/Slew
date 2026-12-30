@@ -232,6 +232,12 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
     }
     if simulation && matches!(field, "target" | "ram") {
         crate::simulation::target::validate_selector(value, path)?;
+        if tool == "simulation_trigger_reset_pulse" && value.get("port").is_some() {
+            return Err(invalid(
+                path,
+                "A Reset Pulse target must identify a component without a port.",
+            ));
+        }
     }
     if !tool.is_empty()
         && matches!(field, "circuit" | "circuit_a" | "circuit_b")

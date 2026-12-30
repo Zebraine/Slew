@@ -10,6 +10,7 @@ mod diagnostics;
 mod extraction;
 mod frame;
 mod guided;
+mod instruments;
 mod metrics;
 mod primitives;
 mod render;

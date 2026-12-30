@@ -32,6 +32,8 @@ pub struct Run {
     #[serde(default, deserialize_with = "supplied")]
     require_match: Option<bool>,
     #[serde(default, deserialize_with = "supplied")]
+    stop_on_breakpoint: Option<bool>,
+    #[serde(default, deserialize_with = "supplied")]
     sample_every: Option<u64>,
     #[serde(default, deserialize_with = "supplied")]
     trace_window: Option<usize>,
@@ -51,6 +53,13 @@ enum StateScope {
     Root,
     #[default]
     Selected,
+}
+
+#[derive(Default)]
+pub(super) struct RunOutcome {
+    pub advanced: u64,
+    pub matched: bool,
+    hits: Vec<slew_sim::BreakpointHit>,
 }
 
 struct Record {
@@ -207,10 +216,15 @@ impl Runtime {
         }
         recent.record(&watch, &self.sim, None, 0);
         self.progress = Default::default();
-        let (advanced, matched) = self
+        let RunOutcome {
+            advanced,
+            matched,
+            hits,
+        } = self
             .run_ticks(
                 ticks,
                 condition.as_mut(),
+                request.stop_on_breakpoint.unwrap_or(true),
                 request
                     .capture
                     .map(|config| (config, request.path.as_slice())),
@@ -245,11 +259,14 @@ impl Runtime {
         );
         self.attach_capture(&mut data);
         data["ticks_advanced"] = advanced.into();
+        data["breakpoint_hits"] = super::breakpoint_hits(&hits);
         let fault = self.progress.fault.as_ref();
         data["stop_reason"] = if self.sim.limited() {
             "propagation_limit"
         } else if fault.is_some() {
             "fault"
+        } else if !hits.is_empty() {
+            "breakpoint"
         } else if matched {
             "condition_matched"
         } else {
@@ -257,6 +274,7 @@ impl Runtime {
         }
         .into();
         if fault.is_none()
+            && hits.is_empty()
             && let (Some(c), Some(spec)) = (&condition, &request.until)
         {
             data["deadline"] = c.deadline(spec, ticks, advanced, matched, require_match);
@@ -304,7 +322,7 @@ impl Runtime {
         if let Some(wave) = wave {
             data["vcd"] = wave.finish()?;
         }
-        if require_match && !matched {
+        if require_match && !matched && hits.is_empty() {
             let mut error = Error::new(
                 "deadline_expired",
                 "Required predicate did not match by the tick limit.",
@@ -320,15 +338,21 @@ impl Runtime {
         &mut self,
         ticks: u64,
         mut condition: Option<&mut Condition<'_>>,
+        stop_on_breakpoint: bool,
         capture: Option<(super::capture::Config, &[Value])>,
         sample: impl FnMut(&ProjectSimulator, u64) -> Result<()>,
-    ) -> Result<(u64, bool)> {
+    ) -> Result<RunOutcome> {
         self.require_settled()?;
 
         let mut matches =
             |sim: &ProjectSimulator| condition.as_mut().is_some_and(|c| c.sample(sim));
         let matched = matches(&self.sim);
-        let advancing = !matched && ticks > 0;
+        // Opening a simulation settles the initial levels. Keep those events
+        // visible to read-only state/render until the first execution request.
+        let pending_hit = stop_on_breakpoint
+            && self.template.has_breakpoints
+            && self.sim.breakpoint_hits().next().is_some();
+        let advancing = !matched && !pending_hit && ticks > 0;
         if advancing && !self.sim.has_clock_source() {
             return Err(Error::new(
                 "no_clocks",
@@ -338,13 +362,21 @@ impl Runtime {
         if let Some((config, path)) = capture {
             self.configure_capture(Some(config), Some(path))?;
         }
+        let initial = self.take_hits();
+        if pending_hit {
+            return Ok(RunOutcome {
+                matched,
+                hits: initial,
+                advanced: 0,
+            });
+        }
         if advancing {
             self.changed();
         }
         if self.has_edge_summary() {
-            self.run_loop::<true>(ticks, matched, matches, sample)
+            self.run_loop::<true>(ticks, matched, stop_on_breakpoint, matches, sample)
         } else {
-            self.run_loop::<false>(ticks, matched, matches, sample)
+            self.run_loop::<false>(ticks, matched, stop_on_breakpoint, matches, sample)
         }
     }
 
@@ -352,10 +384,12 @@ impl Runtime {
         &mut self,
         ticks: u64,
         mut matched: bool,
+        stop_on_breakpoint: bool,
         mut matches: impl FnMut(&ProjectSimulator) -> bool,
         mut sample: impl FnMut(&ProjectSimulator, u64) -> Result<()>,
-    ) -> Result<(u64, bool)> {
+    ) -> Result<RunOutcome> {
         let mut advanced = 0;
+        let mut hits = Vec::new();
         let mut outcome = Ok(());
         let mut reserved = self.capture.as_ref().map_or(0, |r| r.estimated_bytes());
         while !matched && advanced < ticks {
@@ -375,11 +409,20 @@ impl Runtime {
             if advanced.is_multiple_of(256) {
                 self.reserve_growth()?;
             }
+            let current = self.take_hits();
             sample(&self.sim, advanced)?;
             matched = matches(&self.sim);
+            if stop_on_breakpoint && !current.is_empty() {
+                hits = current;
+                break;
+            }
         }
         self.finish_propagation(outcome);
         self.reserve_growth()?;
-        Ok((advanced, matched))
+        Ok(RunOutcome {
+            advanced,
+            matched,
+            hits,
+        })
     }
 }

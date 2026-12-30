@@ -147,6 +147,9 @@ impl Runtime {
             &request.target,
             request.edit,
         );
+        if let Ok(data) = &mut result {
+            data["breakpoint_hits"] = super::breakpoint_hits(&self.take_hits());
+        }
         let data = match &mut result {
             Ok(v) => v,
             Err(e) => &mut e.details,

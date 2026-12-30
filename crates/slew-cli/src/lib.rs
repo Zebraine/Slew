@@ -378,6 +378,12 @@ pub enum Request {
     },
     SimulationMemoryRead(MemoryRead),
     SimulationMemoryWrite(MemoryWrite),
+    SimulationTriggerResetPulse {
+        #[serde(flatten)]
+        options: Options,
+        session: String,
+        target: Value,
+    },
     SimulationPluginAction {
         #[serde(flatten)]
         options: Options,
@@ -476,6 +482,7 @@ impl Request {
             | Self::SimulationRun(Run { session, .. })
             | Self::SimulationMemoryRead(MemoryRead { session, .. })
             | Self::SimulationMemoryWrite(MemoryWrite { session, .. })
+            | Self::SimulationTriggerResetPulse { session, .. }
             | Self::SimulationPluginAction { session, .. }
             | Self::SimulationSetInput { session, .. }
             | Self::SimulationSettle { session, .. }
@@ -948,6 +955,19 @@ impl Service {
                 let id = new_session_id(&self.sessions)?;
                 let seed = self.fork_seed(&session, checkpoint)?;
                 self.open_fork(id, seed)
+            }
+            Request::SimulationTriggerResetPulse {
+                session,
+                target,
+                options,
+            } => {
+                let (identity, path) = simulation::target::component_target(&target)?;
+                self.progress(
+                    &session,
+                    Action::TriggerResetPulse(identity),
+                    &path,
+                    options,
+                )
             }
             Request::SimulationPluginAction {
                 options,
