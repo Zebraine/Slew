@@ -2,7 +2,6 @@
 //! an eager simulator using the same modules, stimuli and wall-clock sample.
 use super::super::*;
 use slew_core::Kind;
-use std::{fs, path::Path};
 
 fn compare_instance(
     project: &Project,
@@ -54,28 +53,12 @@ fn compare_instance(
 }
 
 fn compare(file: &str, ticks: usize, stride: usize, audio_count: usize, rasters: usize) {
-    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples")
-        .join(file);
-    let project = Arc::new(slew_file::parse_native(&fs::read(&file).unwrap()).unwrap());
-    let mut plugins = Registry::default();
-    for source in &project.plugin_sources {
-        plugins
-            .load(&fs::read(file.parent().unwrap().join(&source.path)).unwrap())
-            .unwrap();
-    }
+    let context = super::support::example_context(file);
+    let project = context.project.clone();
     let mut engine = Engine::default();
-    engine.command(Command::Configure(Context {
-        revision: 1,
-        root: project.main,
-        circuit: project.main,
-        project: project.clone(),
-        path: vec![],
-        language: Language::English,
-        plugins: plugins.clone(),
-    }));
     let mut eager = ProjectSimulator::default();
-    eager.set_plugins(plugins);
+    eager.set_plugins(context.plugins.clone());
+    engine.command(Command::Configure(context));
     eager.synchronize(&project, project.main);
     if let Some(seconds) = engine.last_wall_clock {
         eager.sync_wall_clock(seconds);

@@ -32,7 +32,12 @@ fn wait(
 
 #[test]
 fn simulation_continues_without_gui_and_latest_slot_does_not_queue_frames() {
-    let (mut workspace, _, _) = workspace();
+    let mut project = Project::default();
+    let circuit = &mut project.main_circuit_mut().circuit;
+    circuit.add_component(Component::new(Kind::Clock, Point::ZERO));
+    circuit.add_component(Component::new(Kind::Led, Point::ZERO));
+    let mut workspace = Workspace::default();
+    workspace.replace_project(project);
     let mut worker = Worker::new(|| {});
     worker.synchronize(&mut workspace, false);
     worker.action(SimulationAction::SetTickRate(TickHz::new(32768).unwrap()));
@@ -56,6 +61,30 @@ fn simulation_continues_without_gui_and_latest_slot_does_not_queue_frames() {
     worker.receive(&mut workspace);
     assert_eq!(workspace.simulation_mut().ticks, ticks);
     assert!(workspace.simulation_mut().automatic_ticks);
+}
+
+#[test]
+fn silent_sleep_publishes_one_final_snapshot_and_waits_for_input() {
+    let (mut workspace, _, _) = workspace();
+    let mut worker = Worker::new(|| {});
+    worker.synchronize(&mut workspace, false);
+    worker.action(SimulationAction::SetTickRate(TickHz::UNLIMITED));
+    worker.action(SimulationAction::ToggleTicks);
+    for ticks in [3, 7] {
+        wait(&mut worker, &mut workspace, |v| {
+            v.pending == 0 && v.ticks == ticks
+        });
+        let view = workspace.simulation_mut();
+        assert!(view.enabled && view.automatic_ticks);
+        assert_eq!(worker.reported_ticks, ticks);
+        thread::sleep(Duration::from_millis(50));
+        assert!(worker.shared.latest.lock().unwrap().is_none());
+        if ticks == 3 {
+            worker.action(SimulationAction::Tick);
+        }
+    }
+    worker.stop();
+    assert!(worker.stopped());
 }
 
 #[test]

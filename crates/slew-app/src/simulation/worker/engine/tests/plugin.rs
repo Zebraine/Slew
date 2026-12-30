@@ -62,11 +62,24 @@ fn module_with_exports(fail: bool, output_code: &str, sample_code: &str, exports
             })
         },
     ];
+    compile(responses, output_code, sample_code, exports)
+}
+
+fn response_offset(index: usize) -> usize {
+    32768 + index * 16384
+}
+
+fn compile(
+    responses: [api::Response; 5],
+    output_code: &str,
+    sample_code: &str,
+    exports: &str,
+) -> Plugin {
     let mut data = String::new();
     let mut packed = vec![];
     for (i, response) in responses.into_iter().enumerate() {
         let bytes = serde_json::to_vec(&response).unwrap();
-        let at = 32768 + i * 16384;
+        let at = response_offset(i);
         let escaped: String = bytes.iter().map(|b| format!("\\{b:02x}")).collect();
         data.push_str(&format!("(data (i32.const {at}) \"{escaped}\")"));
         packed.push(((bytes.len() as u64) << 32) | at as u64);
@@ -93,6 +106,112 @@ fn module_with_exports(fail: bool, output_code: &str, sample_code: &str, exports
     ))
     .unwrap();
     Plugin::load(&wasm).unwrap()
+}
+
+#[test]
+fn deferred_graphics_only_clock_input_keeps_the_worker_awake() {
+    use api::*;
+    let manifest = Manifest {
+        abi: ABI_VERSION,
+        id: "test.indicator".into(),
+        version: "1".into(),
+        name: "Indicator".into(),
+        tools: vec![Tool {
+            id: "lamp".into(),
+            name: "Lamp".into(),
+            bounds: [[-10, -10], [10, 10]],
+            ports: vec![Port {
+                id: "in".into(),
+                label: "Input".into(),
+                at: [-10, 0],
+                width: 1,
+                output: false,
+            }],
+            graphics: vec![],
+            properties: vec![],
+            actions: vec![],
+        }],
+    };
+    let signals = vec![slew_sim::Value::known(1, 0).into()];
+    let request = Request::StableOutputs(StableEvaluation {
+        tool: "lamp".into(),
+        properties: Default::default(),
+        inputs: signals.clone(),
+        state: vec![],
+    });
+    let output = Response::StableOutputs(StableOutputs {
+        outputs: signals.clone(),
+        graphics: vec![Shape::Text {
+            at: [0, 0],
+            size: 10,
+            text: "0".into(),
+            color: [0, 0, 0, 255],
+        }],
+    });
+    // Copy the single input digit to the displayed text in the response.
+    let value = serde_json::to_string(&request)
+        .unwrap()
+        .find(r#""value":0"#)
+        .unwrap()
+        + 8;
+    let digit = serde_json::to_string(&output)
+        .unwrap()
+        .find(r#""text":"0""#)
+        .unwrap()
+        + 8;
+    let code = format!(
+        "i32.const {} i32.const {value} i32.load8_u i32.store8",
+        response_offset(3) + digit
+    );
+    let plugin = compile(
+        [
+            Response::Manifest(manifest),
+            Response::StableContract(StableContract {
+                outputs: vec![],
+                graphics_inputs: vec![0],
+                state_inputs: None,
+                no_graphics: false,
+            }),
+            Response::Update(Update {
+                outputs: signals,
+                state: vec![],
+                graphics: vec![],
+            }),
+            output,
+            Response::Error("Stateless lamp cannot sample".into()),
+        ],
+        &code,
+        "",
+        "",
+    );
+    let (mut context, id) = context(plugin);
+    let c = &mut Arc::make_mut(&mut context.project)
+        .main_circuit_mut()
+        .circuit;
+    c.add_component(slew_core::Component::new(
+        slew_core::Kind::Clock,
+        c.component(id).unwrap().ports()[0],
+    ));
+    let mut engine = Engine::default();
+    engine.command(Command::Configure(context));
+    super::support::finish(&mut engine);
+    engine.command(Command::Action(
+        1,
+        SimulationAction::SetTickRate(TickHz::UNLIMITED),
+    ));
+    engine.command(Command::Action(1, SimulationAction::ToggleTicks));
+    for tick in 1..=16 {
+        assert_eq!(
+            engine.advance_until(Some(Instant::now())),
+            Some(Duration::ZERO)
+        );
+        let view = engine.snapshot().unwrap().view;
+        assert_eq!(view.ticks, tick);
+        let [Shape::Text { text, .. }] = view.plugin_graphics[&id].as_ref() else {
+            panic!("Missing lamp");
+        };
+        assert_eq!(text, &(tick % 2).to_string());
+    }
 }
 
 // Echo the Unix seconds from the action into a text shape, so the test
@@ -239,6 +358,7 @@ fn clock_deadlines_require_a_visible_running_opted_in_hierarchy() {
     // This clock is a pure display. It samples state but needs no output
     // calls until a snapshot is requested.
     let report = engine.sim.settle().unwrap();
+    assert_eq!(engine.sim.quiescence_period(), None);
     assert_eq!(report.evaluated_plugins, 0);
     assert!(report.sampled_plugins > 0);
     assert!(engine.wall_clock_wait().unwrap() <= Duration::from_millis(1002));

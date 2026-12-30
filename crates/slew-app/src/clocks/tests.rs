@@ -185,6 +185,7 @@ fn presentation_yields_only_at_a_settled_edge_and_keeps_remaining_ticks() {
         |sim| sim.step_batch().is_ok(),
         || Duration::ZERO,
         Some(now),
+        |_| false,
     );
     assert_eq!(
         (sim.ticks(), sim.pending_count(), delay),
@@ -199,6 +200,37 @@ fn unlimited() -> Clocks {
     clocks.action(&SimulationAction::SetTickRate(TickHz::UNLIMITED));
     clocks.action(&SimulationAction::ToggleTicks);
     clocks
+}
+
+#[test]
+fn sleeping_on_a_paced_edge_discards_the_entire_backlog() {
+    let (mut sim, _) = fixture();
+    let mut clocks = Clocks::default();
+    clocks.action(&SimulationAction::SetTickRate(TickHz::new(1000).unwrap()));
+    clocks.action(&SimulationAction::ToggleTicks);
+    let start = Instant::now();
+    let step = |sim: &mut ProjectSimulator| sim.step_batch().is_ok();
+    clocks.poll(start, &mut sim, None, step);
+    let delay = clocks.poll_slice(
+        start + Duration::from_millis(40),
+        &mut sim,
+        step,
+        || Duration::ZERO,
+        None,
+        |sim| {
+            assert_eq!(sim.pending_count(), 0);
+            sim.ticks() == 3
+        },
+    );
+    assert_eq!((delay, sim.ticks(), clocks.deadline), (None, 3, None));
+    let resumed = start + Duration::from_secs(30);
+    assert_eq!(
+        poll(&mut clocks, resumed, &mut sim),
+        Some(Duration::from_millis(1))
+    );
+    assert_eq!(sim.ticks(), 3);
+    poll(&mut clocks, resumed + Duration::from_millis(1), &mut sim);
+    assert_eq!(sim.ticks(), 4);
 }
 
 #[test]
@@ -229,6 +261,7 @@ fn unlimited_settles_every_edge_and_yields_to_commands_and_display() {
         |sim| sim.step_batch().is_ok(),
         || Duration::from_millis(1),
         Some(now + Duration::from_millis(1)),
+        |_| false,
     );
     assert_eq!(delay, Some(Duration::ZERO));
     assert_eq!((sim.ticks(), sim.pending_count()), (before + 1, 0));

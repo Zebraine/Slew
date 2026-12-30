@@ -38,6 +38,7 @@ impl Clocks {
     pub fn suspend(&mut self) {
         self.deadline = None;
     }
+    #[cfg(test)]
     pub fn poll(
         &mut self,
         now: Instant,
@@ -45,8 +46,18 @@ impl Clocks {
         display: Option<Instant>,
         propagate: impl FnMut(&mut ProjectSimulator) -> bool,
     ) -> Option<Duration> {
+        self.poll_with_quiescence(now, sim, display, propagate, |_| false)
+    }
+    pub fn poll_with_quiescence(
+        &mut self,
+        now: Instant,
+        sim: &mut ProjectSimulator,
+        display: Option<Instant>,
+        propagate: impl FnMut(&mut ProjectSimulator) -> bool,
+        settled: impl FnMut(&mut ProjectSimulator) -> bool,
+    ) -> Option<Duration> {
         let started = Instant::now();
-        self.poll_slice(now, sim, propagate, || started.elapsed(), display)
+        self.poll_slice(now, sim, propagate, || started.elapsed(), display, settled)
     }
     #[cfg(test)]
     fn poll_with_elapsed(
@@ -56,7 +67,7 @@ impl Clocks {
         propagate: impl FnMut(&mut ProjectSimulator) -> bool,
         elapsed: impl FnMut() -> Duration,
     ) -> Option<Duration> {
-        self.poll_slice(now, sim, propagate, elapsed, None)
+        self.poll_slice(now, sim, propagate, elapsed, None, |_| false)
     }
     fn poll_slice(
         &mut self,
@@ -65,6 +76,7 @@ impl Clocks {
         mut propagate: impl FnMut(&mut ProjectSimulator) -> bool,
         mut elapsed: impl FnMut() -> Duration,
         display: Option<Instant>,
+        mut settled: impl FnMut(&mut ProjectSimulator) -> bool,
     ) -> Option<Duration> {
         if !self.automatic
             || !sim.enabled()
@@ -77,7 +89,7 @@ impl Clocks {
         }
         let Some(hz) = self.hz.hz() else {
             self.suspend();
-            return Self::poll_unlimited(now, sim, propagate, elapsed, display);
+            return Self::poll_unlimited(now, sim, propagate, elapsed, display, settled);
         };
         let period = Duration::from_secs_f64(1.0 / f64::from(hz.get()));
         let mut due = *self.deadline.get_or_insert(now + period);
@@ -107,11 +119,16 @@ impl Clocks {
                     break;
                 }
             }
-            if sim.limited() || !sim.enabled() || sim.error().is_some() {
+            let pending = sim.pending_count() > 0;
+            if sim.limited()
+                || !sim.enabled()
+                || sim.error().is_some()
+                || (!pending && settled(sim))
+            {
                 self.suspend();
                 return None;
             }
-            if sim.pending_count() > 0 || ticks >= 256 || steps >= MAX_STEPS || elapsed() >= SLICE {
+            if pending || ticks >= 256 || steps >= MAX_STEPS || elapsed() >= SLICE {
                 due = now + elapsed() + period;
                 break;
             }
@@ -131,6 +148,7 @@ impl Clocks {
         mut propagate: impl FnMut(&mut ProjectSimulator) -> bool,
         mut elapsed: impl FnMut() -> Duration,
         display: Option<Instant>,
+        mut settled: impl FnMut(&mut ProjectSimulator) -> bool,
     ) -> Option<Duration> {
         let mut ticks = 0u32;
         let mut steps = 0;
@@ -142,21 +160,27 @@ impl Clocks {
                 }
                 ticks += 1;
                 pending = sim.pending_count() > 0;
-                // Long clock phases can advance without changing a drive.
-                if !pending && !ticks.is_multiple_of(16) {
-                    continue;
-                }
             }
+            let drive_free = !pending;
+            let mut advanced = true;
             if pending {
                 steps += 1;
-                let advanced = propagate(sim);
+                advanced = propagate(sim);
                 if sim.limited() || !sim.enabled() || sim.error().is_some() {
                     return None;
                 }
-                if !advanced || steps >= MAX_STEPS {
-                    break;
-                }
                 pending = sim.pending_count() > 0;
+            }
+            // Observe every tick begun here, including drive-free phases and
+            // the last batch in a slice. The caller owns any previous edge.
+            if !pending && ticks > 0 && settled(sim) {
+                return None;
+            }
+            if !advanced || steps >= MAX_STEPS {
+                break;
+            }
+            if drive_free && !ticks.is_multiple_of(16) {
+                continue;
             }
             let spent = elapsed();
             // A time slice can end mid-edge. Present only at settled boundaries,

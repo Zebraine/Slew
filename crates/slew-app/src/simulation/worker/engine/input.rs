@@ -40,6 +40,7 @@ impl Engine {
     }
     pub(super) fn release_input(&mut self) {
         if let Some(target) = self.input.take() {
+            self.quiescence.wake();
             self.sim.plugin_action(
                 &target.path,
                 target.id,

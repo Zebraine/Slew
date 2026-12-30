@@ -1,6 +1,28 @@
 use crate::simulation::worker::engine::*;
 use slew_core::{Component, Kind, Point};
 
+pub(super) fn example_context(file: &str) -> Context {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples")
+        .join(file);
+    let project = Arc::new(slew_file::parse_native(&std::fs::read(&file).unwrap()).unwrap());
+    let mut plugins = Registry::default();
+    for source in &project.plugin_sources {
+        plugins
+            .load(&std::fs::read(file.parent().unwrap().join(&source.path)).unwrap())
+            .unwrap();
+    }
+    Context {
+        revision: 1,
+        root: project.main,
+        circuit: project.main,
+        project,
+        path: vec![],
+        language: Language::English,
+        plugins,
+    }
+}
+
 pub(super) fn pending_engine() -> Engine {
     let mut project = Project::default();
     project

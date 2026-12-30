@@ -144,6 +144,8 @@ The desktop and [CLI](cli.md) share **Stable** simulation. The simulator settles
 To mute plugin sounds for a desktop session, set `SLEW_NO_AUDIO=1` before starting Slew. Any nonempty value except `0` disables playback. The CLI always runs silently.
 
 - **Ready** means propagation is enabled and settled. Leave automatic ticks off and use **Tick once** to advance the clock manually.
+- With **Automatic ticks** on, the desktop worker sleeps if stored state and visible outputs stay unchanged for a full cycle of all clocks. The tick count stops while simulation stays enabled. Input, electrical edits and simulation controls wake the worker without replaying missed ticks. Changing only the rate leaves it asleep.
+- Blinking indicators, active timers, wall-clock plugins and changes to plugin state (including clock history) keep the worker awake. So do combined clock periods longer than 4,096 ticks.
 - **Pause** suspends propagation. **Run** resumes pending work. **Reset Simulation** restores the initial runtime state.
 - Select a component to inspect live values and controls. A width mismatch is reported on the affected net. Unrelated logic keeps running.
 - If feedback reaches the propagation limit, simulation pauses. Check the feedback path, then choose **Reset Simulation** or **Run**. For missing modules and runtime faults, see [Wasm plugins](plugins.md#resource-limits-and-faults).

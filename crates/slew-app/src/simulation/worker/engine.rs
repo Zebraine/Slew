@@ -13,11 +13,52 @@ use slew_sim::ProjectSimulator;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Default)]
+struct Quiescence {
+    baseline: Option<u64>,
+    quiet_ticks: u64,
+    sleeping: bool,
+    tick_in_flight: bool,
+}
+
+impl Quiescence {
+    fn wake(&mut self) {
+        *self = Self::default();
+    }
+
+    fn is_sleeping(&self) -> bool {
+        self.sleeping
+    }
+
+    fn observe_settled_tick(&mut self, sim: &mut ProjectSimulator) -> bool {
+        self.tick_in_flight = false;
+        if sim.take_state_mutated() || !sim.enabled() || sim.limited() || sim.error().is_some() {
+            self.wake();
+            return false;
+        }
+        let Some(period) = sim.quiescence_period() else {
+            self.wake();
+            return false;
+        };
+        let fingerprint = sim.visible_output_fingerprint();
+        if self.baseline == Some(fingerprint) {
+            self.quiet_ticks += 1;
+        } else {
+            self.baseline = Some(fingerprint);
+            self.quiet_ticks = 1;
+        }
+        // Include the return to the baseline phase, not just its first sample.
+        self.sleeping = self.quiet_ticks > period;
+        self.sleeping
+    }
+}
+
+#[derive(Default)]
 struct Engine {
     input: Option<Box<slew_editor::PluginInputTarget>>,
     sim: ProjectSimulator,
     projection: Projection,
     clocks: Clocks,
+    quiescence: Quiescence,
     // Hierarchy scans belong to reconfiguration, never the tick loop.
     has_wall_clock: bool,
     has_breakpoints: bool,
@@ -100,6 +141,7 @@ impl Engine {
                 }
                 self.resume_after_feedback &= self.sim.limited();
                 if electrical_changed || plugins_changed {
+                    self.quiescence.wake();
                     self.audio.clear();
                     self.has_wall_clock = self.sim.has_wall_clock_plugins();
                     self.last_wall_clock = None;
@@ -116,6 +158,7 @@ impl Engine {
                 self.clocks.suspend();
             }
             Command::NewDocument => {
+                self.quiescence.wake();
                 self.audio.clear();
                 self.has_wall_clock = false;
                 self.has_breakpoints = false;
@@ -135,6 +178,9 @@ impl Engine {
                 let Some(context) = &self.context else { return };
                 if revision != context.revision {
                     return;
+                }
+                if !matches!(action, SimulationAction::SetTickRate(_)) {
+                    self.quiescence.wake();
                 }
                 let step_from_breakpoint = action == SimulationAction::Tick
                     && (!self.breakpoint_hits.is_empty() || self.breakpoint_stepping)
@@ -188,6 +234,7 @@ impl Engine {
                     return;
                 }
                 self.initial_steps.get_or_insert(self.sim.steps());
+                self.quiescence.wake();
                 self.sim.replace_memory(&path, id, contents);
             }
         }
@@ -213,7 +260,10 @@ impl Engine {
         if self.clock_enabled() {
             let now = unix_time().as_secs();
             if self.last_wall_clock != Some(now) {
-                self.dirty |= self.sim.sync_wall_clock(now);
+                if self.sim.sync_wall_clock(now) {
+                    self.quiescence.wake();
+                    self.dirty = true;
+                }
                 self.last_wall_clock = Some(now);
                 forward_audio(&mut self.sim, &mut *self.audio);
             }
@@ -242,6 +292,9 @@ impl Engine {
         }
         if self.sim.pending_count() == 0 {
             self.initial_steps.get_or_insert(self.sim.steps());
+            if self.quiescence.is_sleeping() {
+                return None;
+            }
         }
         let before = (self.sim.ticks(), self.sim.steps(), self.sim.enabled());
         let mut propagate = |sim: &mut ProjectSimulator| {
@@ -272,12 +325,20 @@ impl Engine {
             forward_audio(sim, &mut *self.audio);
             advanced
         };
-        let delay = if self.breakpoint_stepping {
+        let mut delay = if self.breakpoint_stepping {
             None
         } else {
-            self.clocks
-                .poll(Instant::now(), &mut self.sim, display, &mut propagate)
+            self.clocks.poll_with_quiescence(
+                Instant::now(),
+                &mut self.sim,
+                display,
+                &mut propagate,
+                |sim| self.quiescence.observe_settled_tick(sim),
+            )
         };
+        if self.sim.ticks() > before.0 && self.sim.pending_count() != 0 {
+            self.quiescence.tick_in_flight = true;
+        }
         self.total_ticks += self.sim.ticks().saturating_sub(before.0);
         let started = Instant::now();
         // Unlimited already spent its propagation budget. Manual and paced
@@ -292,6 +353,15 @@ impl Engine {
                     break;
                 }
             }
+        }
+        // Paced work may finish above. Unlimited yields after settling an
+        // earlier slice's edge, before beginning a new one.
+        if self.quiescence.tick_in_flight
+            && self.sim.pending_count() == 0
+            && self.quiescence.observe_settled_tick(&mut self.sim)
+        {
+            self.clocks.suspend();
+            delay = None;
         }
         if self.breakpoint_stepping && self.sim.enabled() && self.sim.pending_count() == 0 {
             self.sim.set_enabled(false);
