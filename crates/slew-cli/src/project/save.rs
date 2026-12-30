@@ -153,6 +153,18 @@ impl Session {
         let from = self.path.parent().expect("absolute source file");
         if from != parent {
             slew_file::rebase_circuit_libraries(&mut portable, from, parent);
+            // Keep explicit fallbacks on existing documents, but do not invent
+            // an absolute path when copying a portable library reference.
+            for (old, new) in self
+                .project
+                .circuit_libraries
+                .iter()
+                .zip(&mut portable.circuit_libraries)
+            {
+                if old.fallback.is_empty() {
+                    super::libraries::portable_hint(new);
+                }
+            }
             if self.sha256.is_none() {
                 slew_file::rebase_portable_plugin_sources(&mut portable, from, parent);
             } else {

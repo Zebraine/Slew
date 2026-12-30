@@ -8,7 +8,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use slew_core::{
-    AgentIdKind, Project,
+    AgentIdKind, CircuitLibrarySource, Project,
     plugin::{PluginSource, api},
 };
 use slew_editor::{
@@ -22,6 +22,17 @@ use slew_file::libraries::{
 };
 use slew_plugin::store::{ResolutionError, resolve_candidates};
 use std::path::Path;
+
+// CLI-authored relative hints must not record the machine used to build the project.
+pub(super) fn portable_hint(source: &mut CircuitLibrarySource) {
+    if !source.path.is_empty() && !Path::new(&source.path).is_absolute() {
+        source.fallback.clear();
+        #[cfg(windows)]
+        {
+            source.path = source.path.replace('\\', "/");
+        }
+    }
+}
 
 fn invalid(e: impl ToString) -> Error {
     Error::new("invalid_edit", e)
@@ -209,11 +220,12 @@ impl Session {
                     })
                     .collect::<Result<Vec<_>>>()?;
                 // The inspected path is relative to the library itself. Bind it to
-                // the consumer before storing it alongside the unchanged fallback.
+                // the consumer before publishing the snapshot.
                 let mut hints = Project::default();
                 hints.circuit_libraries.push(lib.source);
                 slew_file::rebase_circuit_libraries(&mut hints, path.parent().unwrap(), base);
-                let source = hints.circuit_libraries.pop().unwrap();
+                let mut source = hints.circuit_libraries.pop().unwrap();
+                portable_hint(&mut source);
                 slew_file::rebase_plugin_sources(&mut lib.project, path.parent().unwrap(), base);
                 editor
                     .import_circuit_library(source.clone(), &lib.project, &selected)

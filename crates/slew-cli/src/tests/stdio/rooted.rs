@@ -813,6 +813,40 @@ fn library_and_bundle_paths_are_confined_and_publication_is_explicit() {
 }
 
 #[test]
+fn circuit_library_add_and_copy_store_portable_relative_hints() {
+    let fixture = Fixture::new();
+    let root = fixture.0.join("work");
+    fs::create_dir(root.join("library")).unwrap();
+    fs::create_dir(root.join("copies")).unwrap();
+    let mut cli = Client::start(&["--root", root.to_str().unwrap(), "serve"]);
+    let path = "library/cells.lrs";
+    let library = cli.data("project_create", json!({"path":path,"main":"Cell"}));
+    cli.data("project_save", json!({"session":library["session_id"]}));
+    let project = cli.data("project_create", json!({"path":"board.lrs","main":"Board"}));
+    let session = &project["session_id"];
+    let added = cli.data(
+        "project_library_add",
+        json!({"session":session,"path":path}),
+    );
+    assert_eq!(added["library"]["path"], path);
+    assert_eq!(added["library"]["fallback"], "");
+    cli.data("project_save", json!({"session":session}));
+    cli.data(
+        "project_convert",
+        json!({"session":session,"output":"copies/board.lrs"}),
+    );
+    for (file, hint) in [
+        ("board.lrs", path),
+        ("copies/board.lrs", "../library/cells.lrs"),
+    ] {
+        let saved = slew_file::parse_native(&fs::read(root.join(file)).unwrap()).unwrap();
+        let source = &saved.circuit_libraries[0];
+        assert_eq!(source.path, hint);
+        assert!(source.fallback.is_empty());
+    }
+}
+
+#[test]
 fn parallel_library_edits_preview_guard_and_detach_without_touching_the_source() {
     let f = Fixture::new();
     let work = f.0.join("work");
