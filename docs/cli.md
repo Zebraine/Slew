@@ -571,7 +571,7 @@ Each `deadline` records the tick budget, ticks advanced, `require_match`, `match
 
 ## Stateful JSON protocol
 
-The JSON service uses **Protocol 2**. The component catalog schema uses version 1. [Native projects](formats.md#native-projects) use v4 for the new devices and extended displays, then v3 for Frames, v2 for circuit library sources, snapshots or private circuits and v1 otherwise. Wasmtime plugins use ABI 5. Desktop preferences use v23 (`config patch` accepts `expected_sha256`).
+The JSON service uses **Protocol 2**. The component catalog schema uses version 1. [Native projects](formats.md#native-projects) use v4 for the new devices and extended displays, then v3 for Frames, v2 for circuit library sources, snapshots or private circuits and v1 otherwise. Wasmtime plugins use ABI 5. Desktop preferences use v24 (`config patch` accepts `expected_sha256`).
 
 Start `slew-cli serve` or assert the version at launch with `slew-cli serve --protocol 2`. Send one JSON object per line on stdin and read one envelope per line from stdout. Wait for `data.session_id` from the first request, then replace `SESSION` on subsequent lines in the same process.
 

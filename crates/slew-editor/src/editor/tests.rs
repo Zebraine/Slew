@@ -1122,3 +1122,48 @@ fn reset_pulse_poke_emits_one_trigger_per_click() {
         [crate::SimulationAction::TriggerResetPulse { id }]
     );
 }
+
+#[test]
+fn wire_overlapping_ports_setting_controls_drag_and_nudge_wire_creation() {
+    let mut e: Editor = Editor::default();
+    let _fixed = e
+        .session
+        .circuit
+        .add_component(Component::new(Kind::Pin, Point::new(100, 100)));
+    let mut probe = Component::new(Kind::Probe, Point::new(100, 100));
+    probe.facing = slew_core::Facing::West;
+    let moving = e.session.circuit.add_component(probe);
+    e.session.selection.insert(moving);
+    e.wire_overlapping_ports = false;
+
+    // Keyboard nudge separates overlapping ports without adding wires when disabled.
+    e.nudge(Point::new(40, 0));
+    assert!(e.session.circuit.wires.is_empty());
+    assert_eq!(
+        e.session.circuit.component(moving).unwrap().position,
+        Point::new(140, 100)
+    );
+
+    // Undo back to overlapping, then drag-move with setting disabled: still zero wires.
+    e.undo();
+    assert_eq!(
+        e.session.circuit.component(moving).unwrap().position,
+        Point::new(100, 100)
+    );
+    let mut i = frame(1.);
+    drag(&mut i, Point::new(110, 100), Point::new(150, 120));
+    e.interact(&i, &[]);
+    release(&mut i);
+    e.interact(&i, &[]);
+    assert!(e.session.circuit.wires.is_empty());
+    assert_eq!(
+        e.session.circuit.component(moving).unwrap().position,
+        Point::new(140, 120)
+    );
+
+    // Re-enable setting, undo back to overlap, nudge: creates connecting wire.
+    e.undo();
+    e.wire_overlapping_ports = true;
+    e.nudge(Point::new(40, 0));
+    assert!(!e.session.circuit.wires.is_empty());
+}

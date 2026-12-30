@@ -7,7 +7,7 @@ fn config(version: u32, hz: u32) -> File {
 
 #[test]
 fn unlimited_is_distinct_from_the_default_and_requires_v21() {
-    assert_eq!(CONFIG_VERSION, 23);
+    assert_eq!(CONFIG_VERSION, 24);
     assert_eq!(TickHz::default().hz().unwrap().get(), 4);
     assert_eq!(TickHz::new(0), Some(TickHz::UNLIMITED));
     assert!(TickHz::UNLIMITED.is_unlimited());

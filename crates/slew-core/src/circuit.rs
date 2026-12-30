@@ -168,6 +168,16 @@ impl Circuit {
         &mut self,
         ids: &BTreeSet<Id>,
         delta: Point,
+        branch: impl FnMut(WireBranch),
+    ) {
+        self.move_selection_options(ids, delta, true, branch);
+    }
+
+    pub fn move_selection_options(
+        &mut self,
+        ids: &BTreeSet<Id>,
+        delta: Point,
+        wire_overlapping_ports: bool,
         mut branch: impl FnMut(WireBranch),
     ) {
         if delta == Point::ZERO {
@@ -185,13 +195,14 @@ impl Circuit {
             .filter(|w| ids.contains(&w.id))
             .copied()
             .collect();
-        old_ports.extend(
-            self.wires
-                .iter()
-                .flat_map(|w| [w.a, w.b])
-                .chain(self.components.iter().flat_map(Component::ports))
-                .filter(|point| moving_wires.iter().any(|w| w.contains(*point))),
-        );
+        let wire_touches: BTreeSet<_> = self
+            .wires
+            .iter()
+            .flat_map(|w| [w.a, w.b])
+            .chain(self.components.iter().flat_map(Component::ports))
+            .filter(|point| moving_wires.iter().any(|w| w.contains(*point)))
+            .collect();
+        old_ports.extend(wire_touches.iter().copied());
         old_ports.sort();
         old_ports.dedup();
         self.split_at(&old_ports, ids, &mut branch);
@@ -218,7 +229,9 @@ impl Circuit {
             .collect();
         self.reroute(&map, ids, delta, &mut branch);
         for point in old_ports.iter().filter(|p| fixed.contains(p)) {
-            self.add_route(*point, *point + delta, true);
+            if wire_overlapping_ports || wire_touches.contains(point) {
+                self.add_route(*point, *point + delta, true);
+            }
         }
     }
     /// Apply an attribute edit using the component family's surviving connection mapping.

@@ -112,3 +112,41 @@ fn rotation_preserves_existing_port_connections() {
     assert!(d.wires.iter().any(|w| w.contains(Point::new(100, 80))));
     assert!(d.wires.iter().all(|w| w.a.x == w.b.x || w.a.y == w.b.y));
 }
+
+#[test]
+fn separating_overlapping_ports_respects_wire_overlapping_ports_option() {
+    let mut wired = Circuit::default();
+    let _fixed = wired.add_component(Component::new(Kind::Pin, Point::new(100, 100)));
+    let moving = wired.add_component(Component::new(Kind::Probe, Point::new(100, 100)));
+    wired.move_selection_options(&BTreeSet::from([moving]), Point::new(40, 20), true, |_| {});
+    assert!(!wired.wires.is_empty());
+
+    let mut detached = Circuit::default();
+    let _fixed = detached.add_component(Component::new(Kind::Pin, Point::new(100, 100)));
+    let moving = detached.add_component(Component::new(Kind::Probe, Point::new(100, 100)));
+    detached.move_selection_options(&BTreeSet::from([moving]), Point::new(40, 20), false, |_| {});
+    assert!(detached.wires.is_empty());
+    assert_eq!(
+        detached.component(moving).unwrap().position,
+        Point::new(140, 120)
+    );
+
+    // Existing wires on a fixed overlapping port remain attached to the fixed port,
+    // while an ordinary wired component still stretches its wire when moved.
+    let mut mixed = Circuit::default();
+    let _fixed = mixed.add_component(Component::new(Kind::Pin, Point::new(100, 100)));
+    let overlap = mixed.add_component(Component::new(Kind::Probe, Point::new(100, 100)));
+    let lone = mixed.add_component(Component::new(Kind::Probe, Point::new(200, 100)));
+    mixed.add_wire(Point::new(100, 100), Point::new(100, 160));
+    mixed.add_wire(Point::new(200, 100), Point::new(200, 160));
+    mixed.move_selection_options(&BTreeSet::from([overlap]), Point::new(30, 0), false, |_| {});
+    assert_eq!(mixed.wires.len(), 2);
+    assert!(
+        mixed
+            .wires
+            .iter()
+            .any(|w| w.a == Point::new(100, 100) && w.b == Point::new(100, 160))
+    );
+    mixed.move_selection_options(&BTreeSet::from([lone]), Point::new(20, 0), false, |_| {});
+    assert!(mixed.wires.iter().any(|w| w.contains(Point::new(220, 100))));
+}

@@ -116,7 +116,7 @@ fn missing_fields_default_and_invalid_json_stays_intact_after_edits() {
     for json in [
         "{",
         "{}",
-        r#"{"version":24}"#,
+        r#"{"version":25}"#,
         r#"{"version":21,"libraries":{}}"#,
         r#"{"version":22,"libraries":{"directories":["dup","dup"]}}"#,
         r#"{"version":16,"editor":{"default_font_family":"unknown"}}"#,
@@ -241,6 +241,7 @@ fn all_fields_restart_reset_and_atomic_conflict_protection() {
         default_zoom: DefaultZoom::Actual,
         highlight_net: false,
         show_connection_markers: false,
+        wire_overlapping_ports: false,
         invert_wheel_zoom: true,
         default_probe_radix: slew_core::Radix::Hex,
         default_pin_bits: 8,
@@ -773,7 +774,7 @@ fn portable_files_migrate_validate_bindings_and_ignore_host_metadata() {
     for json in [
         "",
         "{}",
-        r#"{"version":24}"#,
+        r#"{"version":25}"#,
         r#"{"version":21,"libraries":{}}"#,
         r#"{"version":22,"libraries":{"directories":["bad\npath"]}}"#,
         r#"{"version":16,"editor":{"default_font_family":"unknown"}}"#,
@@ -911,7 +912,7 @@ fn local_library_settings_survive_v22_migration_and_portable_imports() {
     prefs.synchronize(&mut ws);
     assert_eq!(before, slew_file::serialize_native(ws.project()).unwrap());
     let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    assert_eq!(saved["version"], 23);
+    assert_eq!(saved["version"], slew_editor::CONFIG_VERSION);
     assert_eq!(
         saved["libraries"]["repositories"],
         json!(ws.host.libraries.repositories)

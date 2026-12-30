@@ -53,6 +53,7 @@ pub enum Action {
     CustomRate,
     Zoom(Zoom),
     Grid,
+    WireOverlappingPorts,
     Project(Id, CircuitCommand),
     Main(Id),
     Visibility(Id, slew_core::CircuitVisibility),

@@ -45,6 +45,7 @@ fn registry_restores_each_field_without_changing_other_preferences() {
         default_zoom: DefaultZoom::Actual,
         highlight_net: false,
         show_connection_markers: false,
+        wire_overlapping_ports: false,
         invert_wheel_zoom: true,
         default_probe_radix: slew_core::Radix::Hex,
         default_pin_bits: 8,

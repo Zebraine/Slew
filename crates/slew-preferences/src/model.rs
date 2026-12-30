@@ -1,6 +1,6 @@
 pub const DEFAULT_TICK_HZ: u32 = 4;
 pub const MAX_TICK_HZ: u32 = 32768;
-pub const CONFIG_VERSION: u32 = 23;
+pub const CONFIG_VERSION: u32 = 24;
 pub const OFFICIAL_REPOSITORY: &str = "Zebraine/slew-plugins";
 
 /// Additional host search locations, in precedence order. Offline paths remain valid.

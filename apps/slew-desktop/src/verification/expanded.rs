@@ -1560,3 +1560,40 @@ fn analysis_sections_localize_and_fit_at_all_workspace_scales() {
     }
     w.close();
 }
+
+#[test]
+fn footer_auto_wire_toggle_controls_overlapping_port_separation() {
+    let mut circuit = slew_core::Circuit::default();
+    circuit.add_component(Component::new(Kind::Pin, Point::new(100, 100)));
+    let moving = circuit.add_component(Component::new(Kind::Probe, Point::new(100, 100)));
+    let mut w = fixture("overlap_ports", &Project::single("Overlap", circuit));
+    w.frame(None);
+    assert!(w.rt.state.m.settings.wire_overlapping_ports);
+    assert!(w.rt.state.m.editor.wire_overlapping_ports);
+    assert!(w.rt.presented("wireOverlappingPorts").is_some());
+
+    w.click("wireOverlappingPorts");
+    w.frame(None);
+    assert!(!w.rt.state.m.settings.wire_overlapping_ports);
+    assert!(!w.rt.state.m.editor.wire_overlapping_ports);
+
+    w.rt.update(|s, _| {
+        s.m.editor.session.selection.clear();
+        s.m.editor.session.selection.insert(moving);
+        s.m.editor.nudge(Point::new(40, 0));
+    });
+    assert!(w.rt.state.m.editor.session.circuit.wires.is_empty());
+
+    w.click("wireOverlappingPorts");
+    w.frame(None);
+    assert!(w.rt.state.m.settings.wire_overlapping_ports);
+    assert!(w.rt.state.m.editor.wire_overlapping_ports);
+    w.rt.update(|s, _| {
+        s.m.editor.undo();
+        s.m.editor.session.selection.clear();
+        s.m.editor.session.selection.insert(moving);
+        s.m.editor.nudge(Point::new(40, 0));
+    });
+    assert!(!w.rt.state.m.editor.session.circuit.wires.is_empty());
+    w.close();
+}

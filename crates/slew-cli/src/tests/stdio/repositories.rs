@@ -118,7 +118,7 @@ fn sources_require_explicit_config_and_preserve_other_settings() {
     let url = "https://github.com/owner/tools/releases/download/v1/slew-plugins.json";
     let saved = fs::read(&file).unwrap();
     let config: Value = serde_json::from_slice(&saved).unwrap();
-    assert_eq!(config["version"], 23);
+    assert_eq!(config["version"], 24);
     for field in ["general", "plugins", "simulation"] {
         assert_eq!(config[field], source[field]);
     }

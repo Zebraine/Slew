@@ -133,6 +133,7 @@ impl WorkspaceState {
             .set_tick_rate(&mut self.settings.tick_hz, s.tick_hz);
         self.settings = s.normalized();
         self.editor.display = self.settings.editor_display();
+        self.editor.wire_overlapping_ports = self.settings.wire_overlapping_ports;
         self.editor.configure_placement(
             self.settings.placement_defaults(),
             self.settings.remember_last_properties,

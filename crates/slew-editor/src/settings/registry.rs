@@ -247,6 +247,13 @@ registry![
         Control::Toggle(|s| &mut s.show_connection_markers)
     ),
     (
+        "editor.wire_overlapping_ports",
+        Editor,
+        "Wire overlapping ports",
+        "Connect touching component ports with a wire when separating them.",
+        Control::Toggle(|s| &mut s.wire_overlapping_ports)
+    ),
+    (
         "editor.invert_wheel_zoom",
         Editor,
         "Invert wheel zoom",

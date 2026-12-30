@@ -129,6 +129,7 @@ pub struct Editor<O: ProjectObserver = ()> {
     pub project_error: Option<String>,
     pub tool: Tool,
     pub base_visibility: BaseVisibility,
+    pub wire_overlapping_ports: bool,
     pub display: crate::settings::EditorDisplay,
     placement_defaults: crate::settings::PlacementDefaults,
     // The initial fallback template has never been selected from the catalogue.
@@ -168,6 +169,7 @@ impl<O: ProjectObserver> Editor<O> {
             project_error: None,
             tool: Tool::Select,
             base_visibility: BaseVisibility::default(),
+            wire_overlapping_ports: settings.wire_overlapping_ports,
             template: Component::new(Kind::Gate(Gate::And), Point::ZERO),
             memory_target: None,
             pla_target: None,
@@ -747,9 +749,12 @@ impl<O: ProjectObserver> Editor<O> {
         }
         self.commit_properties();
         let before = self.snapshot();
-        self.session
-            .circuit
-            .move_selection(&self.session.selection, delta);
+        self.session.circuit.move_selection_options(
+            &self.session.selection,
+            delta,
+            self.wire_overlapping_ports,
+            |_| {},
+        );
         self.record(before);
     }
     pub fn place(&mut self, at: Point) {

@@ -400,7 +400,12 @@ impl<O: ProjectObserver> Editor<O> {
                     if next != *delta {
                         *delta = next;
                         *self.session.circuit = before.circuit().clone();
-                        self.session.circuit.move_selection(&before.selection, next);
+                        self.session.circuit.move_selection_options(
+                            &before.selection,
+                            next,
+                            self.wire_overlapping_ports,
+                            |_| {},
+                        );
                     }
                 }
                 Gesture::Box {
