@@ -1151,6 +1151,21 @@ class PatchBuilder:
     ) -> PatchBuilder:
         """Place a Text annotation. RGB colors default to full opacity."""
 
+    def add_frame(
+        self,
+        position: Position,
+        *,
+        width: int = 200,
+        height: int = 140,
+        label: str | None = None,
+        color: Color | str | None = None,
+        fill_alpha: int | None = None,
+        font: FontFields | None = None,
+        alias: str | None = None,
+        owner: Owner | None = None,
+    ) -> PatchBuilder:
+        """Place a Frame at its top left. Use RGB or RGBA bytes or hex and a fill_alpha byte."""
+
     def add_component(
         self,
         kind: BuiltinKind | str,

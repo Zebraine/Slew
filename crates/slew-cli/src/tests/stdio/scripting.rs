@@ -414,6 +414,42 @@ with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", m
 }
 
 #[test]
+fn frame_builder_authors_edits_and_reopens_native_annotations() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.0.join("frames.py"),
+        r##"
+from pathlib import Path
+from slew import PatchBuilder, managed
+
+with managed() as ctx:
+    with ctx.client.create("frames.lrs") as project:
+        patch = PatchBuilder().add_frame((-40, 60), alias="bus", color=(1, 2, 3))
+        patch.set_property("label", "Data", target="bus")
+        patch.set_property("fill_alpha", 0, target="bus")
+        patch.move_component((10, 20), target="bus")
+        patch.add_frame((300, 20), width=330, height=90, label="Control",
+                        color="#1050ff80", font={"size": 16, "bold": True}, owner=1)
+        project.patch(patch)
+        a, b = project.snapshot()["circuits"][0]["components"]
+        assert a["bounds"] == [[10, 20], [210, 160]] and a["label"] == "Data"
+        assert a["color"] == [1, 2, 3, 255] and a["fill_alpha"] == 0
+        assert b["kind"] == "Frame" and b["ports"] == [] and not b["opaque"]
+        assert b["color"] == [16, 80, 255, 128] and b["fill_alpha"] == 41
+        assert b["font"]["bold"] and b["font"]["size"] == 16
+        assert (b["width"], b["height"]) == (330, 90)
+        assert project.save()["saved"]
+    assert Path(ctx.root, "frames.lrs").read_bytes().startswith(b"LRS\0\0\x03")
+    with ctx.client.open("frames.lrs") as project:
+        assert project.snapshot()["circuits"][0]["components"] == [a, b]
+"##,
+    )
+    .unwrap();
+    let reply = fixture.run(&["run", "frames.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+#[test]
 fn geometry_drives_placement_and_guided_routes_before_the_first_patch() {
     let fixture = Fixture::new();
     fs::write(
@@ -1058,7 +1094,7 @@ fn python_api_index_matches_slew_stubs_and_stays_compact() {
                 "export_bundle",
             ],
         ),
-        ("PatchBuilder", &["set_circuit_visibility"]),
+        ("PatchBuilder", &["set_circuit_visibility", "add_frame"]),
         ("CircuitBuilder", &["set_visibility"]),
     ] {
         let section = index
@@ -2594,6 +2630,9 @@ def author(p:s.PatchBuilder, source:s.PortRef, target:s.Endpoint)->None:
     rgba:s.RGBA = s.color_rgba(rgb, 42)
     point:s.Point = s.snap_point((0.5, s.snap_coord(15)), 5)
     p.add_text(point, "control", color=rgb).add_text((20, 20), "bus", color=rgba)
+    p.add_frame(point, width=360, height=200, color=rgba, fill_alpha=0, font={"italic":True})
+    p.add_frame((10,20), label="Stage", color='#102AFC')
+    p.update_component({"width":320,"height":100,"fill_alpha":63},target="stage")
     parts:list[s.BusSlice | tuple[int,int]] = [s.BusSlice(24,8,"top"), (0,24)]
     split:s.BusHandle = p.split_bus(point,width=32,slices=parts,alias="src")
     join = p.pack_bus((200,0),width=32,slices=parts,facing="west")
@@ -2974,6 +3013,7 @@ p=s.PatchBuilder()
 p.set_circuit_visibility("internal")
 def bad_mode(c:s.Client)->None: c.import_bundle("a.lrsb",".",mode="external")
 def bad_kind(c:s.Client)->None: c.library_catalog("wasm")
+def bad_frame(p:s.PatchBuilder)->None: p.add_frame((0,0),fill_alpha=0.5)
 def bad_guard(p:s.Project)->None: p.update_library("cells",guard={"revision":"0"})
 def bad_selection(p:s.Project)->None: p.add_library("cells.lrs",circuits=[1])
 def bad_result(p:s.Project)->int: return p.export_bundle("a.lrsb")["path"]

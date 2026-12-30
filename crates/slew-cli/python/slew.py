@@ -8277,6 +8277,33 @@ class PatchBuilder:
             "Text", position, alias=alias, owner=owner, properties=props
         )
 
+    def add_frame(
+        self,
+        position: Position,
+        *,
+        width: int = 200,
+        height: int = 140,
+        label: str | None = None,
+        color: Color | str | None = None,
+        fill_alpha: int | None = None,
+        font: FontFields | None = None,
+        alias: str | None = None,
+        owner: Owner | None = None,
+    ) -> PatchBuilder:
+        """Place a Frame at its top left. Use RGB or RGBA bytes or hex and a fill_alpha byte."""
+        props: DocumentProperties = {"width": width, "height": height}
+        if label is not None:
+            props["label"] = label
+        if color is not None:
+            props["color"] = color
+        if fill_alpha is not None:
+            props["fill_alpha"] = fill_alpha
+        if font is not None:
+            props["font"] = font
+        return self.add_component(
+            "Frame", position, alias=alias, owner=owner, properties=props
+        )
+
     def add_component(
         self,
         kind: BuiltinKind | str,
