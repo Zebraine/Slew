@@ -6,7 +6,7 @@ pub const MIN_WINDOW_SIZE: (f32, f32) = (720., 480.);
 use crate::workspace::{Workspace, WorkspaceExt};
 use schema::{Config, PluginSettings};
 use slew_editor::{Language, Settings};
-use slew_preferences::host::WorkspaceLayout;
+use slew_preferences::host::{WorkspaceLayout, config_path};
 use std::time::{Duration, Instant};
 use std::{
     fs,
@@ -392,23 +392,5 @@ fn legacy(text: &str) -> Option<Settings> {
         ..Settings::default()
     })
 }
-fn config_path() -> Option<PathBuf> {
-    let env = |key| {
-        std::env::var_os(key)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-    };
-    let base = if cfg!(target_os = "windows") {
-        env("APPDATA")
-    } else if cfg!(target_os = "macos") {
-        env("HOME").map(|p| p.join("Library/Application Support"))
-    } else {
-        env("XDG_CONFIG_HOME")
-            .filter(|p| p.is_absolute())
-            .or_else(|| env("HOME").map(|p| p.join(".config")))
-    };
-    base.map(|p| p.join("slew/preferences.json"))
-}
-
 #[cfg(test)]
 mod tests;
