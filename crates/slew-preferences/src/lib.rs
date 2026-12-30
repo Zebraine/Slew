@@ -2,6 +2,7 @@
 pub mod colors;
 pub mod host;
 pub mod model;
+pub mod repository;
 pub mod schema;
 pub mod shortcuts;
 pub mod storage;
