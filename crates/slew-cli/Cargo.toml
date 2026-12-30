@@ -21,7 +21,7 @@ serde_json.workspace = true
 getrandom = "=0.4.4"
 
 [dev-dependencies]
-wat = "=1.264.0"
+slew-plugin-fixtures.workspace = true
 
 [lints]
 workspace = true

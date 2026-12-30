@@ -88,7 +88,8 @@ fn builtin_geometry_uses_the_placement_catalog_and_dynamic_layouts() {
 
 #[test]
 fn geometry_rejects_ambiguous_or_invalid_requests_and_confines_modules() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/input");
+    let modules = super::catalog_modules();
+    let root = modules.path("input");
     let mut cli = Client::start(&["--root", root.to_str().unwrap(), "serve"]);
     for args in [
         json!({}),
@@ -157,12 +158,12 @@ fn assert_placed(geometry: &Value, change: &Value, component: &Value) {
 
 #[test]
 fn rotated_plugin_and_builtin_measurements_match_preview_placement_and_netlist() {
-    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
-    let input = base.join("input/input.wasm").canonicalize().unwrap();
+    let base = super::catalog_modules();
+    let input = base.path("input/input.wasm");
     let mut cli = Client::start(&["serve", "--jobs", "4"]);
     let course = cli.data(
         MEASURE,
-        json!({"wasm":base.join("course/course.wasm"),"tool":"register-file","facing":"north"}),
+        json!({"wasm":base.path("course/course.wasm"),"tool":"register-file","facing":"north"}),
     );
     assert_eq!(course["size"], json!([180, 160]));
     assert_eq!(

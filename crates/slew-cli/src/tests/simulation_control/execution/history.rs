@@ -218,7 +218,8 @@ fn w9_explanation_distinguishes_rom_storage_and_plugin_diagnostics() {
             .unwrap();
         assert_eq!(graph["nodes"][1]["stop"], *stop);
     }
-    let mut sim = session(&native(register_file()));
+    let (_modules, project) = register_file();
+    let mut sim = session(&native(project));
     assert_eq!(
         sim.call("simulation_explain", json!({"target":1}))
             .unwrap_err()

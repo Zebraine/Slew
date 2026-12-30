@@ -39,7 +39,8 @@ fn ram_project(mut p: Project) -> Vec<u8> {
 
 #[test]
 fn fresh_and_checkpoint_cases_share_code_but_isolate_wasm_ram_and_vcd() {
-    let files = Files::new(ram_project(register_file()));
+    let (_modules, project) = register_file();
+    let files = Files::new(ram_project(project));
     fs::write(files.0.join("test.hex"), "v2.0 raw\na5 01\n").unwrap();
     let mut client = Client::start(&["--root", files.root(), "serve", "--jobs", "4"]);
     let mut call = |name: &str, args: Value| client.data(name, args);
@@ -310,7 +311,8 @@ fn serial_and_parallel_servers_share_one_budget_across_session_workers() {
         );
         assert_eq!(huge["error"]["code"], "memory_limit");
         assert_eq!(huge["error"]["details"]["category"], "cache");
-        let path = base.join("cli/register-file.lrs");
+        let (modules, project) = register_file();
+        let path = modules.write("register-file.lrs", &native(project));
         let first = call("project_open", json!({"path":path}))["data"]["session_id"].clone();
         let second = call("project_open", json!({"path":path}))["data"]["session_id"].clone();
         let a = json!({"session":first});
@@ -329,7 +331,7 @@ fn serial_and_parallel_servers_share_one_budget_across_session_workers() {
 
 #[test]
 fn c1_capture_modes_match_wasm_output_contention_and_clearance() {
-    let mut project = register_file();
+    let (_modules, mut project) = register_file();
     let root = &mut project.main_circuit_mut().circuit;
     let mut low = Component::new(Kind::Ground, root.component(1).unwrap().ports()[0]);
     low.bits = 32;

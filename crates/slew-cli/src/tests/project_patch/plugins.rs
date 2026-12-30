@@ -1,14 +1,9 @@
 use super::{Fixture, SOURCE};
 use crate::{Request, Service};
 use serde_json::{Value, json};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use slew_plugin_fixtures::keyboard;
+use std::fs;
 
-fn module() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/input/input.wasm")
-}
 fn source() -> Value {
     json!({"plugin":"org.slew.input","version":"1.0.0","path":"input.wasm","fallback":""})
 }
@@ -20,7 +15,7 @@ fn add() -> Value {
 fn plugin_document_properties_defaults_identity_and_source_round_trip() {
     let mut f = Fixture::new(SOURCE);
     let wasm = f.path.with_file_name("input.wasm");
-    fs::copy(module(), &wasm).unwrap();
+    fs::write(&wasm, keyboard()).unwrap();
     let catalog = f.cli.call(Request::PluginCatalog { path: wasm }).unwrap();
     let mut op = add();
     op["properties"] = json!({"capacity":"5"});
@@ -103,7 +98,7 @@ fn plugin_document_properties_defaults_identity_and_source_round_trip() {
 fn plugin_failures_rollback_and_missing_module_does_not_advertise_schema() {
     let mut f = Fixture::new(SOURCE);
     let path = f.path.with_file_name("input.wasm");
-    fs::copy(module(), &path).unwrap();
+    fs::write(&path, keyboard()).unwrap();
     let before = f.snapshot();
     f.call("simulation_open", json!({})).unwrap();
     for (key, value, code) in [
@@ -186,8 +181,8 @@ fn root_checks_both_explicit_source_paths_but_reuses_recorded_dependencies() {
     let dir = f.path.parent().unwrap().to_owned();
     let project = dir.join("root/nested");
     fs::create_dir_all(&project).unwrap();
-    fs::copy(module(), dir.join("outside.wasm")).unwrap();
-    fs::copy(module(), project.join("input.wasm")).unwrap();
+    fs::write(dir.join("outside.wasm"), keyboard()).unwrap();
+    fs::write(project.join("input.wasm"), keyboard()).unwrap();
     f.path = project.join("test.circ");
     fs::write(&f.path, SOURCE).unwrap();
     f.cli = Service::with_root(&dir.join("root")).unwrap();
@@ -232,7 +227,7 @@ fn root_checks_both_explicit_source_paths_but_reuses_recorded_dependencies() {
 fn alternate_location_keeps_recorded_source_and_mismatched_saved_tool_is_readable() {
     let mut f = Fixture::new(SOURCE);
     for name in ["input.wasm", "another.wasm"] {
-        fs::copy(module(), f.path.with_file_name(name)).unwrap();
+        fs::write(f.path.with_file_name(name), keyboard()).unwrap();
     }
     let mut alternate = add();
     alternate["source"]["path"] = json!("another.wasm");
@@ -261,7 +256,7 @@ fn alternate_location_keeps_recorded_source_and_mismatched_saved_tool_is_readabl
 #[test]
 fn moving_a_plugin_reroutes_attached_wire_and_removing_last_keeps_source() {
     let mut f = Fixture::new(SOURCE);
-    fs::copy(module(), f.path.with_file_name("input.wasm")).unwrap();
+    fs::write(f.path.with_file_name("input.wasm"), keyboard()).unwrap();
     let added = f
         .patch(
             json!([add(), {"op":"add_raw_wire","circuit":1,"from":[100,300],"to":[200,300]}]),
@@ -313,7 +308,7 @@ fn configured_library_tiers_are_opt_in_and_do_not_bypass_explicit_root_checks() 
     let root = dir.join("root");
     fs::create_dir_all(root.join("libraries")).unwrap();
     fs::create_dir(dir.join("global")).unwrap();
-    fs::copy(module(), dir.join("global/renamed.wasm")).unwrap();
+    fs::write(dir.join("global/renamed.wasm"), keyboard()).unwrap();
     let config = root.join("preferences.json");
     fs::write(
         &config,
@@ -344,7 +339,7 @@ fn configured_library_tiers_are_opt_in_and_do_not_bypass_explicit_root_checks() 
         json!(dir.join("global/renamed.wasm"))
     );
     let user = root.join("libraries/user.wasm");
-    fs::copy(module(), &user).unwrap();
+    fs::write(&user, keyboard()).unwrap();
     assert_eq!(status(&mut f)["path"], json!(user));
     let mut op = add();
     op["source"]["path"] = json!("../global/renamed.wasm");

@@ -176,7 +176,7 @@ fn electrical_findings_distinguish_errors_and_potential_risks() {
 
 #[test]
 fn check_identifies_missing_dependency_before_simulation() {
-    let mut p = super::action_project::register_file();
+    let (_modules, mut p) = super::action_project::register_file();
     p.plugin_sources[0].path = "absent.wasm".into();
     let mut s = open_project(&native(p));
     let check = s.call("project_check", json!({})).unwrap();

@@ -1,4 +1,4 @@
-use super::{Board, Path, Value, fs, json};
+use super::{Board, Value, fs, json};
 
 fn joined(prefix: &Value, op: &Value) -> Value {
     let mut ops = prefix.clone();
@@ -319,11 +319,7 @@ fn w5_named_tunnels_must_move_together() {
 fn w5_plugin_opt_in_and_external_approval() {
     let mut b = Board::new();
     let path = b.dir.0.join("input.wasm");
-    fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/input/input.wasm"),
-        &path,
-    )
-    .unwrap();
+    fs::write(&path, slew_plugin_fixtures::keyboard()).unwrap();
     b.patch(json!([
         {"op":"add_plugin","circuit":1,"tool":"keyboard","source":{"plugin":"org.slew.input","version":"1.0.0","path":"input.wasm","fallback":""},"position":[200,0]},
         {"op":"add_component","circuit":1,"kind":"Constant","position":[0,0]},

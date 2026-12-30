@@ -315,9 +315,17 @@ fn invalid_requests_leave_simulation_state_intact() {
     std::fs::remove_file(path).unwrap();
 }
 
+fn catalog_modules() -> slew_plugin_fixtures::ModuleDir {
+    let dir = slew_plugin_fixtures::ModuleDir::create();
+    dir.write("input/input.wasm", slew_plugin_fixtures::keyboard());
+    dir.write("course/course.wasm", slew_plugin_fixtures::registers());
+    dir
+}
+
 #[test]
 fn wasm_catalog_inspect_and_serve_return_matching_metadata_inside_root() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/input");
+    let modules = catalog_modules();
+    let root = modules.path("input");
     let root = root.to_str().unwrap();
     let cli = Command::new(BIN)
         .args(["--root", root, "inspect", "catalog", "--wasm", "input.wasm"])

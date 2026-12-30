@@ -183,11 +183,7 @@ fn convert_unsaved_rebases_relative_plugin_without_publishing_source() {
     let mut service = Service::with_root(&dir.0).unwrap();
     let path = dir.0.join("draft.lrs");
     fs::create_dir(dir.0.join("copies")).unwrap();
-    fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/input/input.wasm"),
-        dir.0.join("input.wasm"),
-    )
-    .unwrap();
+    fs::write(dir.0.join("input.wasm"), slew_plugin_fixtures::keyboard()).unwrap();
     let created = call(&mut service, "project_create", json!({"path":path})).unwrap();
     let session = &created["session_id"];
     let source =

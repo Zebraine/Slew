@@ -235,7 +235,10 @@ fn w6_nested_release_evidence_stops_at_mismatch_and_distinguishes_pulls() {
 
 #[test]
 fn w6_opaque_plugin_breaks_feedback_and_keeps_conditional_contention() {
-    let (mut source, tool) = super::super::action_project::plugin_tool("course", "register-file");
+    let (_modules, mut source, tool) = super::super::action_project::plugin_tool(
+        slew_plugin_fixtures::registers(),
+        "register-file",
+    );
     source.path = "absent.wasm".into();
     let mut p = Project::default();
     p.plugin_sources.push(source);

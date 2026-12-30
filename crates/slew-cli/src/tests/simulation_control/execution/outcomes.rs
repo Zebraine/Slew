@@ -179,7 +179,8 @@ fn w8_test_and_batch_enforce_deadlines_and_preserve_explanations() {
 
 #[test]
 fn w8_plugin_fault_survives_test_batch_and_checkpoint_errors_until_restore() {
-    let mut s = session(&native(register_file()));
+    let (_modules, project) = register_file();
+    let mut s = session(&native(project));
     let saved = s
         .call("simulation_checkpoint", json!({"report":true}))
         .unwrap();
@@ -309,7 +310,8 @@ fn w8_cursor_binds_session_generation_scope_filter_and_offset() {
 
 #[test]
 fn catalog_validator_rejects_invalid_bytes_before_guest_execution() {
-    let (source, tool) = super::super::action_project::plugin_tool("lumen-io", "ext_keyboard");
+    let (_modules, source, tool) =
+        super::super::action_project::plugin_tool(slew_plugin_fixtures::text_io(), "ext_keyboard");
     let mut project = slew_core::Project::default();
     let mut service = crate::Service::default();
     let catalog = service

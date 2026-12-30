@@ -52,9 +52,9 @@ fn standalone_guide_recipes_run_with_the_exported_sdk() {
         std::iter::once(bin_dir).chain(env::split_paths(&env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    fs::copy(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/lumen-io/lumen-io.wasm"),
+    fs::write(
         fixture.0.join("lumen-io.wasm"),
+        slew_plugin_fixtures::text_io(),
     )
     .unwrap();
     for name in [
@@ -133,9 +133,9 @@ fn bundled_sdk_and_stubs_match_and_run_standalone() {
         fs::read_to_string(fixture.0.join("slew.pyi")).unwrap(),
         stubs
     );
-    fs::copy(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/input/input.wasm"),
+    fs::write(
         fixture.0.join("input.wasm"),
+        slew_plugin_fixtures::keyboard(),
     )
     .unwrap();
     let result = Command::new(if cfg!(windows) { "python" } else { "python3" })
@@ -416,9 +416,9 @@ with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", m
 #[test]
 fn geometry_drives_placement_and_guided_routes_before_the_first_patch() {
     let fixture = Fixture::new();
-    fs::copy(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/input/input.wasm"),
+    fs::write(
         fixture.0.join("input.wasm"),
+        slew_plugin_fixtures::keyboard(),
     )
     .unwrap();
     fs::write(
@@ -1431,18 +1431,16 @@ with sdk.managed() as ctx:
 #[test]
 fn w3_policy_and_typed_edits_round_trip_through_managed_sdk() {
     let fixture = Fixture::new();
-    for (name, file) in [
-        ("input.wasm", "plugins/input/input.wasm"),
-        ("counter.lrs", "examples/cli/counter.lrs"),
-    ] {
-        fs::copy(
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../..")
-                .join(file),
-            fixture.0.join(name),
-        )
-        .unwrap();
-    }
+    fs::write(
+        fixture.0.join("input.wasm"),
+        slew_plugin_fixtures::keyboard(),
+    )
+    .unwrap();
+    fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/counter.lrs"),
+        fixture.0.join("counter.lrs"),
+    )
+    .unwrap();
     fs::write(fixture.0.join("policy.py"),r#"
 import typing
 import slew as s
@@ -3653,11 +3651,7 @@ with s.managed() as ctx, ctx.client.create("author.lrs") as project:
 #[test]
 fn c4_instance_ram_lanes_and_keyboard_events_run_live_and_in_batches() {
     let fixture = Fixture::new();
-    fs::copy(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/lumen-io/lumen-io.wasm"),
-        fixture.0.join("io.wasm"),
-    )
-    .unwrap();
+    fs::write(fixture.0.join("io.wasm"), slew_plugin_fixtures::text_io()).unwrap();
     fs::write(
         fixture.0.join("lanes.py"),
         r#"
@@ -3747,14 +3741,16 @@ with s.managed() as ctx, ctx.client.create("lanes.lrs") as p:
 #[test]
 fn c4_dependencies_validate_project_paths_tools_and_missing_modules() {
     let fixture = Fixture::new();
-    for name in ["input", "lumen-io"] {
-        fs::copy(
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join(format!("../../plugins/{name}/{name}.wasm")),
-            fixture.0.join(format!("{name}.wasm")),
-        )
-        .unwrap();
-    }
+    fs::write(
+        fixture.0.join("input.wasm"),
+        slew_plugin_fixtures::keyboard(),
+    )
+    .unwrap();
+    fs::write(
+        fixture.0.join("lumen-io.wasm"),
+        slew_plugin_fixtures::text_io(),
+    )
+    .unwrap();
     fs::write(
         fixture.0.join("inventory.py"),
         r#"
@@ -3809,11 +3805,7 @@ fn managed_libraries_and_both_bundle_transports_reopen_without_originals() {
     let source = root.join("source");
     fs::create_dir(&source).unwrap();
     fs::write(root.join("prefs.json"), r#"{"version":22}"#).unwrap();
-    fs::copy(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/input/input.wasm"),
-        source.join("input.wasm"),
-    )
-    .unwrap();
+    fs::write(source.join("input.wasm"), slew_plugin_fixtures::keyboard()).unwrap();
     let run = |args: &[&str]| {
         let mut cmd = vec!["--library-config", "prefs.json"];
         cmd.extend_from_slice(args);

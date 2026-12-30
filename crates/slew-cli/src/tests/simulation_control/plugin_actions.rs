@@ -45,38 +45,18 @@ fn text_keyboard_actions_use_the_loaded_binding_in_sessions_tests_and_batches() 
     });
     // This guest accepts every evaluation. The host must reject
     // malformed events before they reach it.
-    let describe = serde_json::to_string(&api::Response::Manifest(manifest)).unwrap();
-    let binding = r#"{"keyboards":[{"tool":"console","action":"input","keys":[],"text":true}]}"#;
-    let update = r#"{"type":"update","data":{"outputs":[],"state":[],"graphics":[]}}"#;
-    let contract = r#"{"type":"stable_contract","data":{"outputs":[],"graphics_inputs":[],"state_inputs":null}}"#;
-    let outputs = r#"{"type":"stable_outputs","data":{"outputs":[],"graphics":[]}}"#;
-    let packed = |s: &str, offset: u64| (s.len() as u64) << 32 | offset;
-    let wasm = wat::parse_str(format!(
-        r#"(module
-        (memory (export "memory") 1)
-        (data (i32.const 4096) {describe:?})
-        (data (i32.const 8192) {binding:?})
-        (data (i32.const 12288) {update:?})
-        (data (i32.const 16384) {contract:?})
-        (data (i32.const 20480) {outputs:?})
-        (func (export "slew_abi5") (result i32) i32.const 5)
-        (func (export "slew_interaction_version") (result i32) i32.const 1)
-        (func (export "slew_interaction") (result i64) i64.const {})
-        (func (export "slew_buffer") (param i32) (result i32) i32.const 0)
-        (func (export "slew_call") (param i32) (result i64)
-            i32.const 9 i32.load8_u i32.const 100 i32.eq if i64.const {} return end
-            i32.const 9 i32.load8_u i32.const 101 i32.eq if i64.const {} return end
-            i32.const 16 i32.load8_u i32.const 99 i32.eq if i64.const {} return end
-            i64.const {}))"#,
-        packed(binding, 8192),
-        packed(&describe, 4096),
-        packed(update, 12288),
-        packed(contract, 16384),
-        packed(outputs, 20480)
-    ))
-    .unwrap();
+    let mut guest = slew_plugin_fixtures::Fixture::new(manifest);
+    guest
+        .interaction
+        .keyboards
+        .push(api::interaction::Keyboard {
+            tool: "console".into(),
+            action: "input".into(),
+            keys: vec![],
+            text: true,
+        });
     let temp = Temp::new();
-    fs::write(temp.0.join("text.wasm"), wasm).unwrap();
+    fs::write(temp.0.join("text.wasm"), guest.wasm()).unwrap();
     fs::write(temp.0.join("test.lrs"), native(project)).unwrap();
     let mut service = crate::Service::with_root(&temp.0).unwrap();
     let mut s = Session {
@@ -127,7 +107,8 @@ fn text_keyboard_actions_use_the_loaded_binding_in_sessions_tests_and_batches() 
 
 #[test]
 fn register_file_actions_change_private_state_and_drive_the_selected_register() {
-    let mut s = Session::new(&register_file());
+    let (_modules, project) = register_file();
+    let mut s = Session::new(&project);
     let snapshot = s.call("project_snapshot", json!({})).unwrap();
     let rf = &snapshot["circuits"][0]["components"][0];
     let write = json!({"id":rf["id"],"action":"write","argument":"1 DEADBEEF"});
@@ -160,7 +141,8 @@ fn register_file_actions_change_private_state_and_drive_the_selected_register() 
 
 #[test]
 fn w8_paused_actions_keep_outputs_pending_and_guest_errors_can_be_reset() {
-    let mut s = Session::new(&register_file());
+    let (_modules, project) = register_file();
+    let mut s = Session::new(&project);
     // First materialize the legacy objects' agent IDs so explicit saves can be compared byte for byte.
     let saved = s.call("project_save", json!({})).unwrap();
     let path = s.temp.0.join("test.circ");
@@ -271,7 +253,7 @@ fn w8_paused_actions_keep_outputs_pending_and_guest_errors_can_be_reset() {
 
 #[test]
 fn validation_rejects_nested_targets_and_invalid_arguments_without_execution() {
-    let mut project = register_file();
+    let (_modules, mut project) = register_file();
     let child = project.add("child".into()).unwrap();
     let rf = project.main_circuit().circuit.components[0].clone();
     project
@@ -331,7 +313,7 @@ fn validation_rejects_nested_targets_and_invalid_arguments_without_execution() {
 #[test]
 fn action_without_an_argument_rejects_text_and_a_missing_module_never_reports_success() {
     // An offline saved tool still describes its argument contract.
-    let mut p = register_file();
+    let (_modules, mut p) = register_file();
     p.plugin_sources[0].path = "missing.wasm".into();
     p.main_circuit_mut().circuit.components[0]
         .plugin
@@ -366,7 +348,7 @@ fn action_without_an_argument_rejects_text_and_a_missing_module_never_reports_su
 #[test]
 fn stable_compiles_level_triggered_register_files() {
     for trigger in ["high", "low"] {
-        let mut project = register_file();
+        let (_modules, mut project) = register_file();
         project.main_circuit_mut().circuit.components[0]
             .plugin
             .as_mut()
@@ -376,13 +358,32 @@ fn stable_compiles_level_triggered_register_files() {
         let mut session = Session::new(&project);
         let state = session.call("simulation_open", json!({})).unwrap();
         assert!(state.get("fault") == Some(&Value::Null));
+
+        // Drive the level-sensitive write inputs and observe the committed
+        // value through the existing read address and probe.
+        let circuit = &mut project.main_circuit_mut().circuit;
+        let ports = circuit.components[0].ports();
+        for (port, bits, word) in [
+            (2, 32, 0x1234),
+            (3, 5, 1),
+            (4, 1, 1),
+            (5, 1, u32::from(trigger == "high")),
+        ] {
+            let mut input = slew_core::Component::new(slew_core::Kind::Constant, ports[port]);
+            input.bits = bits;
+            input.constant = word;
+            circuit.add_component(input);
+        }
+        let mut driven = Session::new(&project);
+        let state = driven.call("simulation_open", json!({})).unwrap();
+        assert_eq!(state["probes"][0]["value"]["number"], 0x1234, "{state}");
     }
 }
 
 #[test]
 fn explain_missing_plugin_reports_the_committed_fault_and_stops() {
     use super::{Temp, memory_project::native, open};
-    let mut p = register_file();
+    let (_modules, mut p) = register_file();
     p.plugin_sources[0].path = "missing.wasm".into();
     let temp = Temp::new();
     let path = temp.0.join("offline.lrs");

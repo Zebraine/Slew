@@ -304,11 +304,7 @@ fn course_modules_are_loaded_only_from_recorded_and_matching_paths() {
     )
     .unwrap();
     let altered = temp.0.join("copy.lrs");
-    fs::copy(
-        repo.join("plugins/display/display.wasm"),
-        temp.0.join("wrong.wasm"),
-    )
-    .unwrap();
+    fs::write(temp.0.join("wrong.wasm"), slew_plugin_fixtures::keyboard()).unwrap();
     for (path, substitute, expected) in [
         (&real, None, "loaded"),
         (&legacy, None, "loaded"),

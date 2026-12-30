@@ -2370,10 +2370,10 @@ dependencies = [
  "slew-editor",
  "slew-file",
  "slew-plugin",
+ "slew-plugin-fixtures",
  "slew-preferences",
  "slew-render",
  "slew-sim",
- "wat",
 ]
 
 [[package]]

@@ -6,7 +6,8 @@ use std::path::Path;
 #[test]
 fn failed_open_releases_reservation_and_close_frees_the_sixty_fourth_slot() {
     let mut c = Client::start(&["serve", "--jobs", "4"]);
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/register-file.lrs");
+    let (modules, project) = super::action_project::register_file();
+    let path = modules.write("register-file.lrs", &super::memory_project::native(project));
     assert_eq!(
         tool_error(&c.tool(
             "project_open",

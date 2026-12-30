@@ -1,14 +1,14 @@
-//! A real register-file with read port A wired to register 1.
+//! A synthetic ABI 5 register file with read port A wired to register 1.
 use slew_core::{
     Component, Kind, Point, Project,
     plugin::{PluginSource, api},
 };
-use std::{fs, path::Path};
+use slew_plugin_fixtures::{ModuleDir, registers};
 
-pub fn plugin_tool(module: &str, tool: &str) -> (PluginSource, api::Component) {
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../plugins/{module}/{module}.wasm"));
-    let plugin = slew_plugin::Plugin::load(&fs::read(&path).unwrap()).unwrap();
+pub fn plugin_tool(bytes: &[u8], tool: &str) -> (ModuleDir, PluginSource, api::Component) {
+    let dir = ModuleDir::create();
+    let path = dir.write("device.wasm", bytes);
+    let plugin = slew_plugin::Plugin::load(bytes).unwrap();
     let manifest = plugin.manifest();
     let source = PluginSource {
         plugin: manifest.id.clone(),
@@ -21,11 +21,11 @@ pub fn plugin_tool(module: &str, tool: &str) -> (PluginSource, api::Component) {
         .into_iter()
         .find(|c| c.tool.id == tool)
         .unwrap();
-    (source, definition)
+    (dir, source, definition)
 }
 
-pub fn register_file() -> Project {
-    let (source, tool) = plugin_tool("course", "register-file");
+pub fn register_file() -> (ModuleDir, Project) {
+    let (dir, source, tool) = plugin_tool(registers(), "register-file");
     let mut project = Project::default();
     project.plugin_sources.push(source);
     let circuit = &mut project.main_circuit_mut().circuit;
@@ -39,5 +39,5 @@ pub fn register_file() -> Project {
     address.constant = 1;
     circuit.add_component(address);
     circuit.add_component(Component::new(Kind::Probe, ports[0]));
-    project
+    (dir, project)
 }

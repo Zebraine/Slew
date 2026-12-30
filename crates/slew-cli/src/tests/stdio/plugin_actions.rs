@@ -8,7 +8,7 @@ use std::fs;
 
 #[test]
 fn keyboard_events_drive_held_and_queue_signals() {
-    let (source, tool) = plugin_tool("input", "keyboard");
+    let (_modules, source, tool) = plugin_tool(slew_plugin_fixtures::keyboard(), "keyboard");
     let mut project = Project::default();
     project.plugin_sources.push(source);
     let keyboard = Component::from_plugin(tool, Point::new(100, 100));
@@ -130,7 +130,8 @@ fn root_plugin_actions_report_execution_errors() {
     let dir = std::env::temp_dir().join(format!("cli-action-{:016x}", getrandom::u64().unwrap()));
     fs::create_dir(&dir).unwrap();
     let path = dir.join("registers.circ");
-    let xml = slew_file::serialize(&register_file()).unwrap();
+    let (_modules, project) = register_file();
+    let xml = slew_file::serialize(&project).unwrap();
     fs::write(&path, &xml).unwrap();
     let root = dir.to_str().unwrap();
     let mut cli = Client::start(&["--root", root, "serve"]);

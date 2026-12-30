@@ -1,6 +1,6 @@
 use super::{Request, Service, Temp, json};
 use serde_json::Value;
-use std::{fs, path::Path};
+use std::fs;
 
 mod authoring;
 mod batch;
@@ -192,9 +192,9 @@ fn tunnel_fallback_is_atomic_and_reconnecting_via_persistent_id_is_a_noop() {
 #[test]
 fn routes_a_plugin_and_its_parent_instance_by_semantic_port_name() {
     let mut board = Board::new();
-    fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/input/input.wasm"),
+    fs::write(
         board.dir.0.join("input.wasm"),
+        slew_plugin_fixtures::keyboard(),
     )
     .unwrap();
     let changes = board.call("project_patch", json!({"inspect":["diff"], "ops":[

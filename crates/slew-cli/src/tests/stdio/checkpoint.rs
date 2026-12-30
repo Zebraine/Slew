@@ -5,7 +5,7 @@ use std::fs;
 
 #[test]
 fn replay_and_branch_register_ram_and_opaque_wasm_state() {
-    let mut project = register_file();
+    let (_modules, mut project) = register_file();
     let c = &mut project.main_circuit_mut().circuit;
     let mut register = Component::new(Kind::Register, Point::new(600, 200));
     register.bits = 1;

@@ -361,7 +361,8 @@ fn a6_isolated_tests_and_cases_return_edges_before_disposal() {
 
 #[test]
 fn a6_faulting_boundaries_are_reported_in_live_and_isolated_errors() {
-    let mut sim = session(&native(register_file()));
+    let (_modules, project) = register_file();
+    let mut sim = session(&native(project));
     let capture = json!({"watch":[3],"edge_summary":true});
     sim.call("simulation_open", json!({"capture":capture}))
         .unwrap();

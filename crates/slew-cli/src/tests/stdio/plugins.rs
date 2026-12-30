@@ -1,7 +1,7 @@
 use super::identity::{assert_equivalent_circuits, assert_equivalent_files, disk_hash};
 use super::{Client, tool_error};
 use serde_json::{Value, json};
-use std::{fs, path::Path};
+use std::fs;
 
 #[test]
 fn plugin_instance_lifecycle_matches_on_serial_and_parallel_servers() {
@@ -14,11 +14,7 @@ fn plugin_instance_lifecycle_matches_on_serial_and_parallel_servers() {
     let source = r#"<project source="logisim-rs-plugin-v1" version="1.0"><main name="top"/><circuit name="top"/></project>"#;
     let setup =
         json!({"plugin":"org.slew.input","version":"1.0.0","path":"input.wasm","fallback":""});
-    fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/input/input.wasm"),
-        dir.join("input.wasm"),
-    )
-    .unwrap();
+    fs::write(dir.join("input.wasm"), slew_plugin_fixtures::keyboard()).unwrap();
     fs::write(dir.join("cli.circ"), source).unwrap();
     fs::write(dir.join("parallel.circ"), source).unwrap();
     let mut cli = Client::start(&["--root", root, "serve"]);

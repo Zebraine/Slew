@@ -309,15 +309,11 @@ fn ambiguous_ids_require_an_owner_and_offline_plugin_instances_can_move_or_be_re
         slew_file::parse(&SOURCE.replace("</project>", r#"<circuit name="other"/></project>"#))
             .unwrap()
             .document;
-    let example =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/course/single-cycle.lrs");
-    let course = slew_file::parse_native(&fs::read(example).unwrap()).unwrap();
-    let plugin = course
-        .circuits
-        .into_iter()
-        .flat_map(|d| d.circuit.components)
-        .find(|c| c.kind == slew_core::Kind::Plugin)
-        .unwrap();
+    let guest = slew_plugin::Plugin::load(slew_plugin_fixtures::registers()).unwrap();
+    let plugin = slew_core::Component::from_plugin(
+        guest.manifest().components().remove(0),
+        slew_core::Point::ZERO,
+    );
     fixture.circuits[0].circuit.wires.clear();
     fixture.circuits[1].circuit.add_component(plugin);
     let mut f = Fixture::new(&slew_file::serialize(&fixture).unwrap());
