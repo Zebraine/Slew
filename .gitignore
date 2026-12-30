@@ -57,6 +57,12 @@
 
 # Published circuit examples.
 !/examples/
+!/examples/assets/
+!/examples/assets/**
+!/examples/library/
+!/examples/library/*.lrs
+!/examples/scripts/
+!/examples/scripts/*.py
 !/examples/course/
 !/examples/course/*.lrs
 !/examples/course/circ/

@@ -1,0 +1,92 @@
+{
+  "bubble-pipeline.lrs": {
+    "circuit": "◇气泡流水线",
+    "id": 891,
+    "label": "",
+    "bits": 32,
+    "address_bits": 20,
+    "image": "bubble-pipeline.hex",
+    "words": 299
+  },
+  "dynamic-branch-prediction.lrs": {
+    "circuit": "◇动态分支预测",
+    "id": 414,
+    "label": "",
+    "bits": 32,
+    "address_bits": 20,
+    "image": "dynamic-branch-prediction.hex",
+    "words": 299
+  },
+  "ideal-pipeline.lrs": {
+    "circuit": "◇理想流水线",
+    "id": 543,
+    "label": "",
+    "bits": 32,
+    "address_bits": 20,
+    "image": "ideal-pipeline.hex",
+    "words": 17
+  },
+  "instruction-coverage.lrs": {
+    "circuit": "◇综合指令覆盖测试",
+    "id": 244,
+    "label": "",
+    "bits": 32,
+    "address_bits": 10,
+    "image": "instruction-coverage.hex",
+    "words": 504
+  },
+  "nested-interrupt.lrs": {
+    "circuit": "◇单周期+多级中断",
+    "id": 277,
+    "label": "",
+    "bits": 32,
+    "address_bits": 10,
+    "image": "nested-interrupt.hex",
+    "words": 444
+  },
+  "pipeline-interrupt-benchmark.lrs": {
+    "circuit": "◇流水中断基准测试",
+    "id": 414,
+    "label": "",
+    "bits": 32,
+    "address_bits": 20,
+    "image": "pipeline-interrupt-benchmark.hex",
+    "words": 299
+  },
+  "pipeline-interrupt.lrs": {
+    "circuit": "◇流水多级中断",
+    "id": 414,
+    "label": "",
+    "bits": 32,
+    "address_bits": 20,
+    "image": "pipeline-interrupt.hex",
+    "words": 3516
+  },
+  "redirect-pipeline.lrs": {
+    "circuit": "◇重定向流水线",
+    "id": 414,
+    "label": "",
+    "bits": 32,
+    "address_bits": 20,
+    "image": "redirect-pipeline.hex",
+    "words": 299
+  },
+  "single-cycle.lrs": {
+    "circuit": "◇单周期RISC-V",
+    "id": 244,
+    "label": "",
+    "bits": 32,
+    "address_bits": 10,
+    "image": "single-cycle.hex",
+    "words": 299
+  },
+  "single-interrupt.lrs": {
+    "circuit": "◇单周期+单级中断",
+    "id": 277,
+    "label": "",
+    "bits": 32,
+    "address_bits": 10,
+    "image": "single-interrupt.hex",
+    "words": 438
+  }
+}
