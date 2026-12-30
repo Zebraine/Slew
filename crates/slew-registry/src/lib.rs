@@ -9,7 +9,7 @@ mod tests;
 mod transport;
 mod urls;
 
-pub use install::{fetch_manifest, install_entry, pull_from_repository};
+pub use install::{download_entry, fetch_manifest, install_entry, pull_from_repository};
 pub use lock::{
     LockedModule, Lockfile, OFFICIAL_MODULES, OFFICIAL_REPOSITORY, SyncReport, parse_lockfile,
     read_lockfile, sync_lockfile, verify_lockfile_offline,

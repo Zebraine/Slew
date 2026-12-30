@@ -53,19 +53,8 @@ pub fn install_entry(
     cancel: &AtomicBool,
     mut progress: impl FnMut(Progress),
 ) -> Result<InstalledLibrary> {
-    check_cancelled(cancel)?;
-    let entry = manifest
-        .entries()
-        .get(index)
-        .ok_or(Error::Invalid("Unknown repository entry"))?;
-    entry.compatibility()?;
-    let source_path = manifest.source.to_file_path().ok();
-    let directory = source_path.as_deref().and_then(Path::parent);
-    let url = Url::parse(&entry.url).map_err(|_| Error::InvalidUrl)?;
-    let (_, bytes) = transport.download(url, directory, Some(entry.size), cancel, &mut progress)?;
-    progress(Progress::Verifying);
-    check_cancelled(cancel)?;
-    verify_module(&bytes, entry.size, &entry.sha256, &entry.id, &entry.version)?;
+    let bytes = download_entry(manifest, index, transport, cancel, &mut progress)?;
+    let entry = &manifest.entries()[index];
     progress(Progress::Publishing);
     let installed = libraries::install_wasm_bytes(
         store_root,
@@ -102,4 +91,30 @@ pub fn pull_from_repository(
             "Repository does not list the requested module and version",
         ))?;
     install_entry(&manifest, index, store_root, transport, cancel, progress)
+}
+
+/// Verify a selected module without creating a store, taking a lease or
+/// publishing anything. Batch consumers may validate all downloads first.
+pub fn download_entry(
+    manifest: &Manifest,
+    index: usize,
+    transport: &Transport,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(Progress),
+) -> Result<Vec<u8>> {
+    check_cancelled(cancel)?;
+    let entry = manifest
+        .entries()
+        .get(index)
+        .ok_or(Error::Invalid("Unknown repository entry"))?;
+    entry.compatibility()?;
+    let source_path = manifest.source.to_file_path().ok();
+    let directory = source_path.as_deref().and_then(Path::parent);
+    let url = Url::parse(&entry.url).map_err(|_| Error::InvalidUrl)?;
+    let (_, bytes) = transport.download(url, directory, Some(entry.size), cancel, &mut progress)?;
+    progress(Progress::Verifying);
+    check_cancelled(cancel)?;
+    verify_module(&bytes, entry.size, &entry.sha256, &entry.id, &entry.version)?;
+    check_cancelled(cancel)?;
+    Ok(bytes)
 }
