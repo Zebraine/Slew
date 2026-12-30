@@ -7,7 +7,7 @@ use slew_app::workspace::Action;
 use slew_editor::{FileAction, SignalPalette, SimulationAction, Vec2F};
 
 impl TestWindow {
-    fn live_canvas(&mut self) {
+    pub(super) fn live_canvas(&mut self) {
         self.ui
             .set_retained_damage_policy(rune_render_core::damaged::RetainedDamagePolicy::Disabled);
         self.reset_comparison();
@@ -32,7 +32,7 @@ impl TestWindow {
         self.frame(None);
     }
 
-    fn compare_cold(&self, case: &str) {
+    pub(super) fn compare_cold(&self, case: &str) {
         let fast = self.pixels();
         let reference = self.reference_pass.as_ref().unwrap();
         let pass = &reference.canvas;

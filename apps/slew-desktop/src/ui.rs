@@ -497,6 +497,7 @@ fn tools(s: &State, t: Theme, w: f32) -> El {
 fn status_version(v: &slew_editor::SimulationView) -> impl std::hash::Hash + '_ {
     (
         v.state_label(),
+        v.breakpoint_hits.first().map(|hit| hit.description()),
         v.issues.first().map(|issue| &issue.targets),
         v.plugin_errors.keys().next(),
     )
@@ -524,6 +525,15 @@ fn footer(s: &State, t: Theme, w: f32, plan: &ToolbarLayout) -> El {
         .child(memo("circuitName", s.m.version, || {
             label(t, s.m.circuit_name()).min_w(0.).shrink().truncate()
         }));
+    if let Some(hit) = v.breakpoint_hits.first() {
+        row = row.child(
+            label(t, hit.description())
+                .key("breakpointHit")
+                .min_w(0.)
+                .shrink()
+                .truncate(),
+        );
+    }
     if plan.rates {
         let rates_key = (
             s.m.version,
@@ -1057,6 +1067,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             v.automatic_ticks,
             v.awaiting_snapshot,
             v.can_tick(),
+            v.breakpoint_hits.is_empty(),
             v.has_clocks,
             v.limited,
         );

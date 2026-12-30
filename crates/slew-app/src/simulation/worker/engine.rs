@@ -8,6 +8,7 @@ use crate::{
         view::{Projection, project},
     },
 };
+use slew_editor::simulation::BreakpointNotice;
 use slew_sim::ProjectSimulator;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -19,6 +20,10 @@ struct Engine {
     clocks: Clocks,
     // Hierarchy scans belong to reconfiguration, never the tick loop.
     has_wall_clock: bool,
+    has_breakpoints: bool,
+    breakpoint_hits: Vec<BreakpointNotice>,
+    // A Tick at a breakpoint runs one full closure without starting auto ticks.
+    breakpoint_stepping: bool,
     last_wall_clock: Option<u64>,
     audio: Box<dyn AudioSink>,
     context: Option<Context>,
@@ -80,6 +85,14 @@ impl Engine {
                     .sim
                     .synchronize_shared(Arc::clone(&context.project), context.root);
                 if electrical_changed {
+                    self.breakpoint_hits.clear();
+                    self.breakpoint_stepping = false;
+                    self.has_breakpoints = context.project.circuits.iter().any(|d| {
+                        d.circuit
+                            .components
+                            .iter()
+                            .any(|c| c.kind == slew_core::Kind::Breakpoint)
+                    });
                     self.initial_steps = None;
                 }
                 if electrical_changed && recover && self.sim.error().is_none() {
@@ -105,6 +118,9 @@ impl Engine {
             Command::NewDocument => {
                 self.audio.clear();
                 self.has_wall_clock = false;
+                self.has_breakpoints = false;
+                self.breakpoint_hits.clear();
+                self.breakpoint_stepping = false;
                 self.last_wall_clock = None;
                 self.projection = Projection::default();
                 self.initial_steps = None;
@@ -119,6 +135,16 @@ impl Engine {
                 let Some(context) = &self.context else { return };
                 if revision != context.revision {
                     return;
+                }
+                let step_from_breakpoint = action == SimulationAction::Tick
+                    && (!self.breakpoint_hits.is_empty() || self.breakpoint_stepping)
+                    && !self.sim.enabled();
+                if matches!(
+                    action,
+                    SimulationAction::Reset | SimulationAction::ToggleEnabled
+                ) {
+                    self.breakpoint_hits.clear();
+                    self.breakpoint_stepping = false;
                 }
                 match &action {
                     SimulationAction::Reset => {
@@ -140,6 +166,15 @@ impl Engine {
                 } else {
                     self.clocks.action(&action);
                     apply_project(&mut self.sim, &context.path, action);
+                    if step_from_breakpoint && self.sim.ticks() > before {
+                        self.breakpoint_hits.clear();
+                        self.breakpoint_stepping = true;
+                        // Long clock phases can advance without a pending drive.
+                        // Keep such a step paused even in the command-side snapshot.
+                        if self.sim.pending_count() != 0 {
+                            self.sim.set_enabled(true);
+                        }
+                    }
                 }
                 self.resume_after_feedback &= self.sim.limited();
                 self.total_ticks += self.sim.ticks().saturating_sub(before);
@@ -213,13 +248,36 @@ impl Engine {
             let advanced = sim.step_batch().is_ok();
             if !advanced {
                 sim.set_enabled(false);
+            } else if self.has_breakpoints && sim.pending_count() == 0 {
+                // Clocks may consume many complete edges per slice. Stop here,
+                // before the scheduler can start the next edge.
+                let hits = sim.take_breakpoint_hits();
+                if !hits.is_empty() {
+                    self.breakpoint_hits = hits
+                        .into_iter()
+                        .map(|hit| BreakpointNotice {
+                            instance_path: hit.instance_path,
+                            component: hit.component,
+                            label: hit.label,
+                            message: hit.message,
+                            mode: hit.mode,
+                            actual: hit.actual,
+                            expected: hit.expected,
+                            hit_count: hit.hit_count,
+                        })
+                        .collect();
+                    sim.set_enabled(false);
+                }
             }
             forward_audio(sim, &mut *self.audio);
             advanced
         };
-        let delay = self
-            .clocks
-            .poll(Instant::now(), &mut self.sim, display, &mut propagate);
+        let delay = if self.breakpoint_stepping {
+            None
+        } else {
+            self.clocks
+                .poll(Instant::now(), &mut self.sim, display, &mut propagate)
+        };
         self.total_ticks += self.sim.ticks().saturating_sub(before.0);
         let started = Instant::now();
         // Unlimited already spent its propagation budget. Manual and paced
@@ -234,6 +292,10 @@ impl Engine {
                     break;
                 }
             }
+        }
+        if self.breakpoint_stepping && self.sim.enabled() && self.sim.pending_count() == 0 {
+            self.sim.set_enabled(false);
+            self.audio.clear();
         }
         if before.2 && self.sim.limited() {
             self.resume_after_feedback = true;
@@ -318,6 +380,7 @@ impl Engine {
         let mut view = slew_editor::i18n::with_language(context.language, || {
             project(circuit, &self.sim, &context.path, &mut self.projection)
         });
+        view.breakpoint_hits.clone_from(&self.breakpoint_hits);
         view.initial_steps = self.initial_steps.unwrap_or(view.steps);
         self.clocks.present(&mut view);
         self.dirty = false;

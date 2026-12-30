@@ -101,6 +101,9 @@ impl Projection {
                         | Kind::Led
                         | Kind::SevenSegment
                         | Kind::HexDisplay
+                        | Kind::LedBar
+                        | Kind::ResetPulse
+                        | Kind::Breakpoint
                         | Kind::Button
                 )
             {
@@ -236,7 +239,26 @@ fn present(circuit: &Circuit, sim: &Simulator, cache: &mut Projection) -> Simula
         {
             view.joysticks.insert(c.id, offset);
         }
-        if matches!(c.kind, Kind::Led | Kind::SevenSegment | Kind::HexDisplay)
+        if c.kind == Kind::HexDisplay
+            && let Some(digits) = sim.hex_indicators(c.id)
+        {
+            view.indicators.insert(c.id, digits[0]);
+            view.hex_indicators.insert(c.id, digits);
+        }
+        if c.kind == Kind::LedBar
+            && let Some(lights) = sim.led_bar_lights(c.id)
+        {
+            view.led_bar_lights.insert(c.id, lights);
+        }
+        if c.kind == Kind::ResetPulse
+            && let Some(ticks) = sim.reset_pulse_remaining(c.id)
+        {
+            view.reset_pulse_remaining.insert(c.id, ticks);
+        }
+        if c.kind == Kind::Breakpoint && sim.is_breakpoint_active(c.id) {
+            view.active_breakpoints.insert(c.id);
+        }
+        if matches!(c.kind, Kind::Led | Kind::SevenSegment)
             && let Some(lights) = sim.indicator(c.id)
         {
             view.indicators.insert(c.id, lights);

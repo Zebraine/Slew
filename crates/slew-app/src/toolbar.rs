@@ -222,8 +222,13 @@ pub fn sim_toolbar(m: &WorkspaceState, mac: bool, plan: &ToolbarLayout) -> SimTo
         buttons.push(SimButton {
             primary: c == Command::Toggle,
             caption: tr(k),
-            description: (c == Command::Tick)
-                .then(|| tr("Queue one clock tick. If paused, signals settle when you resume.")),
+            description: (c == Command::Tick).then(|| {
+                tr(if v.breakpoint_hits.is_empty() {
+                    "Queue one clock tick. If paused, signals settle when you resume."
+                } else {
+                    "Advance one tick and pause after signals settle."
+                })
+            }),
             item: item
                 .enabled(enabled)
                 .selected(c == Command::AutomaticTicks && v.automatic_ticks),
@@ -286,9 +291,11 @@ pub fn telemetry_hint(v: &SimulationView) -> String {
         .join("\n")
 }
 pub fn status_hint(v: &SimulationView) -> String {
-    v.issues
-        .first()
-        .map_or_else(|| v.status(), |i| i.message.clone())
+    match v.issues.first() {
+        Some(issue) if v.breakpoint_hits.is_empty() => issue.message.clone(),
+        Some(issue) => format!("{}\n{}", v.status(), issue.message),
+        None => v.status(),
+    }
 }
 #[cfg(test)]
 mod tests {

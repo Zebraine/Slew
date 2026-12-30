@@ -301,3 +301,42 @@ fn shared_net_presentation_is_scoped_to_each_hierarchical_instance() {
         &second.ports[&(a, 0)]
     ));
 }
+
+#[test]
+fn native_display_projections_match_complete_runtime_values() {
+    use slew_core::LedBarOrder;
+    for (digits, order, high) in [
+        (4, LedBarOrder::MsbFirst, true),
+        (8, LedBarOrder::LsbFirst, false),
+    ] {
+        let mut project = Project::default();
+        let circuit = &mut project.main_circuit_mut().circuit;
+        let mut hex = Component::new(Kind::HexDisplay, Point::ZERO);
+        hex.io.set_hex_digits(digits);
+        let hex = circuit.add_component(hex);
+        let mut bar = Component::new(Kind::LedBar, Point::ZERO);
+        bar.bits = 4 * digits;
+        bar.led_bar.bit_order = order;
+        bar.io.active_high = high;
+        let bar = circuit.add_component(bar);
+        let mut pin = Component::new(Kind::Pin, Point::ZERO);
+        pin.bits = 4 * digits;
+        let pin = circuit.add_component(pin);
+        let mut sim = ProjectSimulator::default();
+        sim.synchronize(&project, project.main);
+        sim.set_input(pin, 0x1234_58ab);
+        sim.settle().unwrap();
+        let view = present_project(&project.main_circuit().circuit, &sim, &[]);
+        let s = sim.view(&[]).unwrap();
+        assert_eq!(view.hex_indicators[&hex].len(), usize::from(digits));
+        assert_eq!(view.hex_indicators[&hex], s.hex_indicators(hex).unwrap());
+        assert_eq!(view.led_bar_lights[&bar], s.led_bar_lights(bar).unwrap());
+        let expected: Vec<_> = (0..4 * digits)
+            .map(|i| {
+                let bit = if high { 4 * digits - 1 - i } else { i };
+                ((0x1234_58ab_u32 >> bit) & 1 != 0) == high
+            })
+            .collect();
+        assert_eq!(view.led_bar_lights[&bar], expected);
+    }
+}

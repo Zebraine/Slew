@@ -71,6 +71,16 @@ impl Form {
 
         match c.kind {
             Kind::Button => self.rows.push(Row::Hold(id)),
+            Kind::ResetPulse => {
+                if let Some(ticks) = v.reset_pulse_remaining.get(&id) {
+                    self.note(tf!("Pulse ticks remaining: {}", ticks));
+                }
+                self.button(
+                    tr("Trigger pulse"),
+                    Action::Sim(Sim::TriggerResetPulse { id }),
+                    true,
+                )
+            }
             Kind::Keyboard => self.note(tr(
                 "Poke: click to type. Enter sends a newline; Esc stops typing.",
             )),

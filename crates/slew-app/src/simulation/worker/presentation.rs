@@ -36,12 +36,16 @@ pub(super) fn retain(view: &mut SimulationView, before: &Circuit, after: &Circui
         keyboards,
         ttys,
         indicators,
+        hex_indicators,
+        led_bar_lights,
+        reset_pulse_remaining,
         rgb,
         matrices,
         storage,
         memories,
         inputs
     );
+    view.active_breakpoints.retain(|id| ids.contains(id));
     view.clocks.retain(|id| ids.contains(id));
     view.ports.retain(|port| ports.contains(port));
     let old_wires: std::collections::BTreeMap<_, _> =

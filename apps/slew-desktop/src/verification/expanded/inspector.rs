@@ -457,3 +457,139 @@ fn frame_canvas_gestures_and_inspector_edit_one_annotation() {
     assert_eq!(Form::target(&w.rt.state.m).unwrap().id, id);
     w.close();
 }
+
+#[test]
+fn native_primitive_inspector_controls_edit_the_placement_template() {
+    let mut w = TestWindow::new(0);
+    for (kind, label, value) in [
+        (Kind::BitSlice, "LSB", "5"),
+        (Kind::ResetPulse, "Pulse ticks", "42"),
+        (Kind::HexDisplay, "Digits", "4"),
+        (Kind::Callout, "Delta X", "-70"),
+    ] {
+        w.act(A::Tool(Tool::Place(kind)));
+        let key = format!("prop{}", slot(&w, label));
+        w.reveal("sidebar", &key);
+        w.replace(&key, value);
+        w.key(Key::Enter, Mods::NONE);
+        let c = &w.rt.state.m.editor.template;
+        match kind {
+            Kind::BitSlice => assert_eq!(c.bit_slice.lsb, 5),
+            Kind::ResetPulse => assert_eq!(c.reset_pulse.ticks, 42),
+            Kind::HexDisplay => {
+                assert_eq!(c.io.hex_digits, 4);
+                assert!(!c.io.hex_show_dp);
+                w.reveal_and_click(&format!("check{}", slot(&w, "Decimal point")));
+                assert!(w.rt.state.m.editor.template.io.hex_show_dp);
+            }
+            Kind::Callout => assert_eq!(c.callout.dx, -70),
+            _ => unreachable!(),
+        }
+    }
+    for (kind, label, index) in [
+        (Kind::ReductionGate, "Operation", 4),
+        (Kind::LedBar, "Bit order", 1),
+        (Kind::Breakpoint, "Mode", 1),
+        (Kind::Callout, "Elbow", 2),
+    ] {
+        w.act(A::Tool(Tool::Place(kind)));
+        w.reveal_and_click(&format!("choice{}", slot(&w, label)));
+        w.click(&format!("menuRow-0-{index}"));
+        let c = &w.rt.state.m.editor.template;
+        match kind {
+            Kind::ReductionGate => assert_eq!(c.reduction.op, slew_core::ReductionOp::Xor),
+            Kind::LedBar => assert_eq!(c.led_bar.bit_order, slew_core::LedBarOrder::LsbFirst),
+            Kind::Breakpoint => {
+                assert_eq!(c.breakpoint.mode, slew_core::BreakpointMode::AssertEqual);
+                slot(&w, "Data bits");
+            }
+            Kind::Callout => assert_eq!(c.callout.elbow, slew_core::CalloutElbow::Vh),
+            _ => unreachable!(),
+        }
+    }
+    w.close();
+}
+
+#[test]
+fn native_primitive_canvas_and_breakpoint_status_follow_live_snapshots() {
+    let p = Point::new;
+    let mut c = slew_core::Circuit::default();
+    c.add_component(Component::new(Kind::Clock, p(80, 60)));
+    let pulse = c.add_component(Component::new(Kind::ResetPulse, p(120, 120)));
+    let mut stop = Component::new(Kind::Breakpoint, p(220, 120));
+    stop.breakpoint.active_high = false;
+    stop.label = "Boot".into();
+    stop.breakpoint.message = "Release reset".into();
+    let stop = c.add_component(stop);
+    c.add_wire(p(120, 120), p(220, 120));
+    let mut source = Component::new(Kind::Pin, p(120, 220));
+    source.bits = 16;
+    c.add_component(source);
+    let mut hex = Component::new(Kind::HexDisplay, p(250, 220));
+    hex.io.set_hex_digits(4);
+    c.add_component(hex);
+    c.add_wire(p(120, 220), p(250, 220));
+    let mut bar = Component::new(Kind::LedBar, p(250, 270));
+    bar.bits = 16;
+    c.add_component(bar);
+    c.add_wire(p(250, 220), p(250, 270));
+    let mut slice = Component::new(Kind::BitSlice, p(200, 320));
+    slice.input_bits = 16;
+    c.add_component(slice);
+    c.add_wire(p(120, 220), p(120, 320));
+    c.add_wire(p(120, 320), p(160, 320));
+    c.add_component(Component::new(Kind::ReductionGate, p(290, 320)));
+    c.add_wire(p(200, 320), p(250, 320));
+    let mut callout = Component::new(Kind::Callout, p(340, 80));
+    callout.callout.dx = -80;
+    callout.callout.dy = 40;
+    callout.callout.elbow = slew_core::CalloutElbow::Vh;
+    callout.label = "Watch".into();
+    c.add_component(callout);
+    let mut w = fixture("native-instruments", &Project::single("Instruments", c));
+    w.live_canvas();
+    let v = &w.rt.state.m.editor.simulation.view;
+    assert_eq!(v.reset_pulse_remaining[&pulse], 2);
+    assert_eq!(v.hex_indicators.values().next().unwrap().len(), 4);
+    assert_eq!(v.led_bar_lights.values().next().unwrap().len(), 16);
+    w.compare_cold("native displays");
+    let initial = v.hex_indicators.clone();
+    let source = *v.inputs.keys().next().unwrap();
+    w.act(A::Sim(slew_editor::SimulationAction::SetInput {
+        id: source,
+        value: 0xabcd,
+    }));
+    w.until(|s| s.m.editor.simulation.view.inputs[&source].value == 0xabcd);
+    assert_ne!(initial, w.rt.state.m.editor.simulation.view.hex_indicators);
+    w.compare_cold("native displays changed");
+    for tick in 1..=2 {
+        w.click("sim1");
+        w.until(|s| s.m.editor.simulation.view.ticks == tick);
+        w.compare_cold("native tick");
+    }
+    let v = &w.rt.state.m.editor.simulation.view;
+    assert!(!v.enabled && v.active_breakpoints.contains(&stop));
+    assert_eq!(v.state_label(), "Paused at breakpoint");
+    w.frame(Some("native-instruments"));
+    let tree = w.rt.a11y_json();
+    assert!(tree.contains("Paused at breakpoint") && tree.contains("Boot · Release reset"));
+    w.click("sim0");
+    w.until(|s| s.m.editor.simulation.view.enabled);
+    assert!(w.rt.presented("breakpointHit").is_none());
+    w.act(A::Tool(Tool::Poke));
+    let s = &w.rt.state;
+    let point = s.view.screen(p(110, 120));
+    w.click_at(s.slot[0] + point.x, s.slot[1] + point.y);
+    w.until(|s| s.m.editor.simulation.view.reset_pulse_remaining[&pulse] == 2);
+    assert!(
+        w.rt.state
+            .m
+            .editor
+            .simulation
+            .view
+            .active_breakpoints
+            .is_empty()
+    );
+    w.compare_cold("native pulse reloaded");
+    w.close();
+}
