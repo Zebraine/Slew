@@ -15,11 +15,7 @@ fn io_error(error: io::Error) -> Error {
 fn metadata(path: &Path) -> Result<Option<fs::Metadata>> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
-            #[cfg(windows)]
-            let link = std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0;
-            #[cfg(not(windows))]
-            let link = meta.is_symlink();
-            if link {
+            if crate::libraries::store::link(&meta) {
                 return Err(Error(format!(
                     "Refusing symbolic link at {}",
                     path.display()
@@ -74,6 +70,8 @@ struct Target<'a> {
     path: PathBuf,
     bytes: &'a [u8],
     status: ImportStatus,
+    dependency: bool,
+    force: bool,
 }
 
 impl Target<'_> {
@@ -139,8 +137,26 @@ impl<'a> Plan<'a> {
             path,
             bytes,
             status,
+            dependency,
+            force,
         });
         Ok(status)
+    }
+
+    pub(super) fn publish_global(self, root: &Path) -> std::result::Result<(), ImportError> {
+        // Validate even cross-target collisions before creating a missing store.
+        directories(root, Some(&mut Vec::new()))?;
+        let _writer = crate::libraries::StoreWriter::acquire(root).map_err(ImportError::Store)?;
+        // Planning precedes the lease. Recheck even reused dependencies.
+        for target in &self.files {
+            if Target::check(&target.path, target.bytes, target.dependency, target.force)?
+                != target.status
+            {
+                return Err(Error(format!("Target changed at {}", target.path.display())).into());
+            }
+        }
+        self.publish()?;
+        Ok(())
     }
 
     pub(super) fn publish(self) -> Result<()> {

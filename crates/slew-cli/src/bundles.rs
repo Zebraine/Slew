@@ -90,7 +90,10 @@ impl Service {
             },
             |p, m| self.validate_module(p, m),
         )
-        .map_err(bundle_error)?;
+        .map_err(|e| match e {
+            bundle::ImportError::Bundle(e) => bundle_error(e),
+            bundle::ImportError::Store(e) => Error::new("conflict", e),
+        })?;
         Ok(json!(result))
     }
 

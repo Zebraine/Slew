@@ -1,6 +1,8 @@
 //! Bounded host-side library discovery. Opening a document never requires a live circuit source.
 mod digest;
 mod install;
+pub(crate) mod store;
+pub use store::{Deletion, ManagedStore, StoreEntry, StoreError, StoreWriter};
 #[cfg(test)]
 mod tests;
 
@@ -124,7 +126,7 @@ fn scan<'a>(
     for (root, origin) in roots.take(MAX_ROOTS) {
         if root.as_os_str().is_empty()
             || !seen.insert(root)
-            || root.symlink_metadata().is_ok_and(|m| m.is_symlink())
+            || root.symlink_metadata().is_ok_and(|m| store::link(&m))
         {
             continue;
         }
@@ -154,6 +156,10 @@ fn scan<'a>(
                 let Ok(kind) = entry.file_type() else {
                     continue;
                 };
+                #[cfg(windows)]
+                if !entry.metadata().is_ok_and(|m| !store::link(&m)) {
+                    continue;
+                }
                 if kind.is_dir() && depth < 2 {
                     children.push((entry.path(), depth + 1));
                 } else if kind.is_file() && accept(&entry.path()) {

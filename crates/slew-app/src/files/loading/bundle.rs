@@ -11,7 +11,7 @@ pub(in crate::files) struct Transfer {
     bytes: Vec<u8>,
 }
 
-fn describe(error: slew_file::Error) -> String {
+fn describe(error: impl std::fmt::Display) -> String {
     let detail = error.to_string();
     for (prefix, key) in [
         ("SHA-256 mismatch for ", "SHA-256 mismatch for {}."),

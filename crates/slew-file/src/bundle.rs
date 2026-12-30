@@ -5,8 +5,8 @@ mod import;
 mod publish;
 mod validate;
 pub use import::{
-    BundleDependencyMode, ImportBundleOptions, ImportStatus, ImportedBundle, ImportedFile,
-    import_bundle, write_bundle_file,
+    BundleDependencyMode, ImportBundleOptions, ImportError, ImportStatus, ImportedBundle,
+    ImportedFile, import_bundle, write_bundle_file,
 };
 
 use crate::{

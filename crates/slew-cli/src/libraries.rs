@@ -144,9 +144,11 @@ impl Service {
             plugins::load(bytes, self.wasm.cache.as_deref()).map(drop)
         })
         .map_err(|err| match err {
-            InstallError::Conflict(_) => Error::new("conflict", err),
+            InstallError::Store(slew_file::libraries::StoreError::Busy)
+            | InstallError::Conflict(_) => Error::new("conflict", err),
             InstallError::Invalid(message) => Error::invalid(message),
             InstallError::Io(e) => io::file_error(e),
+            InstallError::Store(e) => Error::invalid(e.to_string()),
         })?;
         Ok(json!({"path":installed.path, "sha256":installed.sha256, "changed":installed.changed}))
     }
@@ -158,7 +160,10 @@ impl Service {
         }
         kind(file)?;
         // Never canonicalize the final component. Even an in-store link must be rejected.
-        let path = self.store_dir(store)?.join(file);
+        let root = self.store_dir(store)?;
+        let _writer = slew_file::libraries::StoreWriter::acquire(&root)
+            .map_err(|e| Error::new("conflict", e))?;
+        let path = root.join(file);
         if !fs::symlink_metadata(&path)
             .map_err(io::file_error)?
             .is_file()

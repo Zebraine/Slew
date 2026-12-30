@@ -279,7 +279,7 @@ fn dependencies_are_preflighted_and_reused_or_overwritten_in_both_modes() {
         fs::create_dir_all(library.parent().unwrap()).unwrap();
         fs::write(&library, b"other").unwrap();
         let err = import_bundle(&wire, options.clone(), validate).unwrap_err();
-        assert!(err.0.contains("SHA-256 conflict"));
+        assert!(err.to_string().contains("SHA-256 conflict"));
         assert_eq!(fs::read(&library).unwrap(), b"other");
         assert!(!wasm.exists() && !base.join("Board.lrs").exists());
         assert!(!base.join("plugins").exists());
@@ -301,7 +301,7 @@ fn dependencies_are_preflighted_and_reused_or_overwritten_in_both_modes() {
         assert!(
             import_bundle(&wire, options.clone(), validate)
                 .unwrap_err()
-                .0
+                .to_string()
                 .contains("already exists")
         );
         options.project_name_override = Some("Copy.lrs".into());
@@ -314,7 +314,7 @@ fn dependencies_are_preflighted_and_reused_or_overwritten_in_both_modes() {
         assert!(
             import_bundle(&wire, options.clone(), validate)
                 .unwrap_err()
-                .0
+                .to_string()
                 .contains("SHA-256 conflict")
         );
         assert_eq!(fs::read(&wasm).unwrap(), b"bad");
@@ -384,7 +384,7 @@ fn symlink_ancestors_directories_and_members_are_never_followed_even_with_force(
         assert!(
             import_bundle(&wire, test, validate)
                 .unwrap_err()
-                .0
+                .to_string()
                 .contains("symbolic link")
         );
     }
@@ -402,7 +402,7 @@ fn symlink_ancestors_directories_and_members_are_never_followed_even_with_force(
         assert!(
             import_bundle(&wire, options.clone(), validate)
                 .unwrap_err()
-                .0
+                .to_string()
                 .contains("symbolic link")
         );
         assert!(target.is_symlink());

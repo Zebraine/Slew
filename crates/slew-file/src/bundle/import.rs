@@ -65,13 +65,34 @@ pub fn write_bundle_file(path: &Path, bytes: &[u8], force: bool) -> Result<()> {
     plan.publish()
 }
 
+#[derive(Debug)]
+pub enum ImportError {
+    Store(crate::libraries::StoreError),
+    Bundle(Error),
+}
+
+impl From<Error> for ImportError {
+    fn from(error: Error) -> Self {
+        Self::Bundle(error)
+    }
+}
+impl std::fmt::Display for ImportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Store(e) => e.fmt(f),
+            Self::Bundle(e) => e.fmt(f),
+        }
+    }
+}
+impl std::error::Error for ImportError {}
+
 /// All content validation completes before any destination lookup. Stage the
 /// project last, after every required module and optional locked source.
 pub fn import_bundle(
     bytes: &[u8],
     options: ImportBundleOptions,
     validate_wasm: impl FnMut(&Project, &BundledWasm) -> std::result::Result<(), String>,
-) -> Result<ImportedBundle> {
+) -> std::result::Result<ImportedBundle, ImportError> {
     let (bundle, mut project) = Bundle::open(bytes, validate_wasm)?;
     let name = options
         .project_name_override
@@ -116,7 +137,7 @@ pub fn import_bundle(
         })
         .collect::<Result<_>>()?;
 
-    let project_bytes = if let Some(dir) = store {
+    let project_bytes = if let Some(dir) = &store {
         // The store scans by identity. An empty Wasm hint prevents a project
         // neighbour from shadowing a module deliberately installed globally.
         for source in &mut project.plugin_sources {
@@ -125,14 +146,15 @@ pub fn import_bundle(
         for source in &mut project.circuit_libraries {
             if let Some(member) = bundle.circuit_libraries.iter().find(|m| m.id == source.id) {
                 let local = destination.join(&member.filename);
-                if dir != destination
+                if dir != &destination
                     && (name.eq_ignore_ascii_case(&member.filename)
                         || std::fs::symlink_metadata(&local).is_ok())
                 {
                     return Err(Error(format!(
                         "Global circuit source would be shadowed by {}",
                         local.display()
-                    )));
+                    ))
+                    .into());
                 }
                 source.path.clone_from(&member.filename);
             }
@@ -144,7 +166,11 @@ pub fn import_bundle(
         bundle.project_bytes
     };
     plan.add(project_path.clone(), &project_bytes, false, options.force)?;
-    plan.publish()?;
+    if let Some(dir) = store {
+        plan.publish_global(&dir)?;
+    } else {
+        plan.publish()?;
+    }
     Ok(ImportedBundle {
         project_path,
         project_sha256: sha256(&project_bytes),

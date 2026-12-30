@@ -4,6 +4,7 @@ use std::io::{self, ErrorKind, Write};
 #[derive(Debug)]
 pub enum InstallError {
     Invalid(String),
+    Store(super::StoreError),
     Conflict(PathBuf),
     Io(io::Error),
 }
@@ -20,6 +21,7 @@ impl std::fmt::Display for InstallError {
             Self::Invalid(reason) => f.write_str(reason),
             Self::Conflict(path) => write!(f, "A different library exists at {}.", path.display()),
             Self::Io(error) => error.fmt(f),
+            Self::Store(error) => error.fmt(f),
         }
     }
 }
@@ -62,9 +64,12 @@ pub fn install_library_file(
         changed,
     };
     fs::create_dir_all(user_dir)?;
+    let _writer = super::StoreWriter::acquire(user_dir).map_err(InstallError::Store)?;
     let existing = || -> Result<Option<InstalledLibrary>, InstallError> {
         match fs::symlink_metadata(&path) {
-            Ok(meta) if !meta.is_file() => Err(InstallError::Conflict(path.clone())),
+            Ok(meta) if !meta.is_file() || super::store::link(&meta) => {
+                Err(InstallError::Conflict(path.clone()))
+            }
             Ok(meta) => {
                 if meta.len() == bytes.len() as u64 && read(&path, MAX_BYTES)? == bytes {
                     Ok(Some(result(false)))
