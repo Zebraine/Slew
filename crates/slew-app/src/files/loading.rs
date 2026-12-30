@@ -21,6 +21,8 @@ pub(super) struct Loading {
     worker: Option<LatestWorker<Result<Prepared, String>>>,
     pending: Option<(u64, Resume)>,
     session_id: u64,
+    // Exactly one of cancellation and the final rename may win this gate.
+    delete_gate: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 // Preserve the continuation of a cancelled recovery or dependency dialog.
@@ -66,6 +68,7 @@ enum Prepared {
 struct Sources {
     loader: PluginLoader,
     paths: LibrarySearchPaths,
+    protected: Vec<PathBuf>,
 }
 
 impl Sources {
@@ -164,11 +167,7 @@ impl Sources {
 
 impl Workspace {
     pub fn library_paths(&self) -> LibrarySearchPaths {
-        let config_dir = self
-            .host
-            .config_path
-            .as_deref()
-            .and_then(|p| Path::new(p).parent());
+        let config_dir = self.host.config_dir.as_deref();
         LibrarySearchPaths {
             user_dir: config_dir.map(|dir| dir.join("libraries")),
             extra_dirs: self
@@ -210,10 +209,38 @@ impl Files {
     pub(super) fn mutation_pending(&self) -> bool {
         matches!(
             self.loading.pending,
-            Some((_, Resume::Manager(_, Busy::Preparing | Busy::Installing)))
+            Some((
+                _,
+                Resume::Manager(_, Busy::Preparing | Busy::Installing | Busy::Deleting)
+            ))
         )
     }
+    pub(super) fn cancel_deletion(&mut self) -> bool {
+        if self
+            .loading
+            .delete_gate
+            .as_ref()
+            .is_some_and(|gate| gate.swap(true, std::sync::atomic::Ordering::AcqRel))
+        {
+            return false;
+        }
+        if matches!(
+            self.loading.pending,
+            Some((_, Resume::Manager(_, Busy::Deleting | Busy::Inspecting)))
+        ) {
+            if let Some(worker) = &self.loading.worker {
+                worker.cancel();
+            }
+            self.loading.delete_gate = None;
+            self.loading.pending = None;
+        }
+        true
+    }
     pub fn cancel_load(&mut self) {
+        if self.loading.delete_gate.is_some() && self.cancel_deletion() {
+            self.dialog = None;
+            return;
+        }
         if self.mutation_pending() {
             return;
         }
@@ -249,6 +276,19 @@ impl Files {
         let sources = Sources {
             loader: self.loader.clone(),
             paths: workspace.library_paths(),
+            protected: [
+                self.storage.path.clone(),
+                self.storage.protected.clone(),
+                self.storage
+                    .path
+                    .as_deref()
+                    .and_then(Path::parent)
+                    .map(Path::to_owned),
+                self.autosave.directory(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
         };
         let language = workspace.language();
         let run = move |cancel: &Cancellation| with_language(language, || prepare(sources, cancel));
@@ -267,13 +307,24 @@ impl Files {
     }
 
     pub fn receive_load(&mut self, workspace: &mut Workspace, sim: &mut impl Host) -> bool {
+        if let Some((revision, Resume::Manager(_, Busy::Deleting | Busy::Inspecting))) =
+            &self.loading.pending
+            && *revision != workspace.document_revision()
+            && self.cancel_deletion()
+        {
+            self.refresh_after_history(workspace, sim);
+            return true;
+        }
         if self
             .loading
             .pending
             .as_ref()
             .is_some_and(|(revision, resume)| {
                 *revision != workspace.document_revision()
-                    && !matches!(resume, Resume::Manager(_, Busy::Installing))
+                    && !matches!(
+                        resume,
+                        Resume::Manager(_, Busy::Installing | Busy::Deleting)
+                    )
             })
         {
             if workspace.editor.session.checkpoint() != workspace.document_revision()
@@ -314,6 +365,7 @@ impl Files {
         workspace: &mut Workspace,
         sim: &mut impl Host,
     ) -> bool {
+        self.loading.delete_gate = None;
         let Some((_, resume)) = self.loading.pending.take() else {
             return false;
         };
@@ -370,6 +422,11 @@ impl Files {
             }
             Ok(Prepared::Plugin(path, registry, sources, reopen_notice)) => {
                 self.plugins = registry;
+                let added = sources.last().expect("appended plugin source");
+                self.active_paths.insert(
+                    (added.plugin.clone(), added.version.clone()),
+                    PathBuf::from(&added.path),
+                );
                 workspace.set_plugin_sources(sources);
                 self.active_sources = Dependencies::capture(workspace.project());
                 self.checked_revision = Some(workspace.document_revision());
@@ -566,7 +623,10 @@ impl Files {
     // when mounted, otherwise publish availability and registry together.
     pub(crate) fn sync_sources(&mut self, workspace: &mut Workspace, sim: &mut impl Host) {
         let revision = workspace.document_revision();
-        if self.allow_close || self.checked_revision == Some(revision) || self.loading() {
+        if self.allow_close
+            || self.checked_revision == Some(revision) && self.active_epoch == self.store_epoch
+            || self.loading()
+        {
             return;
         }
         if let Some(Dialog::Libraries(m)) = &self.dialog {
@@ -578,7 +638,9 @@ impl Files {
         if self.dialog.is_some() {
             return;
         }
-        if self.active_sources == Dependencies::capture(workspace.project()) {
+        if self.active_epoch == self.store_epoch
+            && self.active_sources == Dependencies::capture(workspace.project())
+        {
             self.checked_revision = Some(revision);
             return;
         }

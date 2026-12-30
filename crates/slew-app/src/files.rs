@@ -30,6 +30,9 @@ pub struct Files {
     loading: loading::Loading,
     pub plugins: slew_plugin::Registry,
     active_sources: Dependencies,
+    active_paths: crate::plugins::Provenance,
+    store_epoch: u64,
+    active_epoch: u64,
     checked_revision: Option<u64>,
     pub storage: Storage,
     pub(crate) autosave: crate::recovery::Autosave,
@@ -47,6 +50,9 @@ impl Default for Files {
             loader: PluginLoader::default(),
             plugins: Default::default(),
             active_sources: Default::default(),
+            active_paths: Default::default(),
+            store_epoch: 0,
+            active_epoch: 0,
             checked_revision: None,
             storage: Storage::new(),
             autosave: Default::default(),
@@ -96,9 +102,10 @@ impl Files {
         self.loading() || self.dialog.is_some()
     }
     pub(crate) fn needs_source_check(&self, w: &Workspace) -> bool {
-        self.checked_revision != Some(w.document_revision())
-            && (w.editor.session.checkpoint() != w.document_revision()
-                || self.active_sources.may_have_lost_sources(w.project()))
+        self.active_epoch != self.store_epoch
+            || self.checked_revision != Some(w.document_revision())
+                && (w.editor.session.checkpoint() != w.document_revision()
+                    || self.active_sources.may_have_lost_sources(w.project()))
     }
     pub fn suspends_simulation(&self) -> bool {
         self.refreshing_sources()
@@ -169,6 +176,8 @@ impl Files {
         sim: &mut impl Host,
     ) {
         self.active_sources = Dependencies::capture(workspace.project());
+        self.active_paths = resolution.provenance();
+        self.active_epoch = self.store_epoch;
         self.checked_revision = Some(workspace.document_revision());
         self.plugins = resolution.registry();
         workspace.host.fallback_sources = resolution
@@ -332,6 +341,8 @@ impl Files {
                 self.autosave.finish_document();
                 self.plugins = Default::default();
                 self.active_sources = Default::default();
+                self.active_paths.clear();
+                self.active_epoch = self.store_epoch;
                 self.checked_revision = None;
                 self.storage = Storage::new();
                 workspace.replace_project(Default::default());
@@ -480,7 +491,16 @@ impl Files {
                 }
                 Dialog::BundlePicker(_, transfer) => self.dialog = Some(Dialog::Bundle(transfer)),
                 Dialog::Libraries(manager) => {
-                    if self.mutation_pending() {
+                    if matches!(
+                        manager.page,
+                        crate::dialogs::libraries::Page::Deletion { .. }
+                    ) || manager.busy == Some(crate::dialogs::libraries::Busy::Inspecting)
+                    {
+                        self.dialog = Some(Dialog::Libraries(manager));
+                        if self.cancel_deletion() {
+                            self.refresh_manager(true, None, workspace, sim);
+                        }
+                    } else if self.mutation_pending() {
                         self.dialog = Some(Dialog::Libraries(manager));
                     } else if matches!(
                         manager.page,

@@ -457,6 +457,9 @@ fn library_and_bundle_dialogs_keep_canvas_focus_and_native_picker_continuations(
     assert!(w.rt.presented("libraryBanner").is_none());
     w.act(A::Command(C::Undo));
     assert!(w.rt.presented("libraryBanner").is_some());
+    // Restoring a detached source schedules resolution. Let the file worker
+    // publish that revision before asking it to start the bundle workflow.
+    w.until(|s| !s.session.loading());
     w.act(A::File(F::ExportBundle));
     w.dialog_shell(&["exportBundle"]);
     assert!(
@@ -694,4 +697,181 @@ fn project_removal_guards_keyboard_and_restores_native_and_wasm_libraries() {
     assert_eq!(fs::read(file).unwrap(), bytes);
     assert_eq!(fs::read(plugin).unwrap(), wasm);
     w.close();
+}
+
+#[cfg(unix)]
+#[test]
+fn managed_store_deletion_guards_both_tabs_and_permanent_confirmation() {
+    use slew_app::dialogs::libraries::{Page, Status};
+    use slew_editor::{Density, UiScale};
+    // Isolate the executable's real bundled search tier from every other
+    // test. No shared package directories or user profiles are modified.
+    let exe = std::env::current_exe().unwrap();
+    if exe.file_name().unwrap() != "slew-store-test" {
+        let dir = exe
+            .parent()
+            .unwrap()
+            .join(format!("store-test-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let private = Temp(dir);
+        let binary = private.path("slew-store-test");
+        fs::hard_link(exe, &binary).unwrap();
+        let test = std::thread::current().name().unwrap().to_owned();
+        let result = std::process::Command::new(binary)
+            .args(["--exact", &test, "--nocapture"])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        return;
+    }
+    let bundled = exe.parent().unwrap().join("libraries");
+    fs::create_dir(&bundled).unwrap();
+    let mut source = Project::default();
+    source.main_circuit_mut().name = "Reusable".into();
+    source.main_circuit_mut().circuit.agent_ids.circuit = Some(901);
+    let bytes = slew_file::serialize_native(&source).unwrap();
+    fs::write(bundled.join("bundled.lrs"), &bytes).unwrap();
+    for language in Language::ALL {
+        let temp = Temp::new();
+        let root = temp.0.canonicalize().unwrap();
+        let store = root.join("libraries");
+        let configured = root.join("configured");
+        let project = root.join("project");
+        fs::create_dir_all(store.join("nested")).unwrap();
+        fs::create_dir(&configured).unwrap();
+        fs::create_dir(&project).unwrap();
+        let document = project.join("open.lrs");
+        let parts = store.join("Parts.lrs");
+        let module = store.join("tools.wasm");
+        for file in [
+            configured.join("configured.lrs"),
+            project.join("neighbor.lrs"),
+            store.join("nested/nested.lrs"),
+            document.clone(),
+            parts.clone(),
+        ] {
+            fs::write(file, &bytes).unwrap();
+        }
+        let wasm = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../plugins/input/input.wasm"
+        ));
+        fs::write(&module, wasm).unwrap();
+
+        let mut m = slew_app::WorkspaceState::default();
+        let prefs = slew_app::Preferences::at(Some(root.join("preferences.json")), &mut m);
+        m.apply_settings(slew_editor::Settings {
+            language,
+            reduce_motion: true,
+            ..Default::default()
+        });
+        m.host
+            .libraries
+            .directories
+            .push(configured.display().to_string());
+        let host = crate::window::Host::new(prefs.initial_window(&m), &[], false);
+        let mut w =
+            TestWindow::with_state(State::start(Some(document.clone()), None, m, prefs, host));
+        w.until(|s| !s.session.loading());
+        w.act(A::File(F::ManageLibraries));
+        w.until(|s| !s.session.loading());
+        w.click("browse");
+        w.until(|s| !s.session.loading());
+        for (query, origin) in [
+            ("configured.lrs", "Configured directory"),
+            ("neighbor.lrs", "Project"),
+            ("open.lrs", "Project"),
+            ("bundled.lrs", "Bundled"),
+            ("nested.lrs", "User store"),
+        ] {
+            w.replace("librarySearch", query);
+            assert!(
+                matches!(&w.rt.state.panels.host, Some(H::Libraries(m)) if m.match_count()==1),
+                "{query}"
+            );
+            assert!(w.rt.a11y_json().contains(language.translate(origin)));
+            assert!(w.rt.presented("deleteFromStore").is_none(), "{query}");
+        }
+        w.replace("librarySearch", "tools.wasm");
+        w.compact_dialog_action("add");
+        w.compact_dialog_action("deleteFromStore");
+        w.click("add");
+        w.until(|s| !s.session.loading());
+        w.click("deleteFromStore");
+        w.until(|s| !s.session.loading());
+        w.dialog_shell(&["cancel", "confirmDelete"]);
+        assert!(
+            w.rt.elements()
+                .iter()
+                .any(|n| n.key.as_deref() == Some("confirmDelete") && n.disabled)
+        );
+        assert!(w.rt.presented("blocked").is_some());
+        assert!(w.rt.a11y_json().contains(module.to_str().unwrap()));
+        w.click("cancel");
+        w.until(|s| !s.session.loading());
+        w.replace("librarySearch", "Parts.lrs");
+        w.click("add");
+        w.until(|s| !s.session.loading());
+        let before = w.rt.state.m.project().clone();
+        assert_eq!(before.circuit_libraries.len(), 1);
+        assert_eq!(before.plugin_sources.len(), 1);
+        for how in ["cancel", "escape", "dismiss", "confirmDelete"] {
+            w.compact_dialog_action("deleteFromStore");
+            w.click("deleteFromStore");
+            w.until(|s| !s.session.loading());
+            w.dialog_shell(&["cancel", "confirmDelete"]);
+            w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("cancel")));
+            assert!(w.rt.presented("offlineWarning").is_some());
+            assert!(w.rt.presented("permanent").is_some());
+            assert!(w.rt.a11y_json().contains(parts.to_str().unwrap()));
+            assert!(w.rt.a11y_json().contains(language.translate("Delete File")));
+            w.key(Key::Tab, Mods::NONE);
+            w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("confirmDelete")));
+            w.key(Key::Enter, Mods::NONE);
+            w.dialog_shell(&["cancel", "confirmDelete"]);
+            assert!(parts.exists());
+            if how == "confirmDelete" {
+                w.rt.update(|s, _| {
+                    s.m.apply_settings(slew_editor::Settings {
+                        language,
+                        ui_scale: UiScale::P150,
+                        density: Density::Comfortable,
+                        reduce_motion: true,
+                        ..Default::default()
+                    })
+                });
+                w.rt.set_viewport((720., 480.), 1.);
+                w.frame(None);
+                w.dialog_shell(&["cancel", "confirmDelete"]);
+            }
+            if how == "escape" {
+                w.key(Key::Escape, Mods::NONE);
+            } else {
+                w.click(how);
+            }
+            w.until(|s| !s.session.loading());
+            assert!(matches!(&w.rt.state.panels.host, Some(H::Libraries(m))
+                if m.list_key()==Some("browseList") && m.query()=="Parts.lrs"
+                && m.match_count()==usize::from(how!="confirmDelete")));
+            assert_eq!(parts.exists(), how != "confirmDelete");
+            assert_eq!(w.rt.state.m.project(), &before);
+            if how != "confirmDelete" {
+                w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("deleteFromStore")));
+            }
+        }
+        w.click("projectLibraries");
+        w.until(|s| !s.session.loading());
+        assert!(matches!(&w.rt.state.panels.host, Some(H::Libraries(m))
+            if matches!(&m.page, Page::Project(rows) if rows.iter().any(|r| r.status == Status::Offline))
+            && m.query()=="Parts.lrs"));
+        assert_eq!(fs::read(&module).unwrap(), wasm);
+        assert_eq!(fs::read(&document).unwrap(), bytes);
+        w.click("dismiss");
+        w.close();
+    }
 }

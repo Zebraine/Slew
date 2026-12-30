@@ -196,6 +196,8 @@ impl HostDialog {
 pub struct HostInfo {
     pub recovery: RecoveryView,
     pub config_path: Option<String>,
+    // Filesystem authority must never be reconstructed from lossy UI text.
+    pub(crate) config_dir: Option<PathBuf>,
     pub config_error: Option<String>,
     pub fallback_directory: Option<PathBuf>,
     pub libraries: slew_preferences::model::Libraries,

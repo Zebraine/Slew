@@ -1,3 +1,4 @@
+mod deletion;
 mod index;
 use super::*;
 use crate::dialogs::libraries::{Busy, Kind, Manager, Op, Page, RowToken, Stamp, Status};
@@ -15,7 +16,7 @@ pub(super) enum Outcome {
         available: Option<std::collections::BTreeSet<String>>,
         error: Option<String>,
     },
-    Installed(String),
+    StoreChanged(String),
     Import(CircuitLibrarySource, Box<Project>),
     Relink(CircuitLibrarySource),
     Plugin(Box<Resolution>, Vec<PluginSource>, String),
@@ -69,7 +70,10 @@ impl Files {
     }
 
     pub(super) fn refresh_after_history(&mut self, w: &mut Workspace, sim: &mut impl Host) {
-        let browse = matches!(self.manager_mut().page, Page::Browse(_));
+        let browse = matches!(
+            self.manager_mut().page,
+            Page::Browse(_) | Page::Deletion { .. }
+        );
         let notice = tr("The project changed. The library list was refreshed.").into();
         self.refresh_manager(browse, Some(notice), w, sim);
     }
@@ -95,7 +99,8 @@ impl Files {
         } else if !browse && !matches!(m.page, Page::Project(_)) {
             m.show(Page::Project(Default::default()));
         }
-        let sync_plugins = self.active_sources != Dependencies::capture(w.project());
+        let sync_plugins = self.active_epoch != self.store_epoch
+            || self.active_sources != Dependencies::capture(w.project());
         let project = (!browse || sync_plugins).then(|| w.project().clone());
         let document = self.storage.path.clone();
         let library_base = self.storage.library_base.clone();
@@ -107,6 +112,9 @@ impl Files {
                 let base = plugins::base(document.as_deref());
                 sources.paths.project_dir = library_base;
                 let result = if browse {
+                    let store = sources
+                        .paths
+                        .managed_store(std::mem::take(&mut sources.protected));
                     let mut browse_paths = sources.paths.clone();
                     browse_paths.legacy_fallback_dir = None;
                     let discovery = libraries::discover(&browse_paths);
@@ -116,7 +124,12 @@ impl Files {
                     let mut rows = vec![];
                     for file in discovery.files {
                         cancel.check()?;
-                        rows.push(index::discover(stamp, file, &sources.loader));
+                        rows.push(index::discover(
+                            stamp,
+                            file,
+                            &sources.loader,
+                            store.as_ref(),
+                        ));
                     }
                     let available = project
                         .as_ref()
@@ -211,11 +224,12 @@ impl Files {
                 Page::Project(rows) => m
                     .unique(token, rows, |r| r.token)
                     .is_some_and(|row| row.actions().any(|a| a == op)),
-                Page::Browse(rows) => {
-                    matches!(op, Op::Add(_))
-                        && m.unique(token, rows, |r| r.token)
-                            .is_some_and(|row| row.error.is_none())
-                }
+                Page::Browse(rows) => m
+                    .unique(token, rows, |r| r.token)
+                    .is_some_and(|row| row.actions().any(|a| a == op)),
+                Page::Deletion {
+                    token: reviewed, ..
+                } => token == *reviewed && m.deletion_row().is_some() && m.enabled(op),
                 Page::Removal {
                     token: reviewed, ..
                 } => token == *reviewed && m.removal_row().is_some() && m.enabled(op),
@@ -224,7 +238,14 @@ impl Files {
             if !valid {
                 return Err(CHANGED.into());
             }
-            if matches!(op, Op::Remove(_) | Op::ConfirmRemove(_) | Op::Detach(_)) {
+            if matches!(
+                op,
+                Op::Remove(_)
+                    | Op::ConfirmRemove(_)
+                    | Op::Detach(_)
+                    | Op::Delete(_)
+                    | Op::ConfirmDelete(_)
+            ) {
                 w.commands().finish_edit();
                 if m.stamp.revision != w.document_revision() {
                     return Err("The project changed. Reopen Manage Libraries.".into());
@@ -247,6 +268,10 @@ impl Files {
                     m.select(op);
                 }
                 self.refresh_manager(op == Op::Browse, None, w, sim)
+            }
+            (Page::Browse(_), Op::Delete(token))
+            | (Page::Deletion { .. }, Op::ConfirmDelete(token)) => {
+                self.review_deletion(token, w, sim)?;
             }
             (Page::Browse(_), Op::Install) => {
                 m.select(op);
@@ -272,7 +297,7 @@ impl Files {
                             return Err(tf!("Could not install library. {}", tr(&e.to_string())));
                         }
                     };
-                    Ok(Prepared::Manager(Outcome::Installed(notice)))
+                    Ok(Prepared::Manager(Outcome::StoreChanged(notice)))
                 });
             }
             (Page::Browse(rows), Op::Add(token)) => {
@@ -485,7 +510,10 @@ impl Files {
                 m.scan_error = error;
                 m.show(page);
             }
-            Outcome::Installed(notice) => self.refresh_manager(true, Some(notice), w, sim),
+            Outcome::StoreChanged(notice) => {
+                self.store_epoch += 1;
+                self.refresh_manager(true, Some(notice), w, sim);
+            }
             Outcome::Import(source, project) => {
                 let id = source.id.clone();
                 let name = source.name.clone();

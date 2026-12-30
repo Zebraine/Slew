@@ -85,6 +85,10 @@ impl PluginLoader {
     }
 }
 
+/// Path actually used to build each active registry entry, independent of
+/// persisted hints and of the compiled-module cache.
+pub(crate) type Provenance = BTreeMap<(String, String), PathBuf>;
+
 pub(crate) struct Row {
     pub source: PluginSource,
     pub location: String,
@@ -264,6 +268,18 @@ impl Resolution {
             let plugin = self.loader.load(&bytes).map_err(|e| tr(&e).to_owned())?;
             Ok((plugin, slew_file::libraries::sha256(&bytes)))
         });
+    }
+    pub fn provenance(&self) -> Provenance {
+        self.rows
+            .iter()
+            .filter_map(|row| {
+                let path = row.found.clone()?;
+                Some((
+                    (row.source.plugin.clone(), row.source.version.clone()),
+                    path,
+                ))
+            })
+            .collect()
     }
     pub fn registry(&self) -> Registry {
         let mut registry = Registry::default();

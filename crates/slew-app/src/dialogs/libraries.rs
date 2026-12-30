@@ -50,6 +50,8 @@ pub enum Op {
     Relink(RowToken),
     Install,
     Add(RowToken),
+    Delete(RowToken),
+    ConfirmDelete(RowToken),
     ClearSearch,
     ClearMatches,
     Previous,
@@ -63,6 +65,8 @@ impl Op {
             | Self::ConfirmRemove(t)
             | Self::Detach(t)
             | Self::Relink(t)
+            | Self::Delete(t)
+            | Self::ConfirmDelete(t)
             | Self::Add(t) => Some(t),
             _ => None,
         }
@@ -154,8 +158,29 @@ pub struct Available {
     pub title: String,
     pub circuits: Vec<String>,
     pub error: Option<String>,
+    pub(crate) store_entry: Option<slew_file::libraries::StoreEntry>,
+    pub(crate) plugin: Option<(String, String)>,
+    pub store_error: Option<String>,
     pub(crate) digest: String,
     pub(crate) index: String,
+}
+
+impl Available {
+    pub fn actions(&self) -> impl Iterator<Item = Op> {
+        [
+            self.error.is_none().then_some(Op::Add(self.token)),
+            self.store_entry.is_some().then_some(Op::Delete(self.token)),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StoreImpact {
+    Unreferenced,
+    Circuit,
+    Blocked(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -178,6 +203,11 @@ impl Removal {
 
 #[derive(Clone)]
 pub enum Page {
+    Deletion {
+        token: RowToken,
+        rows: Arc<[Available]>,
+        impact: StoreImpact,
+    },
     Removal {
         token: RowToken,
         rows: Arc<[Dependency]>,
@@ -198,6 +228,8 @@ pub enum Busy {
     Scanning,
     Preparing,
     Installing,
+    Inspecting,
+    Deleting,
 }
 
 #[derive(Clone, Default)]
@@ -256,18 +288,18 @@ impl Manager {
         match self.page {
             Page::Project(_) => Some("projectList"),
             Page::Browse(_) => Some("browseList"),
-            Page::Preview { .. } | Page::Removal { .. } => None,
+            Page::Preview { .. } | Page::Removal { .. } | Page::Deletion { .. } => None,
         }
     }
     fn anchor(&self) -> &Anchor {
-        if matches!(self.page, Page::Browse(_)) {
+        if matches!(self.page, Page::Browse(_) | Page::Deletion { .. }) {
             &self.view.browse
         } else {
             &self.view.project
         }
     }
     fn anchor_mut(&mut self) -> &mut Anchor {
-        if matches!(self.page, Page::Browse(_)) {
+        if matches!(self.page, Page::Browse(_) | Page::Deletion { .. }) {
             &mut self.view.browse
         } else {
             &mut self.view.project
@@ -288,7 +320,7 @@ impl Manager {
     pub fn total(&self) -> usize {
         match &self.page {
             Page::Project(rows) | Page::Removal { rows, .. } => rows.len(),
-            Page::Browse(rows) => rows.len(),
+            Page::Browse(rows) | Page::Deletion { rows, .. } => rows.len(),
             Page::Preview { .. } => 0,
         }
     }
@@ -335,7 +367,7 @@ impl Manager {
                     .enumerate()
                     .filter_map(|(i, r)| accepts(&r.index).then_some(i)),
             ),
-            Page::Browse(rows) => self.matches.extend(
+            Page::Browse(rows) | Page::Deletion { rows, .. } => self.matches.extend(
                 rows.iter()
                     .enumerate()
                     .filter_map(|(i, r)| accepts(&r.index).then_some(i)),
@@ -353,7 +385,20 @@ impl Manager {
         self.unique(*token, rows, |r| r.token)
     }
 
+    pub fn deletion_row(&self) -> Option<&Available> {
+        let Page::Deletion { token, rows, .. } = &self.page else {
+            return None;
+        };
+        self.unique(*token, rows, |r| r.token)
+    }
+
     pub fn enabled(&self, op: Op) -> bool {
+        if let Page::Deletion { token, impact, .. } = &self.page {
+            return self.busy.is_none()
+                && op == Op::ConfirmDelete(*token)
+                && !matches!(impact, StoreImpact::Blocked(_))
+                && self.deletion_row().is_some_and(|r| r.store_entry.is_some());
+        }
         if let Page::Removal { token, impact, .. } = &self.page {
             return self.busy.is_none()
                 && op.row() == Some(*token)
@@ -371,7 +416,12 @@ impl Manager {
                 };
         }
         match op {
-            Op::ConfirmRemove(_) => false,
+            Op::ConfirmRemove(_) | Op::ConfirmDelete(_) => false,
+            Op::Delete(token) => {
+                self.busy.is_none()
+                    && matches!(&self.page, Page::Browse(rows)
+                if self.unique(token, rows, |r| r.token).is_some_and(|r| r.store_entry.is_some()))
+            }
             Op::ClearSearch | Op::ClearMatches => true,
             Op::Browse | Op::Project | Op::Check => {
                 matches!(self.busy, None | Some(Busy::Scanning))
@@ -397,10 +447,11 @@ impl Manager {
                         .find(|a| std::mem::discriminant(a) == std::mem::discriminant(&op))
                         .or_else(|| rows[i].actions().next());
                 }
-                Page::Browse(rows)
-                    if rows[i].token.key == target.key && rows[i].error.is_none() =>
-                {
-                    return Some(Op::Add(rows[i].token));
+                Page::Browse(rows) if rows[i].token.key == target.key => {
+                    return rows[i]
+                        .actions()
+                        .find(|a| std::mem::discriminant(a) == std::mem::discriminant(&op))
+                        .or_else(|| rows[i].actions().next());
                 }
                 _ => {}
             }

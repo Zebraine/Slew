@@ -259,6 +259,7 @@ impl DesktopSession {
             });
             let now = Instant::now();
             let changed = close
+                || requests.cancel_load
                 || !requests.files.is_empty()
                 || !requests.responses.is_empty()
                 || !requests.preferences.is_empty();

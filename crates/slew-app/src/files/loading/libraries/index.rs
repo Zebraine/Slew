@@ -210,6 +210,7 @@ pub(super) fn discover(
     stamp: Stamp,
     file: libraries::DiscoveredLibrary,
     loader: &PluginLoader,
+    store: Option<&libraries::ManagedStore>,
 ) -> Available {
     let libraries::DiscoveredLibrary {
         authority, path, ..
@@ -220,6 +221,7 @@ pub(super) fn discover(
     index.path(&path);
     let mut circuits = vec![];
     let mut digest = String::new();
+    let mut plugin_id = None;
     let mut title = path
         .file_name()
         .unwrap_or_default()
@@ -252,6 +254,7 @@ pub(super) fn discover(
             index.label("Available");
             let name = index.plugin(&plugin);
             let m = plugin.manifest();
+            plugin_id = Some((m.id.clone(), m.version.clone()));
             title = format!("{} · {} {}", name, m.id, m.version);
             Ok(())
         })
@@ -262,6 +265,24 @@ pub(super) fn discover(
         tr(&e).to_owned()
     });
     let relative = path.strip_prefix(&authority.root).unwrap_or(&path);
+    // Match the host-validated digest against a direct child of the independent
+    // config root. No permissions are inferred from the display path or tier.
+    let mut store_error = None;
+    let mut store_entry = None;
+    if authority.origin == Origin::UserStore
+        && error.is_none()
+        && let Some(store) = store
+    {
+        match store.inspect(relative, |bytes| libraries::sha256(bytes) == digest) {
+            Ok(entry) if entry.path() == path && entry.digest() == digest => {
+                store_entry = Some(entry)
+            }
+            Err(libraries::StoreError::HardLinks) => {
+                store_error = Some(tr(&libraries::StoreError::HardLinks.to_string()).to_owned())
+            }
+            _ => {}
+        }
+    }
     let identity = if digest.is_empty() {
         path.symlink_metadata()
             .ok()
@@ -279,6 +300,9 @@ pub(super) fn discover(
         circuits,
         error,
         digest,
+        store_entry,
+        plugin: plugin_id,
+        store_error,
         index: index.0,
     }
 }

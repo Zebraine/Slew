@@ -1,6 +1,6 @@
 use super::*;
 use slew_app::dialogs::libraries::{
-    Busy, Manager, Op, Page, Removal, RowToken, WINDOW, origin_label,
+    Busy, Manager, Op, Page, Removal, RowToken, StoreImpact, WINDOW, origin_label,
 };
 use slew_editor::{
     libraries::{LibraryPin, LibraryUpdatePreview},
@@ -74,10 +74,10 @@ fn item(s: &State, t: Theme, m: &Manager, i: usize) -> El {
         }
         Page::Browse(rows) => {
             let r = &rows[i];
-            let (status, actions) = if r.error.is_none() {
-                ("Available", vec![Op::Add(r.token)])
+            let status = if r.error.is_none() {
+                "Available"
             } else {
-                ("Invalid library", vec![])
+                "Invalid library"
             };
             (
                 r.token,
@@ -86,12 +86,16 @@ fn item(s: &State, t: Theme, m: &Manager, i: usize) -> El {
                 r.authority.origin,
                 &r.path,
                 status,
-                &r.error,
+                if r.error.is_some() {
+                    &r.error
+                } else {
+                    &r.store_error
+                },
                 &r.circuits,
-                actions,
+                r.actions().collect::<Vec<_>>(),
             )
         }
-        Page::Preview { .. } | Page::Removal { .. } => unreachable!(),
+        Page::Preview { .. } | Page::Removal { .. } | Page::Deletion { .. } => unreachable!(),
     };
     let mut card = stack().child(
         line()
@@ -143,6 +147,7 @@ fn item(s: &State, t: Theme, m: &Manager, i: usize) -> El {
                         Op::Remove(_) => ("Remove from Project…", "removeLibrary"),
                         Op::Detach(_) => ("Detach", "detach"),
                         Op::Add(_) => ("Add to Project", "add"),
+                        Op::Delete(_) => ("Delete from Store…", "deleteFromStore"),
                         _ => unreachable!(),
                     };
                     control(s, t, caption, key, op)
@@ -197,6 +202,9 @@ fn feedback(t: Theme, m: &Manager) -> El {
 }
 
 pub(super) fn manager(s: &State, t: Theme, m: &Manager, viewport: [f32; 2]) -> DialogSpec {
+    if let Page::Deletion { token, impact, .. } = &m.page {
+        return deletion(t, m, *token, impact);
+    }
     if let Page::Removal { token, impact, .. } = &m.page {
         return removal(s, t, m, *token, impact);
     }
@@ -232,7 +240,8 @@ pub(super) fn manager(s: &State, t: Theme, m: &Manager, viewport: [f32; 2]) -> D
     let info = match m.busy {
         Some(Busy::Scanning) => tr("Scanning libraries…").into(),
         Some(Busy::Installing) => tr("Installing library…").into(),
-        Some(Busy::Preparing) => tr("Preparing library…").into(),
+        Some(Busy::Preparing | Busy::Inspecting) => tr("Preparing library…").into(),
+        Some(Busy::Deleting) => tr("Deleting file…").into(),
         None => tf!("{} of {} libraries", m.match_count(), m.total()),
     };
     let mut status = line()
@@ -309,6 +318,60 @@ pub(super) fn manager(s: &State, t: Theme, m: &Manager, viewport: [f32; 2]) -> D
     );
     spec.header_tools = Some(tools);
     spec
+}
+
+fn deletion(t: Theme, m: &Manager, token: RowToken, impact: &StoreImpact) -> DialogSpec {
+    let mut body = stack().key("storeDeletion");
+    if let Some(row) = m.deletion_row() {
+        body = body
+            .child(label(t, format!("{} · {}", tr(row.kind.label()), row.title))
+                .wrap().key("identity").color(t.accent_text))
+            .child(label(t, row.path.to_string_lossy()).wrap().key("path"))
+            .child(label(t, tr("This permanently deletes the file. Project Undo cannot restore it. Other projects and open sessions may also use it."))
+                .wrap().color(t.danger).key("permanent"));
+        match impact {
+            StoreImpact::Blocked(reason) => {
+                body = body
+                    .child(label(t, tr("This project needs the Wasm file. Remove or relink the dependency before deleting it."))
+                        .wrap().color(t.danger).key("blocked"))
+                    .child(label(t, reason).wrap().key("references"));
+            }
+            StoreImpact::Circuit => {
+                body = body.child(label(t, tr("Embedded snapshots stay usable. Updates, Open Source and bundle export with locked sources may fail until you relink. Slew may find another matching file in the search paths."))
+                    .wrap().key("offlineWarning"));
+            }
+            StoreImpact::Unreferenced => {}
+        }
+    } else {
+        body = body.child(
+            label(
+                t,
+                tr("The library file changed. Review it again before deleting."),
+            )
+            .wrap()
+            .key("changed"),
+        );
+    }
+    if m.notice.is_some() {
+        body = body.child(feedback(t, m));
+    }
+    if m.busy.is_some() {
+        body = body.child(label(t, tr("Deleting file…")).key("busy"));
+    }
+    page(
+        "libraryDeletion",
+        SizeClass::Libraries,
+        "Delete from Store…",
+        Body::Scroll(body),
+        Some(footer(
+            vec![cancel()],
+            response(
+                "Delete File",
+                "confirmDelete",
+                R::Library(Op::ConfirmDelete(token)),
+            ),
+        )),
+    )
 }
 
 fn removal(s: &State, t: Theme, m: &Manager, token: RowToken, impact: &Removal) -> DialogSpec {

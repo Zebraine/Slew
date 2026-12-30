@@ -457,7 +457,11 @@ impl TestWindow {
                 Some(slew_app::dialogs::HostDialog::Unsaved)
             ));
             self.frame(None);
-            assert!(self.rt.a11y_json().contains("Unsaved changes"));
+            assert!(
+                self.rt
+                    .a11y_json()
+                    .contains(self.rt.state.m.language().translate("Unsaved changes"))
+            );
             self.click("discard")
         }
         assert!(self.rt.state.session.closed());

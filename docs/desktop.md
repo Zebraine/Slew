@@ -40,6 +40,14 @@ Choose **Remove from Project…** on a **Project Libraries** row to review the i
 
 When circuits still use a library, the review lists the parent circuits and instance IDs. Choose **Back** to edit those instances or **Detach to Local** to keep the complete circuit library as editable local definitions with the same connections. Detaching preserves Wasm instances. Remove all instances of a plugin before removing its registration. If a plugin is missing or incompatible, use **Relink…** to locate a matching module.
 
+### Delete a file from the user store
+
+On **Browse libraries**, choose **Delete from Store…** to review the exact file, then **Delete File** to delete it permanently. Project Undo cannot restore a deleted file. Other projects or sessions may still depend on it. **Cancel**, **Esc** and **×** return to the filtered list. If the file changes during review, check the refreshed entry and confirm again.
+
+Only verified, direct `.lrs` and `.wasm` files in `$CONFIG/slew/libraries/` qualify, including manually copied files. Project neighbors, configured and bundled libraries, nested files, links and protected locations are excluded. Deletion is unavailable on platforms where Slew cannot verify file identity and link count, including Windows.
+
+Slew blocks deletion of Wasm dependencies used by the current project, including registrations without instances and tools in hidden helpers. A circuit source can be deleted after review. Embedded snapshots remain usable. Another matching source may resolve instead, or the source may go offline until you relink it. Updates, **Open Source** and bundle export with locked sources require a usable source.
+
 ### Review changes
 
 In **Project → Manage Libraries…**, choose **Check Updates** at the top right of **Project Libraries**. The badges indicate what you can do next.

@@ -230,6 +230,9 @@ impl Files {
                     )
                 }) {
                     Ok(imported) => {
+                        if *global {
+                            self.store_epoch += 1;
+                        }
                         transfer.view = Bundle::Imported(imported.into());
                         transfer.bytes = vec![];
                     }

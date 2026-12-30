@@ -1117,3 +1117,352 @@ fn history_supersedes_pending_removal_scan_and_dismissing_still_refreshes_the_ho
     assert_eq!(fs::read(path).unwrap(), bytes);
     h.files.shutdown_loading();
 }
+
+#[cfg(unix)]
+mod store {
+    use super::*;
+    use crate::dialogs::libraries::{Busy, RowToken, StoreImpact};
+    use crate::tests::support::plugins::fixture;
+
+    fn setup() -> (Harness, PathBuf) {
+        let mut h = Harness::default();
+        let dir = h.config_dir.0.canonicalize().unwrap();
+        h.preferences =
+            crate::preferences::Preferences::at(Some(dir.join("preferences.json")), &mut h.ws);
+        let root = h.ws.library_paths().user_dir.unwrap();
+        fs::create_dir(&root).unwrap();
+        (h, root)
+    }
+
+    impl Harness {
+        fn browse_store(&mut self, query: &str) -> RowToken {
+            self.file(FileAction::ManageLibraries);
+            self.library_op(Op::Browse);
+            assert_eq!(self.search(query), 1);
+            self.first_token()
+        }
+
+        fn impact(&self) -> &StoreImpact {
+            let Page::Deletion { impact, .. } = &self.manager().page else {
+                panic!("no deletion review: {:?}", self.manager().notice);
+            };
+            impact
+        }
+
+        fn assert_blocked(&mut self, path: &Path, usage: &str) {
+            let token = self.browse_store(path.file_name().unwrap().to_str().unwrap());
+            self.library_op(Op::Delete(token));
+            let StoreImpact::Blocked(reason) = self.impact() else {
+                panic!()
+            };
+            assert!(
+                reason.contains("test.required 1.0") && reason.contains(usage),
+                "{reason}"
+            );
+            assert!(!self.manager().enabled(Op::ConfirmDelete(token)));
+            self.library_op(Op::ConfirmDelete(token));
+            assert!(path.exists());
+            self.respond(Response::Cancel);
+            assert_eq!(self.manager().focus(), Some(Op::Delete(self.first_token())));
+            self.respond(Response::Cancel);
+        }
+    }
+
+    #[test]
+    fn source_only_global_ambiguous_and_saved_fallback_wasm_are_blocked() {
+        for source in ["explicit", "global", "fallback", "ambiguous", "active"] {
+            let (mut h, root) = setup();
+            let path = root.join("chosen.wasm");
+            let (probe, bytes) = fixture("test.required", 1);
+            let (_, other) = fixture("test.unrelated", 1);
+            fs::write(&path, &bytes).unwrap();
+            let mut project = Project::default();
+            let mut s = probe.plugin_sources[0].clone();
+            match source {
+                "explicit" => s.path = path.display().to_string(),
+                "global" => s.path.clear(),
+                "ambiguous" | "fallback" => {
+                    let shadow = h.config_dir.path("first.wasm");
+                    fs::write(&shadow, &bytes).unwrap();
+                    s.path = shadow.display().to_string();
+                    if source == "fallback" {
+                        s.fallback = path.display().to_string();
+                        fs::write(&path, &other).unwrap();
+                    }
+                }
+                "active" => s.path.clear(),
+                _ => unreachable!(),
+            }
+            project.plugin_sources.push(s);
+            h.ws.replace_project(project.clone());
+            if source == "active" {
+                h.sync_sources();
+                h.assert_plugin_available(&probe, true);
+                fs::write(&path, other).unwrap();
+                fs::write(root.join("alternate.wasm"), &bytes).unwrap();
+            }
+            h.assert_blocked(&path, "Project plugin source");
+            assert_eq!(h.ws.project(), &project);
+        }
+    }
+
+    #[test]
+    fn fresh_legacy_fallback_and_recovery_alias_veto_an_open_review() {
+        use std::os::unix::fs::symlink;
+        let (mut h, root) = setup();
+        let module = root.join("chosen.wasm");
+        let (mut probe, bytes) = fixture("test.required", 1);
+        let (_, other) = fixture("test.other", 1);
+        fs::write(&module, &other).unwrap();
+        let first = h.config_dir.path("first.wasm");
+        fs::write(&first, bytes).unwrap();
+        probe.plugin_sources[0].path = first.display().to_string();
+        let legacy = h.config_dir.path("legacy");
+        fs::create_dir(&legacy).unwrap();
+        h.ws.host.fallback_directory = Some(legacy.clone());
+        h.ws.replace_project(probe);
+        let token = h.browse_store("chosen.wasm");
+        h.library_op(Op::Delete(token));
+        assert_eq!(h.impact(), &StoreImpact::Unreferenced);
+        symlink(&module, legacy.join("first.wasm")).unwrap();
+        h.library_op(Op::ConfirmDelete(token));
+        assert_eq!(fs::read(&module).unwrap(), other);
+        assert!(matches!(h.manager().page, Page::Browse(_)));
+        h.library_op(Op::Delete(h.first_token()));
+        assert!(matches!(h.impact(), StoreImpact::Blocked(_)));
+        h.respond(Response::Cancel);
+        h.respond(Response::Cancel);
+        let recovery = h.config_dir.path("recovery");
+        symlink(&root, &recovery).unwrap();
+        h.files.autosave = crate::recovery::Autosave::unobserved(Some(recovery));
+        let token = h.browse_store("chosen.wasm");
+        assert!(!h.manager().enabled(Op::Delete(token)));
+    }
+
+    #[test]
+    fn document_and_display_path_cannot_grant_store_authority() {
+        let (mut h, root) = setup();
+        let path = root.join("Current.lrs");
+        blocks(&path);
+        let spoof = h.config_dir.path("decoy");
+        fs::create_dir_all(spoof.join("libraries")).unwrap();
+        blocks(&spoof.join("libraries/Other.lrs"));
+        h.ws.host.config_path = Some(spoof.join("preferences.json").display().to_string());
+        assert_eq!(
+            h.ws.library_paths().user_dir.as_deref(),
+            Some(root.as_path())
+        );
+        assert!(h.files.load(&path, &mut h.ws, &mut h.sim));
+        let token = h.browse_store("Current.lrs");
+        assert!(!h.manager().enabled(Op::Delete(token)));
+        h.library_op(Op::Delete(token));
+        assert!(matches!(h.manager().page, Page::Browse(_)));
+        assert!(path.is_file());
+    }
+
+    #[test]
+    fn transitive_helper_without_registration_blocks_wasm_deletion() {
+        let (mut h, root) = setup();
+        let path = root.join("Blocks.lrs");
+        let module = root.join("helper.wasm");
+        let (probe, bytes) = fixture("test.required", 1);
+        fs::write(&module, bytes).unwrap();
+        let mut upstream = blocks(&path);
+        let helper = upstream.named("hidden").unwrap().id;
+        let c = &mut upstream.circuit_mut(helper).unwrap().circuit;
+        let id = c.add_component(probe.main_circuit().circuit.components[0].clone());
+        c.agent_ids.items.insert(id, 303);
+        fs::write(&path, slew_file::serialize_native(&upstream).unwrap()).unwrap();
+        h.add_library(&path);
+        assert!(h.ws.project().plugin_sources.is_empty());
+        h.assert_blocked(&module, "Blocks::hidden");
+        h.assert_plugin_available(&probe, true);
+    }
+
+    #[test]
+    fn offline_or_alternate_snapshot_refresh_preserves_hints_history_and_search() {
+        for alternate in [false, true] {
+            let (mut h, root) = setup();
+            let path = root.join("Blocks.lrs");
+            blocks(&path);
+            h.add_library(&path);
+            if alternate {
+                let other = h.config_dir.path("alternate");
+                fs::create_dir(&other).unwrap();
+                blocks(&other.join("Blocks.lrs"));
+                h.ws.host
+                    .libraries
+                    .directories
+                    .push(other.display().to_string());
+            }
+            let before = h.ws.project().clone();
+            let revision = h.ws.document_revision();
+            let token = h.browse_store("user store blocks");
+            let session = h.manager().stamp.session_id;
+            h.library_op(Op::Delete(token));
+            assert_eq!(h.impact(), &StoreImpact::Circuit);
+            assert!(h.manager().enabled(Op::ConfirmDelete(token)));
+            h.library_op(Op::ConfirmDelete(token));
+            assert!(!path.exists());
+            assert_eq!(h.manager().stamp.session_id, session);
+            assert_eq!(h.manager().query(), "user store blocks");
+            assert_eq!(h.manager().match_count(), 0);
+            assert_eq!(h.ws.document_revision(), revision);
+            assert_eq!(h.ws.project(), &before);
+            assert_eq!(h.ws.host.available_libraries.contains("blocks"), alternate);
+            h.library_op(Op::Project);
+            assert_eq!(
+                h.library_status(),
+                if alternate {
+                    Status::Synced
+                } else {
+                    Status::Offline
+                }
+            );
+            h.respond(Response::Cancel);
+            h.ws.editor.undo();
+            assert!(h.ws.project().circuit_libraries.is_empty());
+            assert!(!path.exists());
+        }
+    }
+
+    #[test]
+    fn changed_bytes_stale_tokens_and_new_protections_require_fresh_review() {
+        let (mut h, root) = setup();
+        let path = root.join("Blocks.lrs");
+        let mut upstream = blocks(&path);
+        let stale = h.browse_store("blocks");
+        h.library_op(Op::Browse);
+        h.library_op(Op::Delete(stale));
+        assert!(matches!(h.manager().page, Page::Browse(_)));
+        let token = h.first_token();
+        h.library_op(Op::Delete(token));
+        assert_eq!(h.impact(), &StoreImpact::Unreferenced);
+        h.library_op(Op::ConfirmDelete(stale));
+        assert!(path.exists());
+        upstream.main_circuit_mut().name = "Changed".into();
+        let bytes = slew_file::serialize_native(&upstream).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        h.library_op(Op::ConfirmDelete(token));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert!(
+            h.manager()
+                .notice
+                .as_ref()
+                .unwrap()
+                .contains("Review it again")
+        );
+        assert_eq!(h.search("changed"), 1);
+        let token = h.first_token();
+        h.library_op(Op::Delete(token));
+        let lease = slew_file::libraries::StoreWriter::acquire(&root).unwrap();
+        h.library_op(Op::ConfirmDelete(token));
+        assert!(h.manager().notice.as_ref().unwrap().contains("Try again"));
+        assert!(path.exists());
+        drop(lease);
+        h.ws.host
+            .libraries
+            .directories
+            .push(root.display().to_string());
+        h.library_op(Op::ConfirmDelete(token));
+        assert!(matches!(h.manager().page, Page::Browse(_)));
+        assert!(!h.manager().enabled(Op::Delete(h.first_token())));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn equal_plugin_sources_are_rechecked_and_undo_cannot_restore_disk_or_cached_code() {
+        let (mut h, root) = setup();
+        let module = root.join("available.wasm");
+        let (mut probe, bytes) = fixture("test.required", 1);
+        fs::write(&module, &bytes).unwrap();
+        h.add_library(&module);
+        let extra = root.join("unrelated.lrs");
+        blocks(&extra);
+        let token = h.browse_store("unrelated.lrs");
+        h.library_op(Op::Delete(token));
+        let before = h.ws.project().clone();
+        fs::remove_file(&module).unwrap();
+        h.library_op(Op::ConfirmDelete(token));
+        h.assert_plugin_available(&probe, false);
+        assert_eq!(h.ws.project(), &before);
+        h.library_op(Op::Project);
+        assert_eq!(h.library_status(), Status::Missing);
+        h.search("");
+        let token = h.first_token();
+        h.library_op(Op::Remove(token));
+        h.library_op(Op::ConfirmRemove(token));
+        fs::write(&module, &bytes).unwrap();
+        h.library_op(Op::Browse);
+        let token = h.first_token();
+        h.library_op(Op::Delete(token));
+        assert_eq!(h.impact(), &StoreImpact::Unreferenced);
+        h.library_op(Op::ConfirmDelete(token));
+        assert!(!module.exists());
+        h.respond(Response::Cancel);
+        h.ws.editor.undo();
+        h.sync_sources();
+        assert_eq!(h.ws.project(), &before);
+        assert!(!module.exists());
+        assert!(matches!(h.files.dialog, Some(Dialog::Plugins(_))));
+        h.respond(Response::Cancel);
+        probe.plugin_sources[0].path.clear();
+        let c = &mut probe.main_circuit_mut().circuit;
+        c.agent_ids.circuit = Some(1001);
+        c.agent_ids.items.insert(c.components[0].id, 1002);
+        let saved = h.config_dir.path("saved.lrs");
+        fs::write(&saved, slew_file::serialize_native(&probe).unwrap()).unwrap();
+        assert!(h.files.load(&saved, &mut h.ws, &mut h.sim));
+        assert!(matches!(h.files.dialog, Some(Dialog::Plugins(_))));
+        h.assert_plugin_available(&probe, false);
+        let id = probe.main_circuit().circuit.components[0].id;
+        let view = h.sim.view(&[]).unwrap();
+        assert_eq!(view.port_value(id, 0).unwrap().bit(0), slew_sim::Bit::Error);
+        assert_eq!(view.plugin_graphics(id).unwrap(), &[]);
+        assert!(
+            !h.ws.project().main_circuit().circuit.components[0]
+                .plugin
+                .as_ref()
+                .unwrap()
+                .tool
+                .graphics
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn cancel_queued_delete_before_worker_can_rename_and_join() {
+        use crate::background::support::TIMEOUT;
+        use std::sync::mpsc;
+        let (mut h, root) = setup();
+        let path = root.join("Blocks.lrs");
+        blocks(&path);
+        let token = h.browse_store("Blocks");
+        let (wake, ready) = mpsc::channel();
+        let (release, barrier) = mpsc::channel();
+        let block = std::cell::Cell::new(Some(barrier));
+        h.files
+            .enable_loading(move || {
+                wake.send(()).unwrap();
+                if let Some(rx) = block.take() {
+                    rx.recv_timeout(TIMEOUT).unwrap();
+                }
+            })
+            .unwrap();
+        h.library_op(Op::Delete(token));
+        ready.recv_timeout(TIMEOUT).unwrap();
+        assert!(h.files.receive_load(&mut h.ws, &mut h.sim));
+        h.library_op(Op::ConfirmDelete(token));
+        assert_eq!(h.manager().busy, Some(Busy::Deleting));
+        assert!(!h.manager().enabled(Op::ConfirmDelete(token)));
+        h.respond(Response::Cancel);
+        release.send(()).unwrap();
+        ready.recv_timeout(TIMEOUT).unwrap();
+        assert!(h.files.receive_load(&mut h.ws, &mut h.sim));
+        assert!(path.exists());
+        assert_eq!(h.manager().query(), "Blocks");
+        assert!(matches!(h.manager().page, Page::Browse(_)));
+        h.files.shutdown_loading();
+        assert!(h.files.loader_stopped());
+    }
+}

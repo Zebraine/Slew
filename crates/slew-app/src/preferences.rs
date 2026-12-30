@@ -220,6 +220,11 @@ impl Preferences {
         self.layout_due = Some(Instant::now());
     }
     fn read_settings(&mut self, workspace: &mut Workspace) -> Option<Loaded> {
+        workspace.host.config_dir = self
+            .path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_owned);
         let Some(path) = self.path.as_ref() else {
             self.blocked = true;
             workspace.host.config_error =
