@@ -4,7 +4,7 @@ pub(super) mod repository;
 use super::*;
 use crate::dialogs::libraries::{
     Available, Busy, Change, Downloads, Guard, Identity, Kind, Manager, Op, Origin, Page,
-    PendingChanges, Remote, RowToken, Stamp, Status,
+    PendingChanges, Remote, Repository, RowToken, Stamp, Status,
 };
 use slew_core::CircuitLibrarySource;
 use slew_editor::libraries::{LibraryStatus, preview_library_update};
@@ -13,9 +13,14 @@ use slew_file::libraries::{self, InstallError, inspect_circuit_library, resolve_
 const CHANGED: &str = "The library changed. Check updates and review it again.";
 const OFFLINE: &str = "The library source is offline. The embedded circuits are still available.";
 
+pub(super) enum Listing {
+    Local(Page),
+    Repositories(Vec<Repository>),
+}
+
 pub(super) enum Outcome {
     Show {
-        page: Page,
+        listing: Listing,
         resolution: Option<Box<Resolution>>,
         available: Option<std::collections::BTreeSet<String>>,
         error: Option<String>,
@@ -88,7 +93,7 @@ impl Files {
             m.scan_error = Some(error);
             m.show(match m.page {
                 Page::Browse(_) => Page::Browse(Default::default()),
-                Page::Repositories(_) => Page::Repositories(Default::default()),
+                Page::Repositories => Page::Repositories,
                 _ => Page::Project(Default::default()),
             });
         } else {
@@ -103,7 +108,7 @@ impl Files {
         m.guard = None;
         m.verified.clear();
         let list = match m.page {
-            Page::Repositories(_) => List::Repositories,
+            Page::Repositories => List::Repositories,
             Page::Browse(_) => List::Browse,
             _ => List::Project,
         };
@@ -134,12 +139,12 @@ impl Files {
             List::Browse if !matches!(m.page, Page::Browse(_)) => {
                 m.show(Page::Browse(Default::default()))
             }
-            List::Repositories if !matches!(m.page, Page::Repositories(_)) => {
-                m.show(Page::Repositories(Default::default()))
+            List::Repositories if !matches!(m.page, Page::Repositories) => {
+                m.show(Page::Repositories)
             }
             _ => {}
         }
-        let manifest = m.manifest.clone();
+        let repositories = matches!(list, List::Repositories).then(|| m.repositories.clone());
         let browse = !matches!(list, List::Project);
         let sync_plugins = self.active_epoch != self.store_epoch
             || self.active_sources != Dependencies::capture(w.project());
@@ -158,13 +163,13 @@ impl Files {
                         .paths
                         .managed_store(std::mem::take(&mut sources.protected));
                     // Remote badges only describe modules in this user's store.
-                    let mut browse_paths = if matches!(list, List::Repositories) {
+                    let mut browse_paths = if let Some(repos) = &repositories {
                         LibrarySearchPaths {
                             user_dir: sources
                                 .paths
                                 .user_dir
                                 .clone()
-                                .filter(|_| manifest.is_some()),
+                                .filter(|_| repos.iter().any(|r| r.manifest.is_some())),
                             ..Default::default()
                         }
                     } else {
@@ -196,10 +201,16 @@ impl Files {
                         .map(|p| sources.resolve(&p, base, vec![], cancel).map(Box::new))
                         .transpose()?;
                     Outcome::Show {
-                        page: if matches!(list, List::Repositories) {
-                            repository::page(stamp, manifest.as_deref(), &rows)
+                        listing: if let Some(mut repos) = repositories {
+                            for (i, repo) in repos.iter_mut().enumerate() {
+                                cancel.check()?;
+                                if let Some(manifest) = &repo.manifest {
+                                    repo.rows = repository::rows(stamp, i, manifest, &rows);
+                                }
+                            }
+                            Listing::Repositories(repos)
                         } else {
-                            Page::browse(rows)
+                            Listing::Local(Page::browse(rows))
                         },
                         resolution,
                         available,
@@ -223,7 +234,7 @@ impl Files {
                         .map(|r| r.id.clone())
                         .collect();
                     Outcome::Show {
-                        page: Page::Project(rows.into()),
+                        listing: Listing::Local(Page::Project(rows.into())),
                         resolution: sync_plugins.then(|| Box::new(resolution)),
                         available: Some(available),
                         error: None,
@@ -292,9 +303,7 @@ impl Files {
             return Ok(());
         }
         if op == Op::CancelRemote {
-            m.remote_serial += 1;
-            m.busy = None;
-            m.progress = None;
+            m.cancel_remote();
             m.notice = Some(tr("Cancelled").into());
             self.loading.remote.cancel();
             return Ok(());
@@ -310,9 +319,7 @@ impl Files {
                 Page::Browse(rows) => m
                     .unique(token, rows, |r| r.token)
                     .is_some_and(|row| row.actions().any(|a| a == op)),
-                Page::Repositories(_) => {
-                    matches!(op, Op::Download(_) | Op::Stage(_)) && m.enabled(op)
-                }
+                Page::Repositories => matches!(op, Op::Download(_) | Op::Stage(_)) && m.enabled(op),
                 Page::Preview { .. } => false,
             };
             if !valid && !matches!(op, Op::Undo(_)) {
@@ -325,12 +332,17 @@ impl Files {
                 m.notice = None;
                 self.refresh_manager(List::Repositories, None, w, sim);
             }
-            (Page::Repositories(_), Op::ChooseRepository(i)) => {
-                let reference = m.repositories.get(i).ok_or(CHANGED)?.clone();
-                m.set_reference(&reference);
+            (Page::Repositories, Op::ToggleRepository(i)) => {
+                let repo = m.repositories.get_mut(i).ok_or(CHANGED)?;
+                repo.expanded = !repo.expanded;
+                let fetch = repo.expanded && repo.manifest.is_none() && !repo.busy;
                 m.select(op);
+                m.show(Page::Repositories);
+                if fetch {
+                    self.start_repository(Op::RefreshRepository(i), w)?;
+                }
             }
-            (Page::Repositories(_), Op::Fetch) => {
+            (Page::Repositories, Op::Fetch | Op::RefreshRepository(_)) => {
                 self.start_repository(op, w)?;
             }
             (_, Op::Confirm | Op::Commit) => {
@@ -345,22 +357,17 @@ impl Files {
                     self.validate_changes(downloads, op == Op::Commit, w, sim)?;
                 }
             }
-            (Page::Repositories(rows), Op::Download(token) | Op::Stage(token)) => {
-                let row = m.unique(token, rows, |r| r.token).ok_or(CHANGED)?;
+            (Page::Repositories, Op::Download(token) | Op::Stage(token)) => {
+                let row = m.repository_row(token).ok_or(CHANGED)?;
                 let id = row.identity();
-                let manifest = m.manifest.clone().ok_or(CHANGED)?;
-                let index = manifest
-                    .entries()
-                    .iter()
-                    .position(|e| e.id == row.id && e.version == row.version)
-                    .ok_or(CHANGED)?;
-                let remote = Remote { manifest, index };
+                let remote = row.remote.clone();
                 let digest = remote.entry().sha256.clone();
                 let path = if let Some(installed) = &row.installed
                     && !m.pending.deletions.contains_key(installed)
                 {
+                    let path = installed.clone();
                     m.pending.downloads.remove(&id);
-                    installed.clone()
+                    path
                 } else {
                     let dir = w
                         .library_paths()
@@ -376,21 +383,10 @@ impl Files {
                     m.pending.bind(id, path, digest, w.project());
                 }
             }
-            (Page::Repositories(rows), Op::Undo(token)) => {
-                let row = m.unique(token, rows, |r| r.token).ok_or(CHANGED)?;
+            (Page::Repositories, Op::Undo(token)) => {
+                let row = m.repository_row(token).ok_or(CHANGED)?;
                 let id = row.identity();
-                let digest = m
-                    .manifest
-                    .as_ref()
-                    .and_then(|manifest| {
-                        manifest
-                            .entries()
-                            .iter()
-                            .find(|e| e.id == row.id && e.version == row.version)
-                    })
-                    .ok_or(CHANGED)?
-                    .sha256
-                    .clone();
+                let digest = row.remote.entry().sha256.clone();
                 if matches!(m.pending.project.get(&id),Some(Change::Bind{digest: bound,..}) if *bound==digest)
                 {
                     m.pending.project.remove(&id);
@@ -526,7 +522,7 @@ impl Files {
     ) -> Result<(), String> {
         match result {
             Outcome::Show {
-                page,
+                listing,
                 resolution,
                 available,
                 error,
@@ -540,7 +536,13 @@ impl Files {
                 let m = self.manager_mut();
                 m.busy = None;
                 m.scan_error = error;
-                m.show(page);
+                match listing {
+                    Listing::Local(page) => m.show(page),
+                    Listing::Repositories(repos) => {
+                        m.repositories = repos;
+                        m.show(Page::Repositories);
+                    }
+                }
             }
             Outcome::Guard(guard, downloads) => {
                 let m = self.manager_mut();
@@ -570,7 +572,7 @@ impl Files {
                 m.guard = None;
                 let list = match m.page {
                     Page::Browse(_) => List::Browse,
-                    Page::Repositories(_) => List::Repositories,
+                    Page::Repositories => List::Repositories,
                     _ => List::Project,
                 };
                 self.refresh_manager(

@@ -975,7 +975,7 @@ fn repositories(s: &State, t: Theme, width: f32) -> El {
     let page = &s.panels.settings;
     let saved = &s.m.host.libraries.repositories;
     let mut card = action_card(t, REPOSITORIES.key, REPOSITORIES.label)
-        .child(label(t, tr("Manage Libraries only contacts a repository when you fetch or install a plugin.")).key("help").color(t.text_secondary).wrap())
+        .child(label(t, tr("Expand a repository to fetch its plugin list. Reset restores the official repository only.")).key("help").color(t.text_secondary).wrap())
         .child(panels::field(s, t, Edit::Panel(Input::NewRepository), &page.repository, "newRepository", width));
     let actions = [
         button(t, tr("Add repository"), false)

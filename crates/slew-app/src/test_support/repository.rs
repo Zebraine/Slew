@@ -104,6 +104,14 @@ fn manifest(path: &str, wasm: &[u8], id: &str, filename: &str) -> Vec<u8> {
         "sha256":slew_file::libraries::sha256(wasm),"size":wasm.len()
     });
     let entries = match path {
+        "/many" => (0..=crate::dialogs::libraries::WINDOW)
+            .map(|i| {
+                let mut item = entry.clone();
+                item["id"] = format!("test.item{i}").into();
+                item["filename"] = format!("item{i}.wasm").into();
+                item
+            })
+            .collect(),
         "/slew-plugins.json" => {
             let mut abi = entry.clone();
             abi["id"] = "test.abi".into();

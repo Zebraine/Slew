@@ -91,6 +91,9 @@ impl Ring {
         let stops = self.stops.borrow();
         let (_, key) = stops.iter().find(|(s, _)| s == active)?;
         let scope = match active {
+            Stop::Respond(Response::Library(
+                libraries::Op::ToggleRepository(i) | libraries::Op::RefreshRepository(i),
+            )) => libraries::Repository::widget_key(*i),
             Stop::Respond(Response::Library(op))
                 if !self.library_confirmation
                     && let Some(token) = op.row() =>

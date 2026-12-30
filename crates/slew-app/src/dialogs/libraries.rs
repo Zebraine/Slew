@@ -43,7 +43,8 @@ pub enum Op {
     Project,
     Browse,
     Repositories,
-    ChooseRepository(usize),
+    ToggleRepository(usize),
+    RefreshRepository(usize),
     Fetch,
     CancelRemote,
     Download(RowToken),
@@ -205,7 +206,31 @@ impl RepositoryStatus {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct Repository {
+    pub reference: String,
+    pub expanded: bool,
+    pub rows: Arc<[RepositoryRow]>,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub(crate) manifest: Option<Arc<slew_registry::Manifest>>,
+}
+
+impl Repository {
+    pub(crate) fn new(reference: String) -> Self {
+        Self {
+            reference,
+            ..Self::default()
+        }
+    }
+
+    pub fn widget_key(index: usize) -> String {
+        format!("repositoryCard{index}")
+    }
+}
+
 pub struct RepositoryRow {
+    pub(crate) remote: Remote,
     pub token: RowToken,
     pub name: String,
     pub id: String,
@@ -251,6 +276,7 @@ pub(crate) enum Change {
 
 #[derive(Clone)]
 pub(crate) struct Remote {
+    pub repository: usize,
     pub manifest: Arc<slew_registry::Manifest>,
     pub index: usize,
 }
@@ -313,7 +339,7 @@ impl Pending {
 pub enum Page {
     Project(Arc<[Dependency]>),
     Browse(Arc<[Available]>),
-    Repositories(Arc<[RepositoryRow]>),
+    Repositories,
     Preview {
         id: String,
         name: String,
@@ -359,10 +385,8 @@ pub struct Manager {
     pub notice: Option<String>,
     pub scan_error: Option<String>,
     pub busy: Option<Busy>,
-    pub repositories: Arc<[String]>,
-    pub repository_error: Option<String>,
+    pub repositories: Vec<Repository>,
     pub(crate) remote_serial: u64,
-    pub(crate) manifest: Option<Arc<slew_registry::Manifest>>,
     pub(crate) progress: Option<slew_registry::Progress>,
     reference: String,
     view: View,
@@ -371,11 +395,9 @@ pub struct Manager {
 impl Manager {
     pub(crate) fn new(session_id: u64, saved: &[String]) -> Self {
         Self {
-            repositories: saved.to_vec().into(),
+            repositories: saved.iter().cloned().map(Repository::new).collect(),
             reference: String::new(),
-            manifest: None,
             progress: None,
-            repository_error: None,
             remote_serial: 0,
             stamp: Stamp {
                 session_id,
@@ -408,19 +430,61 @@ impl Manager {
         }
     }
     pub(crate) fn set_reference(&mut self, text: &str) {
-        if self.reference != text
-            && matches!(self.page, Page::Repositories(_))
-            && self.busy.is_none()
+        if self.reference != text && matches!(self.page, Page::Repositories) && self.busy.is_none()
         {
             self.reference = text.to_owned();
-            self.manifest = None;
-            self.scan_error = None;
-            self.repository_error = None;
             self.notice = None;
-            self.view.repositories = Anchor::default();
-            self.show(Page::Repositories(Default::default()));
         }
     }
+    /// Only expanded cards participate in the shared search and page window.
+    pub(crate) fn repository_rows(&self) -> impl Iterator<Item = &RepositoryRow> {
+        self.repositories
+            .iter()
+            .filter(|r| r.expanded)
+            .flat_map(|r| r.rows.iter())
+    }
+
+    pub(crate) fn repository_row(&self, token: RowToken) -> Option<&RepositoryRow> {
+        if !matches!(self.page, Page::Repositories) || token.stamp != self.stamp {
+            return None;
+        }
+        let mut found = self
+            .repository_rows()
+            .enumerate()
+            .filter(|(_, row)| row.token == token);
+        let (index, row) = found.next()?;
+        (found.next().is_none() && self.visible().contains(&index)).then_some(row)
+    }
+
+    fn repository_range(&self, i: usize) -> std::ops::Range<usize> {
+        let start = self.repositories[..i]
+            .iter()
+            .filter(|r| r.expanded)
+            .map(|r| r.rows.len())
+            .sum::<usize>();
+        let repo = &self.repositories[i];
+        start..start + if repo.expanded { repo.rows.len() } else { 0 }
+    }
+
+    pub fn visible_plugins(&self, i: usize) -> impl Iterator<Item = &RepositoryRow> {
+        let range = self.repository_range(i);
+        let start = range.start;
+        self.visible()
+            .iter()
+            .copied()
+            .filter(move |index| range.contains(index))
+            .map(move |index| &self.repositories[i].rows[index - start])
+    }
+
+    pub(crate) fn cancel_remote(&mut self) {
+        self.remote_serial += 1;
+        self.busy = None;
+        self.progress = None;
+        for repo in &mut self.repositories {
+            repo.busy = false;
+        }
+    }
+
     pub fn query(&self) -> &str {
         &self.view.query
     }
@@ -440,14 +504,14 @@ impl Manager {
         match self.page {
             Page::Project(_) => Some("projectList"),
             Page::Browse(_) => Some("browseList"),
-            Page::Repositories(_) => Some("repositoryList"),
+            Page::Repositories => Some("repositoryList"),
             Page::Preview { .. } => None,
         }
     }
     fn anchor(&self) -> &Anchor {
         if matches!(self.page, Page::Browse(_)) {
             &self.view.browse
-        } else if matches!(self.page, Page::Repositories(_)) {
+        } else if matches!(self.page, Page::Repositories) {
             &self.view.repositories
         } else {
             &self.view.project
@@ -456,7 +520,7 @@ impl Manager {
     fn anchor_mut(&mut self) -> &mut Anchor {
         if matches!(self.page, Page::Browse(_)) {
             &mut self.view.browse
-        } else if matches!(self.page, Page::Repositories(_)) {
+        } else if matches!(self.page, Page::Repositories) {
             &mut self.view.repositories
         } else {
             &mut self.view.project
@@ -478,7 +542,12 @@ impl Manager {
         match &self.page {
             Page::Project(rows) => rows.len(),
             Page::Browse(rows) => rows.len(),
-            Page::Repositories(rows) => rows.len(),
+            Page::Repositories => self
+                .repositories
+                .iter()
+                .filter(|r| r.expanded)
+                .map(|r| r.rows.len())
+                .sum(),
             Page::Preview { .. } => 0,
         }
     }
@@ -533,14 +602,31 @@ impl Manager {
                     .enumerate()
                     .filter_map(|(i, r)| accepts(&r.index).then_some(i)),
             ),
-            Page::Repositories(rows) => self.matches.extend(
-                rows.iter()
-                    .enumerate()
-                    .filter_map(|(i, r)| accepts(&r.index).then_some(i)),
-            ),
+            Page::Repositories => {
+                let mut offset = 0;
+                for repo in self.repositories.iter().filter(|r| r.expanded) {
+                    self.matches.extend(
+                        repo.rows
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, row)| accepts(&row.index).then_some(offset + i)),
+                    );
+                    offset += repo.rows.len();
+                }
+                // Expanding a later source should reveal its results even
+                // when earlier cards already fill the current page.
+                if let Some(Op::ToggleRepository(i)) = self.view.repositories.focus {
+                    let range = self.repository_range(i);
+                    if !self.visible().iter().any(|n| range.contains(n))
+                        && let Some(first) = self.matches.iter().position(|n| range.contains(n))
+                    {
+                        self.view.repositories.first = first / WINDOW * WINDOW;
+                    }
+                }
+            }
             Page::Preview { .. } => return,
         }
-        if self.busy.is_none() && self.first() >= self.matches.len() {
+        if self.busy != Some(Busy::Scanning) && self.first() >= self.matches.len() {
             self.anchor_mut().first = self.matches.len().saturating_sub(1) / WINDOW * WINDOW;
         }
     }
@@ -567,16 +653,13 @@ impl Manager {
                 matches!(change,Change::Bind {path,..} if path == &row.path)
                     .then(|| Pending::change(change))
             }
-            Page::Repositories(rows) => {
-                let row = self.unique(token, rows, |r| r.token)?;
+            Page::Repositories => {
+                let row = self.repository_row(token)?;
                 let id = row.identity();
                 let downloading = p.downloads.get(&id).is_some_and(|remote| {
-                    self.manifest.as_ref().is_some_and(|m| {
-                        m.source() == remote.manifest.source()
-                            && m.entries().iter().any(|e| {
-                                e.sha256 == remote.entry().sha256 && e.filename == row.filename
-                            })
-                    })
+                    remote.repository == row.remote.repository
+                        && remote.entry().sha256 == row.remote.entry().sha256
+                        && remote.entry().filename == row.filename
                 });
                 if let Some(change @ Change::Bind { path, digest, .. }) = p.project.get(&id)
                     && (row.installed.as_ref() == Some(path)
@@ -609,8 +692,9 @@ impl Manager {
             }
             Op::Stage(token) => {
                 self.busy.is_none()
-                    && matches!(&self.page,Page::Repositories(rows)
-                if self.unique(token,rows,|r|r.token).is_some_and(|r| !matches!(r.status,RepositoryStatus::Incompatible(_))))
+                    && self
+                        .repository_row(token)
+                        .is_some_and(|r| !matches!(r.status, RepositoryStatus::Incompatible(_)))
             }
             Op::Delete(token) => {
                 self.busy.is_none()
@@ -619,13 +703,25 @@ impl Manager {
             }
             Op::ClearSearch | Op::ClearMatches => true,
             Op::CancelRemote => self.busy == Some(Busy::Remote),
-            Op::Fetch | Op::ChooseRepository(_) => {
-                self.busy.is_none() && matches!(self.page, Page::Repositories(_))
+            Op::Fetch => self.busy.is_none() && matches!(self.page, Page::Repositories),
+            Op::ToggleRepository(i) => {
+                matches!(self.page, Page::Repositories)
+                    && self.repositories.get(i).is_some_and(|r| {
+                        self.busy.is_none()
+                            || (self.busy == Some(Busy::Remote)
+                                && (r.expanded || r.busy || r.manifest.is_some()))
+                    })
+            }
+            Op::RefreshRepository(i) => {
+                self.busy.is_none()
+                    && matches!(self.page, Page::Repositories)
+                    && self.repositories.get(i).is_some_and(|r| r.expanded)
             }
             Op::Download(token) => {
                 self.busy.is_none()
-                    && matches!(&self.page, Page::Repositories(rows)
-                if self.unique(token, rows, |r| r.token).is_some_and(|r| r.status.installable()))
+                    && self
+                        .repository_row(token)
+                        .is_some_and(|r| r.status.installable())
             }
             Op::Browse | Op::Project | Op::Check | Op::Repositories => {
                 matches!(self.busy, None | Some(Busy::Scanning))
@@ -654,8 +750,11 @@ impl Manager {
                         .find(|a| std::mem::discriminant(a) == std::mem::discriminant(&op))
                         .or_else(|| rows[i].actions().next());
                 }
-                Page::Repositories(rows) if rows[i].token.key == target.key => {
-                    let row = &rows[i];
+                Page::Repositories => {
+                    let row = self.repository_rows().nth(i)?;
+                    if row.token.key != target.key {
+                        continue;
+                    }
                     return if self.pending_row(row.token).is_some() {
                         Some(Op::Undo(row.token))
                     } else if row.status.installable() && matches!(op, Op::Download(_)) {

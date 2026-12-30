@@ -1,7 +1,7 @@
 use super::*;
 use slew_app::dialogs::libraries::{
-    Busy, Guard, Kind, Manager, Op, Page, RepositoryRow, RepositoryStatus, RowToken, WINDOW,
-    origin_label,
+    Busy, Guard, Kind, Manager, Op, Page, Repository, RepositoryRow, RepositoryStatus, RowToken,
+    WINDOW, origin_label,
 };
 use slew_editor::{
     libraries::{LibraryPin, LibraryUpdatePreview},
@@ -53,29 +53,7 @@ fn badge(t: Theme, key: &str, caption: &str) -> El {
 }
 
 fn repository_bar(s: &State, t: Theme, m: &Manager, width: f32) -> El {
-    let mut chips = line()
-        .key("repositorySources")
-        .scroll_x()
-        .scroll_x_wheel(true);
-    for (i, reference) in m.repositories.iter().enumerate() {
-        let mut chip = event(
-            s,
-            t,
-            &slew_app::dialogs::settings::middle(reference, 36),
-            &format!("repositorySource{i}"),
-            E::Respond(R::Library(Op::ChooseRepository(i))),
-        )
-        .help(reference.clone());
-        if m.reference() == reference {
-            chip = chip.fill(t.selected);
-        }
-        chips = chips.child(chip);
-    }
-    let (caption, key, op) = if m.busy == Some(Busy::Remote) {
-        ("Cancel", "cancelRepository", Op::CancelRemote)
-    } else {
-        ("Fetch", "fetch", Op::Fetch)
-    };
+    let caption = "Fetch";
     let button_width = rune::text::measure(tr(caption), &[], t.font(type_::LABEL), None)
         .0
         .ceil()
@@ -89,13 +67,85 @@ fn repository_bar(s: &State, t: Theme, m: &Manager, width: f32) -> El {
         (width - button_width - 12.).max(0.),
     )
     .unavailable(t, m.busy.is_some());
-    stack().key("repositoryBar").child(chips).child(
-        line()
-            .key("source")
-            .child(field)
-            .child(el().grow(1.))
-            .child(action_row(t, [control(s, t, caption, key, op)]).key("actions")),
+    line()
+        .key("repositoryBar")
+        .child(field)
+        .child(el().key("spacer").grow(1.))
+        .child(action_row(t, [control(s, t, caption, "fetch", Op::Fetch)]).key("actions"))
+}
+
+fn repository_card(s: &State, t: Theme, m: &Manager, i: usize) -> El {
+    let repo = &m.repositories[i];
+    let (arrow, action) = if repo.expanded {
+        ("▾", tf!("Collapse {}", repo.reference))
+    } else {
+        ("▸", tf!("Expand {}", repo.reference))
+    };
+    let toggle = event(
+        s,
+        t,
+        arrow,
+        &format!("toggleRepository{i}"),
+        E::Respond(R::Library(Op::ToggleRepository(i))),
     )
+    .label(action.clone())
+    .help(action);
+    let mut header = line().key("header").child(toggle).child(
+        label(t, &repo.reference)
+            .key("reference")
+            .grow(1.)
+            .min_w(0.)
+            .shrink()
+            .wrap(),
+    );
+    if repo.busy {
+        header = header.child(control(
+            s,
+            t,
+            "Cancel",
+            "cancelRepository",
+            Op::CancelRemote,
+        ));
+    } else if repo.expanded {
+        header = header.child(control(
+            s,
+            t,
+            "Refresh",
+            &format!("refreshRepository{i}"),
+            Op::RefreshRepository(i),
+        ));
+    }
+    let mut card = stack().child(header);
+    if repo.busy {
+        card = card.child(
+            label(t, tr("Fetching manifest…"))
+                .key("progress")
+                .color(t.text_secondary),
+        );
+    } else if repo.expanded {
+        if let Some(error) = &repo.error {
+            card = card.child(
+                label(t, error)
+                    .key("repositoryError")
+                    .color(t.danger)
+                    .wrap(),
+            );
+        } else {
+            let mut rows = m.visible_plugins(i).peekable();
+            if rows.peek().is_none() && !repo.rows.is_empty() {
+                card = card.child(
+                    label(t, tr("No matching plugins on this page."))
+                        .key("empty")
+                        .color(t.text_secondary)
+                        .wrap(),
+                );
+            }
+            for row in rows {
+                card = card.child(repository_item(s, t, m, row));
+            }
+        }
+    }
+    dialog::card(t, &Repository::widget_key(i), card)
 }
 
 fn repository_item(s: &State, t: Theme, m: &Manager, r: &RepositoryRow) -> El {
@@ -188,7 +238,7 @@ fn pending(
 
 fn item(s: &State, t: Theme, m: &Manager, i: usize) -> El {
     let (token, kind, name, origin, path, status, error, circuits, actions) = match &m.page {
-        Page::Repositories(rows) => return repository_item(s, t, m, &rows[i]),
+        Page::Repositories => unreachable!(),
         Page::Project(rows) => {
             let r = &rows[i];
             let name = if r.name == r.id {
@@ -314,7 +364,7 @@ fn tabs(s: &State, t: Theme, m: &Manager) -> El {
             "repositories",
             "Repositories",
             Op::Repositories,
-            matches!(m.page, Page::Repositories(_)),
+            matches!(m.page, Page::Repositories),
         ),
     ] {
         let mut tab = control(s, t, name, key, op);
@@ -323,7 +373,7 @@ fn tabs(s: &State, t: Theme, m: &Manager) -> El {
         }
         tabs = tabs.child(tab);
     }
-    if matches!(m.page, Page::Repositories(_)) {
+    if matches!(m.page, Page::Repositories) {
         return tabs;
     }
     let tool = if project {
@@ -341,16 +391,6 @@ fn feedback(t: Theme, m: &Manager) -> El {
     }
     if let Some(notice) = &m.notice {
         notes = notes.child(label(t, notice).key("notice").wrap().color(t.accent_text));
-    }
-    if matches!(m.page, Page::Repositories(_))
-        && let Some(error) = &m.repository_error
-    {
-        notes = notes.child(
-            label(t, error)
-                .key("repositoryError")
-                .wrap()
-                .color(t.danger),
-        );
     }
     if let Some(error) = &m.scan_error {
         notes = notes.child(
@@ -392,7 +432,7 @@ pub(super) fn manager(s: &State, t: Theme, m: &Manager, viewport: [f32; 2]) -> D
     let width = SizeClass::Libraries.layout(t, viewport).inner_width;
     let tools = search(s, t, m, width);
     let mut panes = stack().key("libraries").child(tabs(s, t, m));
-    let repositories = matches!(m.page, Page::Repositories(_));
+    let repositories = matches!(m.page, Page::Repositories);
     if repositories {
         panes = panes.child(repository_bar(s, t, m, width));
     }
@@ -402,6 +442,13 @@ pub(super) fn manager(s: &State, t: Theme, m: &Manager, viewport: [f32; 2]) -> D
         Some(Busy::Validating) => tr("Checking changes…").into(),
         Some(Busy::Preparing) => tr("Preparing library…").into(),
         Some(Busy::Applying) => tr("Applying changes…").into(),
+        None if repositories
+            && !m.repositories.is_empty()
+            && m.repositories.iter().all(|r| !r.expanded) =>
+        {
+            tr("Expand a repository to fetch its plugin list.").into()
+        }
+        None if repositories => tf!("{} of {} plugins", m.match_count(), m.total()),
         None => tf!("{} of {} libraries", m.match_count(), m.total()),
     };
     let summary = if m.busy.is_some() {
@@ -447,11 +494,7 @@ pub(super) fn manager(s: &State, t: Theme, m: &Manager, viewport: [f32; 2]) -> D
         ));
     }
     panes = panes.child(status);
-    if m.notice.is_some()
-        || m.error.is_some()
-        || m.scan_error.is_some()
-        || (repositories && m.repository_error.is_some())
-    {
+    if m.notice.is_some() || m.error.is_some() || m.scan_error.is_some() {
         panes = panes.child(feedback(t, m));
     }
     let mut body = stack()
@@ -469,11 +512,16 @@ pub(super) fn manager(s: &State, t: Theme, m: &Manager, viewport: [f32; 2]) -> D
             }
             tx.live_only();
         });
-    if m.busy.is_none() && m.match_count() == 0 && (m.scan_error.is_none() || m.total() > 0) {
+    if repositories && !m.repositories.is_empty() {
+        for i in 0..m.repositories.len() {
+            body = body.child(repository_card(s, t, m, i));
+        }
+    } else if m.busy.is_none() && m.match_count() == 0 && (m.scan_error.is_none() || m.total() > 0)
+    {
         let message = if m.total() > 0 {
             "No matching libraries."
         } else if repositories {
-            "Choose a repository or enter a reference, then fetch its manifest."
+            "Enter a repository reference and choose Fetch."
         } else if matches!(m.page, Page::Project(_)) {
             "This project has no libraries."
         } else {
@@ -502,37 +550,39 @@ pub(super) fn manager(s: &State, t: Theme, m: &Manager, viewport: [f32; 2]) -> D
             body = body.child(dialog::card(t, &format!("install{i}"), pending));
         }
     }
-    let mut group = None;
-    for &i in m.visible() {
-        if let Page::Browse(rows) = &m.page {
-            let kind = rows[i].kind;
-            let origin = rows[i].authority.origin;
-            if group.map(|(k, _)| k) != Some(kind) {
-                let title = match kind {
-                    Kind::Circuit => "Circuit libraries",
-                    Kind::Plugin => "Wasm plugins",
-                };
-                body = body.child(
-                    label(t, tr(title))
-                        .key(format!("browseKind{kind:?}"))
-                        .font(t.font(type_::TITLE))
-                        .mt(6.),
-                );
+    if !repositories {
+        let mut group = None;
+        for &i in m.visible() {
+            if let Page::Browse(rows) = &m.page {
+                let kind = rows[i].kind;
+                let origin = rows[i].authority.origin;
+                if group.map(|(k, _)| k) != Some(kind) {
+                    let title = match kind {
+                        Kind::Circuit => "Circuit libraries",
+                        Kind::Plugin => "Wasm plugins",
+                    };
+                    body = body.child(
+                        label(t, tr(title))
+                            .key(format!("browseKind{kind:?}"))
+                            .font(t.font(type_::TITLE))
+                            .mt(6.),
+                    );
+                }
+                if group != Some((kind, origin)) {
+                    body = body.child(
+                        label(t, tr(origin_label(origin)))
+                            .key(format!("browseGroup-{kind:?}-{origin:?}"))
+                            .font(t.font(type_::SECTION))
+                            .color(t.accent_text),
+                    );
+                    group = Some((kind, origin));
+                }
             }
-            if group != Some((kind, origin)) {
-                body = body.child(
-                    label(t, tr(origin_label(origin)))
-                        .key(format!("browseGroup-{kind:?}-{origin:?}"))
-                        .font(t.font(type_::SECTION))
-                        .color(t.accent_text),
-                );
-                group = Some((kind, origin));
-            }
+            body = body.child(item(s, t, m, i));
         }
-        body = body.child(item(s, t, m, i));
     }
     let mut secondary = vec![];
-    if m.busy == Some(Busy::Remote) && !repositories {
+    if m.busy == Some(Busy::Remote) && !m.repositories.iter().any(|r| r.busy) {
         secondary.push(response(
             "Cancel",
             "cancelRepository",

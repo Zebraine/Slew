@@ -145,7 +145,7 @@ impl Harness {
         match &m.page {
             Page::Project(rows) => rows[i].token,
             Page::Browse(rows) => rows[i].token,
-            Page::Repositories(rows) => rows[i].token,
+            Page::Repositories => m.repository_rows().nth(i).unwrap().token,
             _ => panic!(),
         }
     }
@@ -1740,10 +1740,12 @@ mod repositories {
         }
 
         fn remote_rows(&self) -> &[RepositoryRow] {
-            let Page::Repositories(rows) = &self.manager().page else {
-                panic!()
-            };
-            rows
+            let m = self.manager();
+            assert!(matches!(m.page, Page::Repositories));
+            m.repositories
+                .iter()
+                .find(|r| r.reference == m.reference())
+                .map_or(&[], |r| &r.rows)
         }
     }
 
@@ -1823,6 +1825,147 @@ mod repositories {
             assert_eq!(fs::read(&path).unwrap(), local);
             assert_eq!(fs::read(&dest).unwrap(), remote);
         }
+    }
+
+    #[test]
+    fn two_expanded_repositories_share_search_and_commit_a_single_draft() {
+        let mut h = Harness::default();
+        let (_, module) = foo(1);
+        let a = Server::plugin(&module, "org.slew.foo", "foo.wasm");
+        let b = Server::new(keyboard());
+        h.files.allow_loopback_repositories();
+        h.ws.host.libraries.repositories = vec![a.url("slew-plugins.json")];
+        h.file(FileAction::ManageLibraries);
+        h.library_op(Op::Repositories);
+        assert_eq!((a.requests(), b.requests()), (0, 0));
+        h.library_op(Op::ToggleRepository(0));
+        h.finish_repository();
+        h.fetch(&b.url("slew-plugins.json"));
+        assert_eq!(h.manager().repositories.len(), 2);
+        assert!(h.manager().repositories.iter().all(|r| r.expanded));
+        assert_eq!(h.manager().total(), 6);
+        assert_eq!(h.search("future"), 4);
+        assert_eq!(h.search("foo.wasm"), 1);
+        let first = h.first_token();
+        h.library_op(Op::Stage(first));
+        h.library_op(Op::ToggleRepository(0));
+        assert_eq!(h.manager().match_count(), 0);
+        assert!(!h.manager().enabled(Op::Undo(first)));
+        assert_eq!(h.search("交互输入"), 1);
+        h.library_op(Op::Stage(h.first_token()));
+        h.library_op(Op::ToggleRepository(0));
+        assert_eq!(h.manager().match_count(), 2);
+        assert_eq!(h.manager().pending_count(), 4);
+        assert!(h.manager().pending_row(first).unwrap().download);
+        h.library_op(Op::Project);
+        h.library_op(Op::Repositories);
+        assert!(h.manager().repositories.iter().all(|r| r.expanded));
+        assert_eq!(h.manager().match_count(), 2);
+        assert_eq!((a.requests(), b.requests()), (1, 1));
+        assert!(h.ws.project().plugin_sources.is_empty());
+        h.library_op(Op::Confirm);
+        h.finish_repository();
+        assert_eq!(h.manager().error, None);
+        assert_eq!((a.requests(), b.requests()), (2, 2));
+        assert_eq!(h.manager().pending_count(), 0);
+        assert_eq!(h.ws.project().plugin_sources.len(), 2);
+        let dir = h.ws.library_paths().user_dir.unwrap();
+        assert_eq!(fs::read(dir.join("foo.wasm")).unwrap(), module);
+        assert_eq!(fs::read(dir.join("input.wasm")).unwrap(), keyboard());
+        for repo in &h.manager().repositories {
+            assert_eq!(repo.rows[1].status, RepositoryStatus::Installed);
+        }
+        h.ws.editor.undo();
+        assert!(h.ws.project().plugin_sources.is_empty());
+        assert!(!h.ws.editor.can_undo());
+    }
+
+    #[test]
+    fn expanding_after_a_full_page_reveals_the_new_card_and_preserves_other_sources_on_error() {
+        use crate::dialogs::libraries::WINDOW;
+        let mut h = Harness::default();
+        let server = Server::new(keyboard());
+        h.files.allow_loopback_repositories();
+        h.ws.host.libraries.repositories = vec![
+            server.url("many"),
+            server.url("slew-plugins.json"),
+            server.url("reserved"),
+        ];
+        h.file(FileAction::ManageLibraries);
+        h.library_op(Op::Repositories);
+        for i in 0..2 {
+            h.library_op(Op::ToggleRepository(i));
+            h.finish_repository();
+        }
+        assert_eq!(h.manager().first(), WINDOW);
+        assert_eq!(h.manager().visible_plugins(0).count(), 1);
+        assert_eq!(h.manager().visible_plugins(1).count(), 3);
+        let token = h.manager().repositories[1].rows[1].token;
+        h.library_op(Op::Stage(token));
+        h.library_op(Op::ToggleRepository(2));
+        h.finish_repository();
+        assert!(
+            h.manager().repositories[2]
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("circuit")
+        );
+        assert!(h.manager().pending_row(token).is_some());
+        h.library_op(Op::Previous);
+        assert!(!h.manager().enabled(Op::Undo(token)));
+        h.library_op(Op::ToggleRepository(1));
+        h.library_op(Op::ToggleRepository(1));
+        assert_eq!(h.manager().first(), WINDOW);
+        assert!(h.manager().enabled(Op::Undo(token)));
+        h.library_op(Op::Undo(token));
+        assert_eq!(h.manager().pending_count(), 0);
+        assert_eq!(server.requests(), 3);
+    }
+
+    #[test]
+    fn identical_entries_keep_pending_actions_on_the_selected_source() {
+        let mut h = Harness::default();
+        let a = Server::new(keyboard());
+        let b = Server::new(keyboard());
+        h.files.allow_loopback_repositories();
+        h.ws.host.libraries.repositories =
+            vec![a.url("slew-plugins.json"), b.url("slew-plugins.json")];
+        h.file(FileAction::ManageLibraries);
+        h.library_op(Op::Repositories);
+        h.library_op(Op::ToggleRepository(0));
+        h.finish_repository();
+        h.library_op(Op::Stage(h.manager().repositories[0].rows[1].token));
+        b.pause(true);
+        h.library_op(Op::ToggleRepository(1));
+        wait_until(|| b.requests() == 1);
+        h.library_op(Op::ToggleRepository(1));
+        b.pause(false);
+        h.finish_repository();
+        assert!(!h.manager().repositories[1].expanded);
+        h.library_op(Op::ToggleRepository(1));
+        assert!(!h.files.loading());
+        let first = h.manager().repositories[0].rows[1].token;
+        let second = h.manager().repositories[1].rows[1].token;
+        assert_ne!(first.widget_key(), second.widget_key());
+        assert!(h.manager().enabled(Op::Undo(first)));
+        assert!(!h.manager().enabled(Op::Undo(second)));
+        h.library_op(Op::Stage(second));
+        assert!(!h.manager().enabled(Op::Undo(first)));
+        assert!(h.manager().enabled(Op::Undo(second)));
+        h.library_op(Op::RefreshRepository(1));
+        h.finish_repository();
+        assert!(
+            h.manager()
+                .pending_row(h.manager().repositories[1].rows[1].token)
+                .unwrap()
+                .download
+        );
+        assert!(!h.manager().enabled(Op::Undo(second)));
+        h.library_op(Op::Discard);
+        assert_eq!(h.manager().pending_count(), 0);
+        assert_eq!((a.requests(), b.requests()), (1, 2));
+        assert!(!h.ws.library_paths().user_dir.unwrap().exists());
     }
 
     #[test]
@@ -1992,11 +2135,19 @@ mod repositories {
         h.library_op(Op::Check);
         h.library_op(Op::Browse);
         h.library_op(Op::Repositories);
-        h.library_op(Op::ChooseRepository(0));
-        assert_eq!(h.manager().reference(), url);
-        assert!(h.remote_rows().is_empty());
+        assert_eq!(h.manager().repositories[0].reference, url);
+        assert!(!h.manager().repositories[0].expanded);
         assert_eq!(server.requests(), 0);
-        h.fetch(&url);
+        h.reference(&url);
+        h.library_op(Op::ToggleRepository(0));
+        assert!(h.manager().repositories[0].busy);
+        h.finish_repository();
+        assert_eq!(server.requests(), 1);
+        h.library_op(Op::ToggleRepository(0));
+        assert_eq!(h.manager().total(), 0);
+        h.library_op(Op::ToggleRepository(0));
+        assert!(!h.files.loading());
+        assert_eq!(server.requests(), 1);
         assert_eq!(h.remote_rows().len(), 3);
         let rows = h.remote_rows();
         assert_eq!(
@@ -2066,7 +2217,10 @@ mod repositories {
         h.fetch(&server.url("slew-plugins.json"));
         assert!(
             h.manager()
-                .repository_error
+                .repositories
+                .last()
+                .unwrap()
+                .error
                 .as_ref()
                 .unwrap()
                 .contains("HTTPS")
@@ -2077,7 +2231,10 @@ mod repositories {
         assert!(h.remote_rows().is_empty());
         assert!(
             h.manager()
-                .repository_error
+                .repositories
+                .last()
+                .unwrap()
+                .error
                 .as_ref()
                 .unwrap()
                 .contains("circuit")
@@ -2086,7 +2243,7 @@ mod repositories {
         let dir = h.ws.library_paths().user_dir.unwrap();
         for (path, reason) in [("bad-digest", "SHA-256"), ("bad-id", "identity or version")] {
             h.fetch(&server.url(path));
-            h.library_op(Op::Download(h.first_token()));
+            h.library_op(Op::Download(h.remote_rows()[0].token));
             h.library_op(Op::Confirm);
             h.finish_repository();
             assert!(h.manager().error.as_ref().unwrap().contains(reason));
@@ -2117,7 +2274,9 @@ mod repositories {
         let url = server.url("slew-plugins.json");
         h.fetch(&url);
         let stale = h.remote_rows()[1].token;
-        h.fetch(&url);
+        let index = h.manager().repositories.len() - 1;
+        h.library_op(Op::RefreshRepository(index));
+        h.finish_repository();
         h.library_op(Op::Download(stale));
         assert!(!h.files.loading());
         assert_eq!(server.requests(), 2);
@@ -2186,7 +2345,10 @@ mod repositories {
         wait_until(|| h.files.load_ready());
         assert!(!h.files.receive_load(&mut h.ws, &mut h.sim));
         assert_eq!(h.remote_rows()[1].status, RepositoryStatus::Available);
-        assert!(h.manager().notice.is_none() && h.manager().repository_error.is_none());
+        assert!(
+            h.manager().notice.is_none()
+                && h.manager().repositories.iter().all(|r| r.error.is_none())
+        );
         assert_eq!(h.files.store_epoch, 0);
         assert!(
             !h.ws

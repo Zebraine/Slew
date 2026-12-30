@@ -2,8 +2,9 @@
 //! Cancelled reads can finish after the dialog closes. Join them on their
 //! completion wake, or synchronously at shutdown, without blocking the UI.
 use super::*;
-use crate::dialogs::libraries::{Available, RepositoryRow, RepositoryStatus};
+use crate::dialogs::libraries::{RepositoryRow, RepositoryStatus};
 use slew_editor::i18n::{Language, current_language};
+use slew_preferences::repository::remote_reference;
 use slew_registry::{Error, Manifest, Progress, Transport};
 use std::{
     sync::{
@@ -179,12 +180,33 @@ impl Files {
 
     pub(super) fn start_repository(&mut self, op: Op, w: &Workspace) -> Result<(), String> {
         let m = self.manager_mut();
-        let (request, progress) = match (&m.page, op) {
-            (Page::Repositories(_), Op::Fetch) => (
-                Request::Fetch(m.reference().into()),
+        let op = if op == Op::Fetch {
+            let reference = m.reference().to_owned();
+            if reference.trim().is_empty() {
+                return Err(message(Error::InvalidUrl));
+            }
+            let url = remote_reference(&reference);
+            let i = m
+                .repositories
+                .iter()
+                .position(|repo| {
+                    repo.reference == reference
+                        || (url.is_some() && remote_reference(&repo.reference) == url)
+                })
+                .unwrap_or_else(|| {
+                    m.repositories.push(Repository::new(reference));
+                    m.repositories.len() - 1
+                });
+            Op::RefreshRepository(i)
+        } else {
+            op
+        };
+        let (request, progress) = match op {
+            Op::RefreshRepository(i) => (
+                Request::Fetch(m.repositories.get(i).ok_or(CHANGED)?.reference.clone()),
                 Progress::Manifest { received: 0 },
             ),
-            (_, Op::Confirm) => {
+            Op::Confirm => {
                 let total = m.pending.downloads.values().map(|r| r.entry().size).sum();
                 if total > 64 * 1024 * 1024 {
                     return Err("Library size limit exceeded.".into());
@@ -201,16 +223,21 @@ impl Files {
         };
         m.remote_serial += 1;
         let (session_id, serial) = (m.stamp.session_id, m.remote_serial);
-        m.repository_error = None;
         m.notice = None;
         self.loading
             .remote
             .start(session_id, serial, request, w.language())?;
         let m = self.manager_mut();
-        if op == Op::Fetch {
+        if let Op::RefreshRepository(i) = op {
             // A failed refresh must not leave an older manifest actionable.
-            m.manifest = None;
-            m.show(Page::Repositories(Default::default()));
+            let repo = &mut m.repositories[i];
+            repo.expanded = true;
+            repo.busy = true;
+            repo.error = None;
+            repo.manifest = None;
+            repo.rows = Default::default();
+            m.select(Op::ToggleRepository(i));
+            m.show(Page::Repositories);
         }
         m.busy = Some(Busy::Remote);
         m.progress = Some(progress);
@@ -251,9 +278,14 @@ impl Files {
             Message::Progress(p) => m.progress = Some(p),
             Message::Done(result) => {
                 m.busy = None;
-                let progress = m.progress.take();
+                m.progress = None;
+                let fetching = m.repositories.iter_mut().find(|repo| repo.busy);
                 match result {
-                    Ok(Reply::Manifest(manifest)) => m.manifest = Some(manifest),
+                    Ok(Reply::Manifest(manifest)) => {
+                        let repo = fetching.expect("active manifest request");
+                        repo.busy = false;
+                        repo.manifest = Some(manifest);
+                    }
                     Ok(Reply::Verified(downloads)) => {
                         if let Err(error) = self.validate_changes(downloads, false, w, sim) {
                             self.manager_error(tr(&error).into());
@@ -261,15 +293,13 @@ impl Files {
                         return true;
                     }
                     Err(error) => {
-                        if matches!(
-                            progress,
-                            Some(Progress::Module { .. } | Progress::Verifying)
-                        ) {
+                        if let Some(repo) = fetching {
+                            repo.busy = false;
+                            // Parser diagnostics can quote untrusted manifest data.
+                            repo.error = Some(crate::dialogs::settings::middle(&error, 1024));
+                        } else {
                             m.error = Some(error);
-                            return true;
                         }
-                        // Parser diagnostics can quote untrusted manifest data.
-                        m.repository_error = Some(crate::dialogs::settings::middle(&error, 1024));
                         return true;
                     }
                 }
@@ -280,14 +310,17 @@ impl Files {
     }
 }
 
-pub(super) fn page(stamp: Stamp, manifest: Option<&Manifest>, store: &[Available]) -> Page {
-    let Some(manifest) = manifest else {
-        return Page::Repositories(Default::default());
-    };
-    let rows = manifest
+pub(super) fn rows(
+    stamp: Stamp,
+    repository: usize,
+    manifest: &Arc<Manifest>,
+    store: &[Available],
+) -> Arc<[RepositoryRow]> {
+    manifest
         .entries()
         .iter()
-        .map(|entry| {
+        .enumerate()
+        .map(|(index_in_manifest, entry)| {
             let installed = store.iter().find(|row| row.authority.origin == libraries::Origin::UserStore
                 && row.error.is_none() && row.digest == entry.sha256
                 && matches!(&row.identity,Some(Identity::Plugin(id, version)) if id == &entry.id && version == &entry.version))
@@ -313,9 +346,10 @@ pub(super) fn page(stamp: Stamp, manifest: Option<&Manifest>, store: &[Available
                 index.push_str(entry.localized_name(lang.code()));
             }
             RepositoryRow {
+                remote: Remote { manifest: manifest.clone(), repository, index: index_in_manifest },
                 token: RowToken::new(
                     stamp,
-                    (manifest.source(), &entry.id, &entry.version, &entry.sha256),
+                    (repository, manifest.source(), &entry.id, &entry.version, &entry.sha256),
                 ),
                 name: entry.localized_name(current_language().code()).to_owned(),
                 id: entry.id.clone(),
@@ -327,6 +361,5 @@ pub(super) fn page(stamp: Stamp, manifest: Option<&Manifest>, store: &[Available
                 index: index.to_lowercase(),
             }
         })
-        .collect();
-    Page::Repositories(rows)
+        .collect()
 }

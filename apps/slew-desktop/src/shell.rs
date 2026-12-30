@@ -171,12 +171,7 @@ impl State {
                     Some(op) => Stop::Respond(Response::Library(op)),
                     None => Stop::Field(Input::LibraryQuery),
                 });
-                // A source button stays mounted and already owns focus. A
-                // deferred reveal would steal the next click in the field.
-                self.shell.library_focus = !matches!(
-                    focus,
-                    Some(slew_app::dialogs::libraries::Op::ChooseRepository(_))
-                );
+                self.shell.library_focus = true;
             }
         }
     }

@@ -965,14 +965,16 @@ fn repository_fetch_search_and_install_keep_the_manager_open() {
         w.click("repositories");
         w.until(|s| !s.session.loading());
         w.dialog_shell(&["confirm"]);
-        w.click("repositorySource0");
-        assert!(
-            matches!(&w.rt.state.panels.host,Some(H::Libraries(m)) if m.reference()=="Zebraine/slew-plugins")
-        );
-        w.click("repositorySource1");
-        assert!(
-            matches!(&w.rt.state.panels.host,Some(H::Libraries(m)) if m.reference()=="maker/modules@v2")
-        );
+        for (i, reference) in ["Zebraine/slew-plugins", "maker/modules@v2"]
+            .iter()
+            .enumerate()
+        {
+            w.compact_dialog_action(&format!("toggleRepository{i}"));
+            let expand = language.translate("Expand {}").replace("{}", reference);
+            assert!(w.rt.a11y_json().contains(&expand), "{expand}");
+        }
+        assert!(w.rt.presented("download").is_none());
+        assert!(w.rt.presented("refreshRepository0").is_none());
         let url = server.url("slew-plugins.json");
         w.replace("repositoryRef", &url);
         assert!(matches!(&w.rt.state.panels.host, Some(H::Libraries(m)) if m.reference() == url));
@@ -987,13 +989,33 @@ fn repository_fetch_search_and_install_keep_the_manager_open() {
             w.rt.a11y_json()
                 .contains(language.translate("Fetching manifest…"))
         );
+        w.reveal("repositoryList", "cancelRepository");
         w.click("cancelRepository");
         assert!(!w.rt.state.session.loading());
         server.pause(false);
-        w.click("fetch");
-        w.until(|s| !s.session.loading());
+        w.until(|s| !s.shell.library_focus);
+        w.click("toggleRepository2");
+        assert!(w.rt.presented("refreshRepository2").is_none());
+        w.click("toggleRepository2");
+        w.until(|s| !s.session.loading() && !s.shell.library_focus);
         assert_eq!(server.requests(), 2);
         assert!(matches!(&w.rt.state.panels.host,Some(H::Libraries(m)) if m.total()==3));
+        assert!(
+            w.rt.a11y_json()
+                .contains(&language.translate("Collapse {}").replace("{}", &url))
+        );
+        assert!(w.rt.elements().iter().any(|node| {
+            node.key.as_deref() == Some("download") && node.path.contains("/repositoryCard2/")
+        }));
+        w.click("toggleRepository2");
+        assert!(w.rt.presented("download").is_none());
+        w.click("toggleRepository2");
+        assert!(!w.rt.state.session.loading());
+        assert!(w.rt.presented("download").is_some());
+        assert_eq!(server.requests(), 2);
+        w.click("refreshRepository2");
+        w.until(|s| !s.session.loading() && !s.shell.library_focus);
+        assert_eq!(server.requests(), 3);
         w.key(
             Key::Command('f'),
             Mods {
@@ -1034,8 +1056,10 @@ fn repository_fetch_search_and_install_keep_the_manager_open() {
                 "fetch",
                 "download",
                 "stageProject",
-                "repositorySource0",
-                "repositorySource1",
+                "toggleRepository0",
+                "toggleRepository1",
+                "toggleRepository2",
+                "refreshRepository2",
             ] {
                 w.compact_dialog_action(key);
             }
@@ -1055,15 +1079,15 @@ fn repository_fetch_search_and_install_keep_the_manager_open() {
             w.reveal("repositoryList", "download");
             w.visible_in("repositoryList", "download");
         }
-        assert_eq!(server.requests(), 2);
+        assert_eq!(server.requests(), 3);
         let before = w.rt.state.m.project().clone();
         server.pause(true);
         w.click("download");
-        assert_eq!(server.requests(), 2);
+        assert_eq!(server.requests(), 3);
         w.dialog_shell(&["discardChanges", "confirm"]);
         w.click("confirm");
-        w.until(|s| !s.session.loading() || server.requests() == 3);
-        assert_eq!(server.requests(), 3);
+        w.until(|s| !s.session.loading() || server.requests() == 4);
+        assert_eq!(server.requests(), 4);
         assert!(
             w.rt.a11y_json()
                 .contains(language.translate("Downloading…"))
@@ -1072,7 +1096,7 @@ fn repository_fetch_search_and_install_keep_the_manager_open() {
         w.until(|s| !s.session.loading());
         w.dialog_shell(&["confirm"]);
         assert!(matches!(&w.rt.state.panels.host,Some(H::Libraries(m))
-            if matches!(&m.page,Page::Repositories(rows) if rows[1].status==RepositoryStatus::Installed)
+            if matches!(&m.page,Page::Repositories) && m.repositories[2].rows[1].status==RepositoryStatus::Installed
             && m.notice.as_deref()==Some(language.translate("Applied 1 library change."))));
         assert!(w.rt.presented("download").is_none());
         assert!(w.rt.a11y_json().contains(language.translate("Installed")));
@@ -1090,7 +1114,7 @@ fn repository_fetch_search_and_install_keep_the_manager_open() {
             "org.slew.input"
         );
         assert!(w.rt.state.m.editor.can_undo());
-        assert_eq!(server.requests(), 3);
+        assert_eq!(server.requests(), 4);
         w.click("dismiss");
         w.close();
     }

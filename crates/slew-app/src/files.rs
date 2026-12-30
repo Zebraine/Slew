@@ -501,10 +501,8 @@ impl Files {
                     } else {
                         self.cancel_load();
                         if manager.pending_count() > 0 {
-                            manager.remote_serial += 1;
+                            manager.cancel_remote();
                             manager.generation += 1;
-                            manager.busy = None;
-                            manager.progress = None;
                             manager.guard = Some(Guard::Discard);
                             self.dialog = Some(Dialog::Libraries(manager));
                         } else {

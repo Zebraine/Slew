@@ -240,12 +240,13 @@ impl Live {
                 }
                 present(rt, "repositoryList");
                 present(rt, "fetch");
-                click(rt, "repositorySource0");
+                present(rt, "toggleRepository0");
             }
             53 => {
                 assert!(
                     matches!(&rt.state.panels.host, Some(HostDialog::Libraries(m))
-                        if !m.reference().is_empty() && m.total() == 0 && m.busy.is_none())
+                        if m.reference().is_empty() && m.total() == 0 && m.busy.is_none()
+                        && m.repositories.iter().all(|repo| !repo.expanded && !repo.busy))
                 );
                 present(rt, "repositoryRef");
                 key(rt, Key::Escape);
