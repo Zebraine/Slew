@@ -1,4 +1,13 @@
 pub mod colors;
+
+pub use slew_registry::OFFICIAL_REPOSITORY;
+
+pub fn has_official_repository(repositories: &[String]) -> bool {
+    use slew_preferences::repository::remote_reference;
+    let official = remote_reference(OFFICIAL_REPOSITORY);
+    repositories.iter().any(|r| remote_reference(r) == official)
+}
+
 use super::{Input, PreferenceRequest, bindings::Bindings};
 use crate::{WorkspaceState, workspace::WorkspaceLayout};
 use slew_editor::{
@@ -102,6 +111,8 @@ pub struct SettingsPage {
     pub reveal_category: Cell<Option<usize>>,
     pub layout: Option<WorkspaceLayout>,
     pub copied: Option<String>,
+    pub repository: String,
+    pub repository_error: Option<&'static str>,
     pub manual: Option<u8>,
     pub picker: Option<ColorSlot>,
     pub confirm: Option<Confirm>,
@@ -181,6 +192,9 @@ pub enum Op {
     Confirm(Option<Confirm>),
     Apply(Confirm),
     Host(PreferenceRequest),
+    AddRepository,
+    AddOfficialRepository,
+    RemoveRepository(usize),
     Copy(String),
 }
 pub fn spin(i: usize, s: Settings) -> Option<crate::inspector::Number> {
@@ -341,6 +355,27 @@ impl super::DialogState {
                     PreferenceRequest::Retry | PreferenceRequest::UndoLayout => {}
                 }
                 preferences.push(request)
+            }
+            Op::AddRepository | Op::AddOfficialRepository => {
+                let reference = if matches!(op, Op::AddOfficialRepository) {
+                    OFFICIAL_REPOSITORY
+                } else {
+                    &page.repository
+                };
+                page.repository_error = crate::preferences::add_repository(
+                    &mut m.host.libraries.repositories,
+                    reference,
+                )
+                .err();
+                if page.repository_error.is_none() && matches!(op, Op::AddRepository) {
+                    page.repository.clear();
+                }
+            }
+            Op::RemoveRepository(i) => {
+                if i < m.host.libraries.repositories.len() {
+                    m.host.libraries.repositories.remove(i);
+                    page.repository_error = None;
+                }
             }
             Op::Copy(path) => {
                 page.copied = Some(path.clone());

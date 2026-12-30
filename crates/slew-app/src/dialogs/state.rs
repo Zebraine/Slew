@@ -33,6 +33,7 @@ pub struct DialogState {
 pub enum Input {
     Query,
     LibraryQuery,
+    NewRepository,
     FramingZoom,
     Width,
     Height,
@@ -113,6 +114,10 @@ impl DialogState {
     pub fn typing(&mut self, model: &mut WorkspaceState, field: Input, text: &str) {
         match field {
             Input::Query => self.settings.search(text),
+            Input::NewRepository => {
+                self.settings.repository = text.into();
+                self.settings.repository_error = None;
+            }
             Input::LibraryQuery => {
                 if let Some(HostDialog::Libraries(m)) = &mut self.host {
                     m.search(text);

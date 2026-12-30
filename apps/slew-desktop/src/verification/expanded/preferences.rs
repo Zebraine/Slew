@@ -618,6 +618,84 @@ fn settings_actions_are_searchable_in_their_own_cards() {
 }
 
 #[test]
+fn plugin_repositories_are_host_only_searchable_and_validated() {
+    use slew_editor::settings::registry::Category;
+    let profile = Profile::new("plugin-repositories");
+    let mut w = profile.window();
+    let clipboard = rune::clipboard::memory();
+    w.rt.use_clipboard(&clipboard);
+    w.click("settings");
+    w.rt.update(|s, _| {
+        s.m.settings.ui_scale = UiScale::P150;
+        s.m.settings.reduce_motion = true;
+        s.panels.settings.set_category(Category::Libraries);
+    });
+    let card = "libraries.repositories";
+    let official = "Zebraine/slew-plugins";
+    let custom = "maker/test-tools@v1.0";
+    compact_actions(&mut w, card, &["addRepository", "addOfficialRepository"]);
+    w.pref("addOfficialRepository");
+    assert!(w.rt.presented("addOfficialRepository").is_none());
+    w.pref("copyRepository");
+    assert_eq!(
+        clipboard.text().as_deref().map(String::as_str),
+        Some(official)
+    );
+    for language in Language::ALL {
+        w.rt.update(|s, _| s.m.settings.language = language);
+        for q in [card, "plugin repositories", "插件仓库"] {
+            w.replace("search", q);
+            compact_actions(
+                &mut w,
+                card,
+                &["copyRepository", "removeRepository", "addRepository"],
+            );
+        }
+        for (reference, error) in [
+            (
+                "http://bad.test/index",
+                "Enter owner/repo, owner/repo@tag or an HTTPS manifest URL.",
+            ),
+            (
+                "https://github.com/Zebraine/slew-plugins/releases/latest/download/slew-plugins.json",
+                "This repository is already saved.",
+            ),
+        ] {
+            w.replace("newRepository", reference);
+            w.click("addRepository");
+            assert!(w.rt.a11y_json().contains(language.translate(error)));
+            assert_eq!(w.rt.state.m.host.libraries.repositories, [official]);
+        }
+    }
+    w.replace("newRepository", custom);
+    w.key(Key::Enter, Mods::NONE);
+    assert_eq!(w.rt.state.m.host.libraries.repositories, [official, custom]);
+    assert!(w.rt.state.panels.settings.repository.is_empty());
+    w.pref("removeRepository");
+    assert_eq!(w.rt.state.m.host.libraries.repositories, [custom]);
+    assert!(w.rt.presented("addOfficialRepository").is_some());
+    w.rt.update(|s, _| {
+        s.m.host
+            .libraries
+            .repositories
+            .extend((1..15).map(|i| format!("owner/repo{i}")))
+    });
+    w.replace("newRepository", "https://plugins.test/slew-plugins.json");
+    w.click("addRepository");
+    w.click("addOfficialRepository");
+    assert!(w.rt.a11y_json().contains(
+        Language::SimplifiedChinese.translate("You can save up to 16 plugin repositories.")
+    ));
+    let saved = w.rt.state.m.host.libraries.repositories.clone();
+    assert_eq!(saved.len(), 16);
+    w.click("dismiss");
+    w.close();
+    let mut reopened = profile.window();
+    assert_eq!(reopened.rt.state.m.host.libraries.repositories, saved);
+    reopened.close();
+}
+
+#[test]
 fn settings_transfer() {
     let profile = Profile::new("settings");
     let mut w = profile.window();
@@ -626,6 +704,12 @@ fn settings_transfer() {
     w.pref("dark");
     w.pref("schemeNord");
     let saved = w.rt.state.m.settings.clone();
+    w.rt.state
+        .m
+        .host
+        .libraries
+        .repositories
+        .push("maker/tools".into());
     let path = profile.0.join("export.json");
     w.click("category8");
     w.pref("exportSettings");
@@ -638,6 +722,14 @@ fn settings_transfer() {
             ..
         })
     ));
+    let exported = fs::read_to_string(&path).unwrap();
+    assert!(!exported.contains("repositories") && !exported.contains("maker/tools"));
+    w.rt.state
+        .m
+        .host
+        .libraries
+        .repositories
+        .push("other/tools".into());
     w.click("dismiss");
     w.click("category2");
     w.pref("light");
@@ -659,6 +751,10 @@ fn settings_transfer() {
         })
     ));
     assert_eq!(w.rt.state.m.settings, saved);
+    assert_eq!(
+        w.rt.state.m.host.libraries.repositories,
+        ["maker/tools", "other/tools"]
+    );
     w.click("dismiss");
     let data = fs::read_to_string(&path).unwrap();
     for bad in [

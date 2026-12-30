@@ -14,6 +14,27 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) fn add_repository(
+    repositories: &mut Vec<String>,
+    reference: &str,
+) -> Result<(), &'static str> {
+    use slew_preferences::{model::Libraries, repository::remote_reference};
+    let url = remote_reference(reference)
+        .ok_or("Enter owner/repo, owner/repo@tag or an HTTPS manifest URL.")?;
+    if repositories
+        .iter()
+        .filter_map(|r| remote_reference(r))
+        .any(|u| u == url)
+    {
+        return Err("This repository is already saved.");
+    }
+    if repositories.len() >= Libraries::MAX_REPOSITORIES {
+        return Err("You can save up to 16 plugin repositories.");
+    }
+    repositories.push(reference.to_owned());
+    Ok(())
+}
+
 pub(crate) fn canonical_plugin_directory(path: &Path) -> std::io::Result<PathBuf> {
     use std::io::{Error, ErrorKind};
     if !path.is_absolute() {

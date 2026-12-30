@@ -147,6 +147,7 @@ pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32)
     let placeholder = tr(match edit {
         Edit::Search | Edit::Catalogue => "Search",
         Edit::Panel(Input::LibraryQuery) => "Search libraries…",
+        Edit::Panel(Input::NewRepository) => "owner/repo[@tag] or https://…/slew-plugins.json",
         Edit::Panel(Input::FramingZoom) => "Framing zoom",
         Edit::Panel(Input::Width) => "Width",
         Edit::Panel(Input::Height) => "Height",
@@ -561,6 +562,7 @@ impl State {
                     return;
                 }
             }
+            Edit::Panel(Input::NewRepository) => self.setting(settings::Op::AddRepository),
             Edit::Panel(Input::Location(i)) => self.act(
                 Action::Panel(Event::Respond(slew_app::dialogs::Response::CheckPlugin(i))),
                 [0.; 2],
