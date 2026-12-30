@@ -10,6 +10,7 @@ Current features are documented in [README.md](README.md). Checks, branching, co
 - Never read reference source code or patches, never decompile or inspect JAR internal classes, and never assume compatibility behavior from external docs, third-party ports or model memory.
 - Keep unknowns explicit when evidence is missing, and record any accidental exposure to reference implementation details honestly. Read the [architecture decisions](docs/adr/README.md), relevant specifications in `docs/architecture/` when present and local materials first. `experiments/` and `specs/` store untracked experiment notes and drafts that do not participate in builds.
 - UI styling may be modernized while region layout follows the project layout specification. Close test windows and clean up background test processes spawned for the current run once verification finishes.
+- For isolated Linux GUI or Wayland compositor probes, disable XDG portals (`GTK_USE_PORTAL=0`, unset `DBUS_SESSION_BUS_ADDRESS` or use an isolated empty bus without `xdg-document-portal`). Before removing any temporary `XDG_RUNTIME_DIR` or probe directory, verify no nested mounts exist (`findmnt -R <dir>`), unmount any FUSE mount first, and always use `rm -rf --one-file-system` so cleanup never crosses a mount point into host files.
 
 ## Architecture and State
 
