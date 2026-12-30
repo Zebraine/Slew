@@ -26,12 +26,35 @@ TARGETS = (
 OFFICIAL_MODULES = (
     "course", "display", "input", "lumen-io", "ttl", "ttl-combinational", "ttl-sequential",
 )
-CLI_EXAMPLES = ("counter", "adder", "register-file")
-PIPELINE_FILES = ("README.md", "pipeline-interrupt.lrs", "build_pipeline_interrupt.py")
-LUMEN_FILES = (
-    "README.md", "lumen_soc.lrs", "lumenos.hex", "bringup.hex",
-    "build_lumen_soc.py", "verify_lumenos.py",
+SINGLE_CYCLE = ("single-cycle", "instruction-coverage", "single-interrupt", "nested-interrupt")
+PIPELINES = (
+    "ideal-pipeline", "bubble-pipeline", "redirect-pipeline", "dynamic-branch-prediction",
+    "pipeline-interrupt", "pipeline-interrupt-benchmark",
 )
+GAMES = ("game", "ping-pong")
+BOARDS = ("adder", "counter", "register-file", "lumen_soc", *GAMES, *SINGLE_CYCLE, *PIPELINES)
+LIBRARIES = ("course-core", "course-pipeline", "g16-core")
+
+
+def example_files(root):
+    """Collect only published source material and native circuit documents."""
+    examples = root / "examples"
+    files = {examples / "README.md"}
+    for folder, names in ((examples, BOARDS), (examples / "library", LIBRARIES)):
+        expected = {folder / f"{name}.lrs" for name in names}
+        actual = set(folder.glob("*.lrs"))
+        if expected != actual:
+            raise ValueError(f"Unexpected or missing native examples {sorted(expected ^ actual)}")
+        files.update(expected)
+    assets = examples / "assets"
+    files.update((assets / "lumenos.hex", assets / "bringup.hex", assets / "course/manifest.json"))
+    files.update(assets / "course" / f"{name}.hex" for name in (*SINGLE_CYCLE, *PIPELINES))
+    for name in ("snake", "ping-pong", "cpu-demo"):
+        for ext in ("asm", "hex"):
+            files.add(assets / f"{name}.{ext}")
+    files.update(p for p in assets.rglob("*") if p.is_file())
+    files.update((examples / "scripts").glob("*.py"))
+    return {file.relative_to(root) for file in files}
 
 
 def build_matrix(release, macos_runner="macos-latest"):
@@ -55,12 +78,6 @@ def version():
     if ref.startswith("refs/tags/") and ref != f"refs/tags/v{value}":
         raise ValueError("Release tag does not match the workspace version")
     return value
-
-
-def check_plugin_paths(dependencies, plugin_paths, circuit):
-    for source in dependencies:
-        if source["path"] not in plugin_paths or source.get("fallback"):
-            raise ValueError(f"Non-portable plugin dependency: {circuit.name}")
 
 
 def archive_sha256(stream):
@@ -154,13 +171,37 @@ def check_locked_plugins(root, cli, entries, *, data_root=None):
     return catalogs
 
 
-def check_native_example(cli, circuit, plugin_paths):
-    # Use the same native codec as the desktop before accepting the packaged bytes.
+def check_native_example(cli, circuit):
+    """Check exact dependency identities and project-relative hints using the native codec."""
     project = cli_data(cli, "inspect", "file", circuit)
-    dependencies = project["plugin_sources"]
-    if not dependencies and circuit.parent.name != "cli":
-        raise ValueError(f"Missing plugin dependency: {circuit.name}")
-    check_plugin_paths(dependencies, plugin_paths, circuit)
+    name = circuit.stem
+    prefix = "../.." if name in LIBRARIES else ".."
+    plugins = ()
+    libraries = ()
+    if name in (*GAMES, "g16-core"):
+        plugins = ("input", "display")
+        if name in GAMES:
+            libraries = ("g16-core",)
+    elif name == "lumen_soc":
+        plugins = ("lumen-io",)
+    elif name in (*SINGLE_CYCLE, *PIPELINES, "register-file", "course-core"):
+        plugins = ("course",)
+        if name in SINGLE_CYCLE:
+            libraries = ("course-core",)
+        elif name in PIPELINES:
+            libraries = ("course-core", "course-pipeline")
+    sources = project["plugin_sources"]
+    expected = [(f"org.slew.{p}", f"{prefix}/plugins/{p}/{p}.wasm", "") for p in plugins]
+    if sorted((s["plugin"], s["path"], s["fallback"]) for s in sources) != sorted(expected):
+        raise ValueError(f"Non-portable or missing plugin dependency in {circuit.name}")
+    links = project.get("circuit_libraries", [])
+    expected = [(lib, f"library/{lib}.lrs", "") for lib in libraries]
+    if sorted((s["id"], s["path"], s["fallback"]) for s in links) != sorted(expected):
+        raise ValueError(f"Non-portable or missing circuit dependency in {circuit.name}")
+    for lib in links:
+        if hashlib.sha256((circuit.parent / lib["path"]).read_bytes()).hexdigest() != lib["content_sha256"]:
+            raise ValueError(f"Stale circuit snapshot in {circuit.name}")
+    return {s["plugin"] for s in sources}
 
 
 def archive_member(info):
@@ -392,45 +433,13 @@ def package(target, plugins, profile="release", plugins_lock=None):
         ):
             shutil.copyfile(ROOT / document, staging / document)
         shutil.copytree(ROOT / "assets", staging / "assets")
-        plugin_paths = {f"../../plugins/{name}/{name}.wasm" for name in plugins}
-        for group in ("course", "game", "cli"):
-            examples = staging / "examples" / group
-            examples.mkdir(parents=True)
-            source_dir = ROOT / "examples" / group
-            if group == "cli":
-                circuits = [source_dir / f"{stem}.lrs" for stem in CLI_EXAMPLES]
-            else:
-                circuits = sorted(source_dir.glob("*.lrs"))
-            if not circuits:
-                raise ValueError(f"No {group} examples found")
-            for circuit in circuits:
-                destination_file = examples / circuit.name
-                shutil.copyfile(circuit, destination_file)
-                check_native_example(cli_executable, destination_file, plugin_paths)
-            if group == "cli":
-                for filename in ("README.md", "build_showcase.py", "showcase_sdk.py"):
-                    shutil.copyfile(source_dir / filename, examples / filename)
-                lumen = examples / "lumenOS"
-                lumen.mkdir()
-                for filename in LUMEN_FILES:
-                    shutil.copyfile(source_dir / "lumenOS" / filename, lumen / filename)
-                check_native_example(
-                    cli_executable, lumen / "lumen_soc.lrs", {"../../../plugins/lumen-io/lumen-io.wasm"},
-                )
-                pipeline = examples / "pipeline-interrupt"
-                pipeline.mkdir()
-                for filename in PIPELINE_FILES:
-                    shutil.copyfile(source_dir / "pipeline-interrupt" / filename, pipeline / filename)
-                check_native_example(
-                    cli_executable, pipeline / "pipeline-interrupt.lrs", {"../../../plugins/course/course.wasm"},
-                )
-            if group == "game":
-                sources = sorted((ROOT / "examples" / group).glob("*.asm"))
-                images = sorted((ROOT / "examples" / group).glob("*.hex"))
-                if not sources or {s.stem for s in sources} != {s.stem for s in images}:
-                    raise ValueError("Game programs require matching .asm and .hex files")
-                for program in sources + images:
-                    shutil.copyfile(program, examples / program.name)
+        files = sorted(example_files(ROOT))
+        for rel in files:
+            (staging / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / rel, staging / rel)
+        for rel in files:
+            if rel.suffix == ".lrs":
+                check_native_example(cli_executable, staging / rel)
         for plugin_name, module in plugins.items():
             directory = staging / "plugins" / plugin_name
             directory.mkdir(parents=True)

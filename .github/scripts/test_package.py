@@ -1,4 +1,4 @@
-"""Exercise the shipped CLI and showcase from a freshly extracted native archive."""
+"""Exercise the shipped CLI and examples from a freshly extracted native archive."""
 
 import argparse
 import hashlib
@@ -17,10 +17,14 @@ from pathlib import Path
 from unittest.mock import patch
 
 from package import (
+    BOARDS,
+    LIBRARIES,
     OFFICIAL_MODULES,
     archive_sha256,
     check_locked_plugins,
+    check_native_example,
     cli_data,
+    example_files,
     read_plugins_lock,
 )
 
@@ -51,24 +55,13 @@ def check_archive_metadata(archive):
 
 def check_inventory(root, package, locked=None):
     expected = {Path(p) for p in (
-        "README.md", "README.zh-CN.md", "LICENSE", "examples/cli/README.md",
+        "README.md", "README.zh-CN.md", "LICENSE",
         "docs/README.md", "docs/desktop.md", "docs/cli.md",
         "docs/python-sdk.md", "docs/plugins.md", "docs/formats.md", "docs/roadmap.md",
-        "examples/cli/build_showcase.py", "examples/cli/showcase_sdk.py",
     )}
     expected.update(p.relative_to(root) for p in (root / "assets").iterdir()
                     if p.suffix in {".png", ".svg"})
-    for group, suffixes in [("course", {".lrs"}), ("game", {".lrs", ".asm", ".hex"})]:
-        expected.update(p.relative_to(root) for p in (root / "examples" / group).iterdir()
-                        if p.suffix in suffixes)
-    expected.update(Path("examples/cli") / f"{name}.lrs" for name in ("counter", "adder", "register-file"))
-    expected.update(Path("examples/cli/lumenOS") / name for name in (
-        "README.md", "lumen_soc.lrs", "lumenos.hex", "bringup.hex",
-        "build_lumen_soc.py", "verify_lumenos.py",
-    ))
-    expected.update(Path("examples/cli/pipeline-interrupt") / name for name in (
-        "README.md", "pipeline-interrupt.lrs", "build_pipeline_interrupt.py",
-    ))
+    expected.update(example_files(root))
     for rel in expected:
         if (package / rel).read_bytes() != (root / rel).read_bytes():
             raise ValueError(f"Packaged file differs from its source: {rel}")
@@ -122,6 +115,58 @@ def check_plugins(root, binary, plugin_check, locked, *, data_root=None):
             subprocess.run([plugin_check, module], check=True)
 
 
+def check_examples(root, package, binary):
+    """Verify the full example inventory before rebuilding in this disposable extraction."""
+    examples = package / "examples"
+    files = example_files(root)
+    paths = {package / rel for rel in files}
+    expected = paths | {parent for path in paths for parent in path.parents if parent.is_relative_to(examples)}
+    actual = set(examples.rglob("*")) | {examples}
+    if actual != expected:
+        raise ValueError(f"Unexpected or missing example paths {sorted(expected ^ actual)}")
+    for rel in files:
+        if (package / rel).read_bytes() != (root / rel).read_bytes():
+            raise ValueError(f"Packaged example differs from its source {rel}")
+
+    def cli(*args):
+        return cli_data(binary, *args, cwd=package)
+
+    for command, filename in (("sdk", "slew.py"), ("stubs", "slew.pyi")):
+        exported = subprocess.check_output([binary, "python", command], cwd=package)
+        if exported != (root / "crates/slew-cli/python" / filename).read_bytes():
+            raise ValueError(f"Packaged Python export differs from {filename}")
+
+    projects = sorted(rel for rel in files if rel.suffix == ".lrs")
+    for rel in projects:
+        # Force a fresh build so a skipped builder cannot pass a byte comparison.
+        (package / rel).unlink()
+    result = cli("run", examples / "scripts/build_all.py", "--python", sys.executable,
+                 "--timeout", "1800", "--", "--verify")
+    if not result["requests_served"] or result["exit_code"]:
+        raise ValueError(f"Managed example rebuild failed {result}")
+    for rel in projects:
+        project = package / rel
+        if project.read_bytes() != (root / rel).read_bytes():
+            raise ValueError(f"Rebuilt example differs from shipped bytes {rel}")
+        plugins = check_native_example(binary, project)
+        report = cli("inspect", "check", project)
+        if not report["ok"]:
+            raise ValueError(f"Packaged project failed inspection {rel} {report['summary']}")
+        if project.parent != examples:
+            continue
+        # The combinational adder has no clock. Check its settled sum before the one-tick deadline.
+        until = ["--until", '{"target":"Sum","op":"eq","value":0}'] if project.stem == "adder" else []
+        run = cli("sim", "run", project, "--ticks", "1", "--include-state", *until)
+        state = run["state"]
+        loaded = state["plugins"]
+        if (run["fault"] or run["diagnostics"] or run["ticks_advanced"] != (0 if until else 1)
+                or state["fault"] or state["diagnostics"] or state["pending_count"]
+                or state["limited"] or not state["settled"]
+                or {p["id"] for p in loaded} != plugins or any(p["status"] != "loaded" for p in loaded)):
+            raise ValueError(f"Packaged simulation failed for {rel}")
+    print(f"Verified {len(LIBRARIES)} libraries and {len(BOARDS)} runnable boards")
+
+
 def check_archive(archive, plugin_check=None, locked=None):
     root = Path(__file__).resolve().parents[2]
     check_archive_metadata(archive)
@@ -132,55 +177,9 @@ def check_archive(archive, plugin_check=None, locked=None):
         if not package.name.startswith("slew-v") or archive.name != package.name + suffix:
             raise ValueError(f"Unexpected package name: {archive.name}")
         check_inventory(root, package, locked)
-        examples = package / "examples/cli"
-
         binary = package / ("slew-cli.exe" if os.name == "nt" else "slew-cli")
         check_plugins(package, binary, plugin_check, locked)
-
-        def cli(*args):
-            return cli_data(binary, *args, cwd=package)
-
-        def managed(script, *args):
-            data = cli("run", script, "--python", sys.executable, "--", *args)
-            if not data["requests_served"] or data["exit_code"]:
-                raise ValueError(f"Script did not use the managed CLI: {script}")
-
-        # The extracted scripts must work without the checkout or a Python install of the SDK.
-        for command, filename in (("sdk", "slew.py"), ("stubs", "slew.pyi")):
-            exported = subprocess.check_output([binary, "python", command], cwd=package)
-            if exported != (root / "crates/slew-cli/python" / filename).read_bytes():
-                raise ValueError(f"Packaged Python export differs from {filename}")
-        showcase = examples / "build_showcase.py"
-        managed(showcase)
-        subprocess.run([sys.executable, "-E", "-s", "-B", showcase], cwd=package, check=True)
-        lumen = examples / "lumenOS"
-        pipeline = examples / "pipeline-interrupt"
-        managed(lumen / "build_lumen_soc.py")
-        managed(lumen / "verify_lumenos.py", "--jobs", "4")
-        managed(pipeline / "build_pipeline_interrupt.py", "--verify")
-        for project, plugin in (
-            (lumen / "lumen_soc.lrs", "lumen-io"),
-            (pipeline / "pipeline-interrupt.lrs", "course"),
-        ):
-            if project.read_bytes() != (root / project.relative_to(package)).read_bytes():
-                raise ValueError(f"Rebuilt circuit differs from the shipped project: {project.name}")
-            rebuilt = cli("inspect", "file", project)
-            source, = rebuilt["plugin_sources"]
-            if source["path"] != f"../../../plugins/{plugin}/{plugin}.wasm" or source["fallback"] != "":
-                raise ValueError(f"Non-portable dependency in {project.name}")
-
-        for project in sorted((package / "examples").rglob("*.lrs")):
-            report = cli("inspect", "check", project)
-            if not report["ok"]:
-                raise ValueError(f"Packaged project failed inspection: {project}: {report['summary']}")
-        for group in ("course", "game"):
-            for project in sorted((package / "examples" / group).glob("*.lrs")):
-                run = cli("sim", "run", project, "--ticks", "1", "--include-state")
-                state = run["state"]
-                if (run["fault"] or run["ticks_advanced"] != 1 or state["fault"]
-                        or state["diagnostics"] or state["pending_count"] or state["limited"]
-                        or not state["plugins"] or any(p["status"] != "loaded" for p in state["plugins"])):
-                    raise ValueError(f"Packaged simulation failed for {project.name}")
+        check_examples(root, package, binary)
 
 
 def parse_ar(data):
@@ -299,18 +298,36 @@ def check_deb(archive, plugin_check=None, locked=None):
         if runtime != json.loads((share_dir / "desktop-runtime.json").read_bytes()):
             raise ValueError("Packaged desktop-runtime.json differs in .deb")
 
-        def cli(*args):
-            return cli_data(cli_bin, *args, cwd=share_dir)
-
         check_plugins(share_dir, cli_bin, plugin_check, locked, data_root=data_dir)
-        for project in sorted((share_dir / "examples").rglob("*.lrs")):
-            report = cli("inspect", "check", project)
-            if not report["ok"]:
-                raise ValueError(f".deb example failed inspection: {project}: {report['summary']}")
-        run = cli("sim", "run", share_dir / "examples/course/single-cycle.lrs", "--ticks", "1", "--include-state")
-        state = run["state"]
-        if run["fault"] or run["ticks_advanced"] != 1 or state["fault"] or state["diagnostics"]:
-            raise ValueError(f".deb simulation failed: {run}")
+        check_examples(root, share_dir, cli_bin)
+
+
+class ExampleTests(unittest.TestCase):
+    @patch("package.cli_data")
+    def test_portable_hints_are_required_for_boards_and_libraries(self, inspect):
+        with tempfile.TemporaryDirectory() as tmp:
+            board = Path(tmp) / "single-cycle.lrs"
+            library = board.parent / "library/course-core.lrs"
+            library.parent.mkdir()
+            library.write_bytes(b"library")
+            source = {"plugin": "org.slew.course", "path": "../plugins/course/course.wasm", "fallback": ""}
+            link = {"id": "course-core", "path": "library/course-core.lrs", "fallback": "",
+                    "content_sha256": hashlib.sha256(library.read_bytes()).hexdigest()}
+            inspect.return_value = {"plugin_sources": [source], "circuit_libraries": [link]}
+            check_native_example("cli", board)
+            for dependency in (source, link):
+                for field in ("path", "fallback"):
+                    with (
+                        self.subTest(dependency=dependency, field=field),
+                        patch.dict(dependency, {field: "/tmp/local"}),
+                        self.assertRaises(ValueError),
+                    ):
+                        check_native_example("cli", board)
+            inspect.return_value = {"plugin_sources": [source]}
+            with self.assertRaises(ValueError):
+                check_native_example("cli", library)
+            source["path"] = "../../plugins/course/course.wasm"
+            check_native_example("cli", library)
 
 
 class PluginLockTests(unittest.TestCase):
