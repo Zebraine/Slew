@@ -562,17 +562,15 @@ fn footer(s: &State, t: Theme, w: f32, plan: &ToolbarLayout) -> El {
     }
     row = row.child(el().key("spacer").grow(1.));
     if w >= 720. {
-        let auto_wire = s.m.settings.wire_overlapping_ports;
-        row = row.child(memo(
-            "wireOverlappingPortsRow",
-            (s.m.version, auto_wire),
-            || {
-                labeled_checkbox(t, auto_wire, tr("Auto-wire"), "wireOverlappingPorts", |s| {
-                    s.act(Action::WireOverlappingPorts, [0.; 2])
-                })
-                .help(tr("Wire overlapping ports"))
-            },
-        ));
+        let auto_wire = s.m.settings.auto_wire;
+        row = row.child(memo("autoWireRow", (s.m.version, auto_wire), || {
+            labeled_checkbox(t, auto_wire, tr("Auto-wire"), "autoWire", |s| {
+                s.act(Action::AutoWire, [0.; 2])
+            })
+            .help(tr(
+                "Automatically stretch, reroute, and add wires when moving, rotating, or editing components.",
+            ))
+        }));
         let grid = s.m.settings.show_grid;
         row = row.child(memo("showGridRow", (s.m.version, grid), || {
             labeled_checkbox(t, grid, tr("Grid"), "showGrid", |s| {

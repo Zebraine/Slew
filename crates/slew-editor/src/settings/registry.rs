@@ -247,11 +247,11 @@ registry![
         Control::Toggle(|s| &mut s.show_connection_markers)
     ),
     (
-        "editor.wire_overlapping_ports",
+        "editor.auto_wire",
         Editor,
-        "Wire overlapping ports",
-        "Connect touching component ports with a wire when separating them.",
-        Control::Toggle(|s| &mut s.wire_overlapping_ports)
+        "Auto-wire",
+        "Automatically stretch, reroute, and add wires when moving, rotating, or editing components.",
+        Control::Toggle(|s| &mut s.auto_wire)
     ),
     (
         "editor.invert_wheel_zoom",

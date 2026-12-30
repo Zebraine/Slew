@@ -403,7 +403,7 @@ impl<O: ProjectObserver> Editor<O> {
                         self.session.circuit.move_selection_options(
                             &before.selection,
                             next,
-                            self.wire_overlapping_ports,
+                            self.auto_wire,
                             |_| {},
                         );
                     }

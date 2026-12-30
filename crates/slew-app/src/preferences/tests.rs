@@ -241,7 +241,7 @@ fn all_fields_restart_reset_and_atomic_conflict_protection() {
         default_zoom: DefaultZoom::Actual,
         highlight_net: false,
         show_connection_markers: false,
-        wire_overlapping_ports: false,
+        auto_wire: false,
         invert_wheel_zoom: true,
         default_probe_radix: slew_core::Radix::Hex,
         default_pin_bits: 8,

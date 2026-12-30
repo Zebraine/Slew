@@ -193,7 +193,7 @@ pub struct Editor {
     pub default_zoom: DefaultZoom,
     pub highlight_net: bool,
     pub show_connection_markers: bool,
-    pub wire_overlapping_ports: bool,
+    pub auto_wire: bool,
     pub invert_wheel_zoom: bool,
     #[serde(with = "RadixCode")]
     pub default_probe_radix: Radix,
@@ -223,7 +223,7 @@ impl Default for Editor {
             default_zoom: DefaultZoom::Fit,
             highlight_net: true,
             show_connection_markers: true,
-            wire_overlapping_ports: true,
+            auto_wire: true,
             invert_wheel_zoom: false,
             default_probe_radix: Radix::Binary,
             default_pin_bits: 1,

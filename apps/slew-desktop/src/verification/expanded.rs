@@ -1562,38 +1562,66 @@ fn analysis_sections_localize_and_fit_at_all_workspace_scales() {
 }
 
 #[test]
-fn footer_auto_wire_toggle_controls_overlapping_port_separation() {
+fn footer_auto_wire_toggle_disables_automatic_wire_transformations() {
     let mut circuit = slew_core::Circuit::default();
     circuit.add_component(Component::new(Kind::Pin, Point::new(100, 100)));
     let moving = circuit.add_component(Component::new(Kind::Probe, Point::new(100, 100)));
-    let mut w = fixture("overlap_ports", &Project::single("Overlap", circuit));
+    let gate = circuit.add_component(Component::new(
+        Kind::Gate(slew_core::Gate::Not),
+        Point::new(300, 100),
+    ));
+    let gate_in = circuit.component(gate).unwrap().ports()[1];
+    circuit.add_wire(Point::new(200, 100), gate_in);
+    let mut w = fixture("auto_wire", &Project::single("AutoWire", circuit));
     w.frame(None);
-    assert!(w.rt.state.m.settings.wire_overlapping_ports);
-    assert!(w.rt.state.m.editor.wire_overlapping_ports);
-    assert!(w.rt.presented("wireOverlappingPorts").is_some());
+    assert!(w.rt.state.m.settings.auto_wire);
+    assert!(w.rt.state.m.editor.auto_wire);
+    assert!(w.rt.presented("autoWire").is_some());
 
-    w.click("wireOverlappingPorts");
+    w.click("autoWire");
     w.frame(None);
-    assert!(!w.rt.state.m.settings.wire_overlapping_ports);
-    assert!(!w.rt.state.m.editor.wire_overlapping_ports);
+    assert!(!w.rt.state.m.settings.auto_wire);
+    assert!(!w.rt.state.m.editor.auto_wire);
 
     w.rt.update(|s, _| {
         s.m.editor.session.selection.clear();
         s.m.editor.session.selection.insert(moving);
         s.m.editor.nudge(Point::new(40, 0));
     });
-    assert!(w.rt.state.m.editor.session.circuit.wires.is_empty());
+    assert_eq!(w.rt.state.m.editor.session.circuit.wires.len(), 1);
+    assert_eq!(
+        (
+            w.rt.state.m.editor.session.circuit.wires[0].a,
+            w.rt.state.m.editor.session.circuit.wires[0].b,
+        ),
+        (Point::new(200, 100), gate_in)
+    );
 
-    w.click("wireOverlappingPorts");
-    w.frame(None);
-    assert!(w.rt.state.m.settings.wire_overlapping_ports);
-    assert!(w.rt.state.m.editor.wire_overlapping_ports);
     w.rt.update(|s, _| {
+        s.m.editor.session.selection.clear();
+        s.m.editor.session.selection.insert(gate);
+        s.m.editor.nudge(Point::new(30, 20));
+    });
+    assert_eq!(w.rt.state.m.editor.session.circuit.wires.len(), 1);
+    assert_eq!(
+        (
+            w.rt.state.m.editor.session.circuit.wires[0].a,
+            w.rt.state.m.editor.session.circuit.wires[0].b,
+        ),
+        (Point::new(200, 100), gate_in)
+    );
+
+    w.click("autoWire");
+    w.frame(None);
+    assert!(w.rt.state.m.settings.auto_wire);
+    assert!(w.rt.state.m.editor.auto_wire);
+    w.rt.update(|s, _| {
+        s.m.editor.undo();
         s.m.editor.undo();
         s.m.editor.session.selection.clear();
         s.m.editor.session.selection.insert(moving);
         s.m.editor.nudge(Point::new(40, 0));
     });
-    assert!(!w.rt.state.m.editor.session.circuit.wires.is_empty());
+    assert!(w.rt.state.m.editor.session.circuit.wires.len() > 1);
     w.close();
 }

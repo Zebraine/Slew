@@ -1124,7 +1124,7 @@ fn reset_pulse_poke_emits_one_trigger_per_click() {
 }
 
 #[test]
-fn wire_overlapping_ports_setting_controls_drag_and_nudge_wire_creation() {
+fn auto_wire_setting_controls_drag_nudge_wire_contact_and_rotation() {
     let mut e: Editor = Editor::default();
     let _fixed = e
         .session
@@ -1134,7 +1134,7 @@ fn wire_overlapping_ports_setting_controls_drag_and_nudge_wire_creation() {
     probe.facing = slew_core::Facing::West;
     let moving = e.session.circuit.add_component(probe);
     e.session.selection.insert(moving);
-    e.wire_overlapping_ports = false;
+    e.auto_wire = false;
 
     // Keyboard nudge separates overlapping ports without adding wires when disabled.
     e.nudge(Point::new(40, 0));
@@ -1161,9 +1161,42 @@ fn wire_overlapping_ports_setting_controls_drag_and_nudge_wire_creation() {
         Point::new(140, 120)
     );
 
-    // Re-enable setting, undo back to overlap, nudge: creates connecting wire.
+    // Moving a port off an existing wire or rotating a wired gate leaves wires unchanged.
+    let gate = e.session.circuit.add_component(Component::new(
+        Kind::Gate(slew_core::Gate::Not),
+        Point::new(300, 100),
+    ));
+    let gate_in = e.session.circuit.component(gate).unwrap().ports()[1];
+    e.session.circuit.add_wire(Point::new(200, 100), gate_in);
+    e.session.selection.clear();
+    e.session.selection.insert(gate);
+    e.nudge(Point::new(20, 20));
+    assert_eq!(e.session.circuit.wires.len(), 1);
+    assert_eq!(
+        (e.session.circuit.wires[0].a, e.session.circuit.wires[0].b),
+        (Point::new(200, 100), gate_in)
+    );
     e.undo();
-    e.wire_overlapping_ports = true;
-    e.nudge(Point::new(40, 0));
-    assert!(!e.session.circuit.wires.is_empty());
+    e.session.selection.clear();
+    e.session.selection.insert(gate);
+    e.rotate();
+    assert_eq!(e.session.circuit.wires.len(), 1);
+    assert_eq!(
+        (e.session.circuit.wires[0].a, e.session.circuit.wires[0].b),
+        (Point::new(200, 100), gate_in)
+    );
+
+    // Re-enable setting: moving overlapping ports creates a connecting wire again.
+    e.undo();
+    e.auto_wire = true;
+    e.session.selection.clear();
+    e.session.selection.insert(gate);
+    e.nudge(Point::new(20, 0));
+    assert!(
+        e.session
+            .circuit
+            .wires
+            .iter()
+            .any(|w| w.contains(gate_in + Point::new(20, 0)))
+    );
 }

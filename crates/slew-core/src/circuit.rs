@@ -177,10 +177,29 @@ impl Circuit {
         &mut self,
         ids: &BTreeSet<Id>,
         delta: Point,
-        wire_overlapping_ports: bool,
+        auto_wire: bool,
         mut branch: impl FnMut(WireBranch),
     ) {
         if delta == Point::ZERO {
+            return;
+        }
+        if !auto_wire {
+            for c in &mut self.components {
+                if ids.contains(&c.id) {
+                    c.position = c.position + delta;
+                    if c.kind == crate::Kind::Frame {
+                        c.position = c.frame.clamp_position(c.position);
+                    } else if c.kind == crate::Kind::Callout {
+                        c.position = c.callout.clamp_position(c.position);
+                    }
+                }
+            }
+            for w in &mut self.wires {
+                if ids.contains(&w.id) {
+                    w.a = w.a + delta;
+                    w.b = w.b + delta;
+                }
+            }
             return;
         }
         let mut old_ports: Vec<_> = self
@@ -195,14 +214,13 @@ impl Circuit {
             .filter(|w| ids.contains(&w.id))
             .copied()
             .collect();
-        let wire_touches: BTreeSet<_> = self
-            .wires
-            .iter()
-            .flat_map(|w| [w.a, w.b])
-            .chain(self.components.iter().flat_map(Component::ports))
-            .filter(|point| moving_wires.iter().any(|w| w.contains(*point)))
-            .collect();
-        old_ports.extend(wire_touches.iter().copied());
+        old_ports.extend(
+            self.wires
+                .iter()
+                .flat_map(|w| [w.a, w.b])
+                .chain(self.components.iter().flat_map(Component::ports))
+                .filter(|point| moving_wires.iter().any(|w| w.contains(*point))),
+        );
         old_ports.sort();
         old_ports.dedup();
         self.split_at(&old_ports, ids, &mut branch);
@@ -229,9 +247,7 @@ impl Circuit {
             .collect();
         self.reroute(&map, ids, delta, &mut branch);
         for point in old_ports.iter().filter(|p| fixed.contains(p)) {
-            if wire_overlapping_ports || wire_touches.contains(point) {
-                self.add_route(*point, *point + delta, true);
-            }
+            self.add_route(*point, *point + delta, true);
         }
     }
     /// Apply an attribute edit using the component family's surviving connection mapping.
@@ -242,12 +258,25 @@ impl Circuit {
     pub fn replace_component_with(
         &mut self,
         replacement: Component,
+        branch: impl FnMut(WireBranch),
+    ) {
+        self.replace_component_options(replacement, true, branch);
+    }
+
+    pub fn replace_component_options(
+        &mut self,
+        replacement: Component,
+        auto_wire: bool,
         mut branch: impl FnMut(WireBranch),
     ) {
         let Some(old) = self.component(replacement.id).cloned() else {
             return;
         };
         if old == replacement {
+            return;
+        }
+        if !auto_wire {
+            *self.components.iter_mut().find(|c| c.id == old.id).unwrap() = replacement;
             return;
         }
         let map = old.connection_map(&replacement);

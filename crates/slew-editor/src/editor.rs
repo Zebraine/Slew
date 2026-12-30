@@ -129,7 +129,7 @@ pub struct Editor<O: ProjectObserver = ()> {
     pub project_error: Option<String>,
     pub tool: Tool,
     pub base_visibility: BaseVisibility,
-    pub wire_overlapping_ports: bool,
+    pub auto_wire: bool,
     pub display: crate::settings::EditorDisplay,
     placement_defaults: crate::settings::PlacementDefaults,
     // The initial fallback template has never been selected from the catalogue.
@@ -169,7 +169,7 @@ impl<O: ProjectObserver> Editor<O> {
             project_error: None,
             tool: Tool::Select,
             base_visibility: BaseVisibility::default(),
-            wire_overlapping_ports: settings.wire_overlapping_ports,
+            auto_wire: settings.auto_wire,
             template: Component::new(Kind::Gate(Gate::And), Point::ZERO),
             memory_target: None,
             pla_target: None,
@@ -376,7 +376,9 @@ impl<O: ProjectObserver> Editor<O> {
             return;
         }
         self.history.begin_properties(&self.session);
-        self.session.circuit.replace_component(component);
+        self.session
+            .circuit
+            .replace_component_options(component, self.auto_wire, |_| {});
     }
     pub fn can_undo(&self) -> bool {
         self.history.can_undo()
@@ -739,7 +741,9 @@ impl<O: ProjectObserver> Editor<O> {
             .collect();
         for mut c in changes {
             c.facing = c.facing.next();
-            self.session.circuit.replace_component(c);
+            self.session
+                .circuit
+                .replace_component_options(c, self.auto_wire, |_| {});
         }
         self.record(before);
     }
@@ -752,7 +756,7 @@ impl<O: ProjectObserver> Editor<O> {
         self.session.circuit.move_selection_options(
             &self.session.selection,
             delta,
-            self.wire_overlapping_ports,
+            self.auto_wire,
             |_| {},
         );
         self.record(before);

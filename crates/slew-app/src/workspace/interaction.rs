@@ -152,9 +152,9 @@ impl WorkspaceState {
             Action::File(f) => m.file_actions.push(f),
             Action::Sim(s) => m.editor.simulation.actions.push(s),
             Action::Grid => m.settings.show_grid = !m.settings.show_grid,
-            Action::WireOverlappingPorts => {
-                m.settings.wire_overlapping_ports = !m.settings.wire_overlapping_ports;
-                m.editor.wire_overlapping_ports = m.settings.wire_overlapping_ports;
+            Action::AutoWire => {
+                m.settings.auto_wire = !m.settings.auto_wire;
+                m.editor.auto_wire = m.settings.auto_wire;
             }
             Action::ToggleBaseVisibility(kind) => {
                 let visible = !m.editor.base_visibility.shows(kind);

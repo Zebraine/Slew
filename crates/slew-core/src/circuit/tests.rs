@@ -114,7 +114,8 @@ fn rotation_preserves_existing_port_connections() {
 }
 
 #[test]
-fn separating_overlapping_ports_respects_wire_overlapping_ports_option() {
+fn disabling_auto_wire_prevents_all_automatic_wire_transformations() {
+    // 1. Overlapping component ports separated without creating bridge wires.
     let mut wired = Circuit::default();
     let _fixed = wired.add_component(Component::new(Kind::Pin, Point::new(100, 100)));
     let moving = wired.add_component(Component::new(Kind::Probe, Point::new(100, 100)));
@@ -131,22 +132,58 @@ fn separating_overlapping_ports_respects_wire_overlapping_ports_option() {
         Point::new(140, 120)
     );
 
-    // Existing wires on a fixed overlapping port remain attached to the fixed port,
-    // while an ordinary wired component still stretches its wire when moved.
-    let mut mixed = Circuit::default();
-    let _fixed = mixed.add_component(Component::new(Kind::Pin, Point::new(100, 100)));
-    let overlap = mixed.add_component(Component::new(Kind::Probe, Point::new(100, 100)));
-    let lone = mixed.add_component(Component::new(Kind::Probe, Point::new(200, 100)));
-    mixed.add_wire(Point::new(100, 100), Point::new(100, 160));
-    mixed.add_wire(Point::new(200, 100), Point::new(200, 160));
-    mixed.move_selection_options(&BTreeSet::from([overlap]), Point::new(30, 0), false, |_| {});
-    assert_eq!(mixed.wires.len(), 2);
+    // 2. Port touching a wire interior or endpoint leaves the wire untouched when moved.
+    let mut port_on_wire = Circuit::default();
+    let pin = port_on_wire.add_component(Component::new(Kind::Pin, Point::new(50, 100)));
+    let w_id = port_on_wire
+        .add_wire(Point::new(0, 100), Point::new(100, 100))
+        .unwrap();
+    port_on_wire.move_selection_options(&BTreeSet::from([pin]), Point::new(0, 40), false, |_| {});
+    assert_eq!(port_on_wire.wires.len(), 1);
+    assert_eq!(port_on_wire.wires[0].id, w_id);
+    assert_eq!(
+        (port_on_wire.wires[0].a, port_on_wire.wires[0].b),
+        (Point::new(0, 100), Point::new(100, 100))
+    );
+
+    // 3. Moving a selected wire touching a fixed pin or unselected branch translates only the
+    //    selected wire without bridging or stretching unselected wires.
+    let mut wire_move = Circuit::default();
+    wire_move.add_component(Component::new(Kind::Pin, Point::ZERO));
+    let moving_wire = wire_move.add_wire(Point::ZERO, Point::new(100, 0)).unwrap();
+    let branch_wire = wire_move
+        .add_wire(Point::new(50, 0), Point::new(50, 100))
+        .unwrap();
+    wire_move.move_selection_options(
+        &BTreeSet::from([moving_wire]),
+        Point::new(20, 30),
+        false,
+        |_| {},
+    );
+    assert_eq!(wire_move.wires.len(), 2);
     assert!(
-        mixed
+        wire_move.wires.iter().any(|w| w.id == moving_wire
+            && w.a == Point::new(20, 30)
+            && w.b == Point::new(120, 30))
+    );
+    assert!(
+        wire_move
             .wires
             .iter()
-            .any(|w| w.a == Point::new(100, 100) && w.b == Point::new(100, 160))
+            .any(|w| w.id == branch_wire && w.a == Point::new(50, 0) && w.b == Point::new(50, 100))
     );
-    mixed.move_selection_options(&BTreeSet::from([lone]), Point::new(20, 0), false, |_| {});
-    assert!(mixed.wires.iter().any(|w| w.contains(Point::new(220, 100))));
+
+    // 4. Rotating or editing a component leaves attached wires untouched when auto_wire is off.
+    let mut rotated = Circuit::default();
+    let gate = rotated.add_component(Component::new(Kind::Gate(Gate::Not), Point::new(100, 100)));
+    let input = rotated.component(gate).unwrap().ports()[1];
+    rotated.add_wire(Point::new(0, 100), input);
+    let mut changed = rotated.component(gate).unwrap().clone();
+    changed.facing = Facing::South;
+    rotated.replace_component_options(changed, false, |_| {});
+    assert_eq!(rotated.wires.len(), 1);
+    assert_eq!(
+        (rotated.wires[0].a, rotated.wires[0].b),
+        (Point::new(0, 100), input)
+    );
 }
