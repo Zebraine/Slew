@@ -302,6 +302,7 @@ impl Eligibility {
 pub(super) fn impact(kind: Kind) -> Option<&'static str> {
     Some(match kind {
         Kind::Button
+        | Kind::ResetPulse
         | Kind::Clock
         | Kind::Switch
         | Kind::DipSwitch
@@ -309,13 +310,15 @@ pub(super) fn impact(kind: Kind) -> Option<&'static str> {
         | Kind::Joystick
         | Kind::Keyboard => "control_in_child",
         Kind::Led
+        | Kind::LedBar
+        | Kind::Breakpoint
         | Kind::HexDisplay
         | Kind::Probe
         | Kind::Tty
         | Kind::SevenSegment
         | Kind::RgbLed
         | Kind::DotMatrix => "display_in_child",
-        Kind::Text | Kind::Frame => "annotation_in_child",
+        Kind::Text | Kind::Frame | Kind::Callout => "annotation_in_child",
         Kind::Tunnel => "tunnel_scope_changed",
         Kind::Plugin => "plugin_ui_in_child",
         _ => return None,

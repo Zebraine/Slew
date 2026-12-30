@@ -96,8 +96,8 @@ pub(super) fn fields(kind: Kind) -> Vec<(&'static str, Rule)> {
             fields.push(("label", Rule::Label));
         }
         fields.push(("font", Rule::Font));
-        if kind == Kind::Frame {
-            fields.push(("color", Rule::FrameColor));
+        if matches!(kind, Kind::Frame | Kind::Callout) {
+            fields.push(("color", Rule::AnnotationColor));
         } else if kind != Kind::Tunnel {
             fields.push((
                 "color",
@@ -120,6 +120,18 @@ pub(super) fn property_schema(kind: Kind, fields: &[(&'static str, Rule)]) -> Va
         Kind::Splitter => {
             schema["bit_order"]["description"] =
                 "Redistribute all input bits. Mutually exclusive with mapping.".into();
+        }
+        Kind::BitSlice => {
+            schema["lsb"]["description"] = "lsb + bits must not exceed input_bits.".into();
+        }
+        Kind::HexDisplay => {
+            schema["digits"]["description"] = "Setting digits defaults show_dp to true for one digit and false otherwise. Explicit show_dp wins.".into();
+        }
+        Kind::Callout => {
+            for key in ["dx", "dy"] {
+                schema[key]["description"] =
+                    "The endpoints must differ and stay within ±1000000 world units.".into();
+            }
         }
         Kind::Frame => {
             schema["fill_alpha"]["description"] =

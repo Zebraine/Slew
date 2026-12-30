@@ -11,6 +11,7 @@ mod extraction;
 mod frame;
 mod guided;
 mod metrics;
+mod primitives;
 mod render;
 mod scope;
 mod selective;

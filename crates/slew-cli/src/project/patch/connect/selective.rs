@@ -293,7 +293,7 @@ impl Selection {
             // selector cannot leave another of its wires behind.
             select_component(id);
         }
-        if nets.is_empty() {
+        if nets.is_empty() && moved.is_empty() {
             return Err(field_error(
                 "endpoints",
                 "Select at least one terminal or component with ports.",

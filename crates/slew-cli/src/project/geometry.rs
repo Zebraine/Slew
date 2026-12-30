@@ -129,7 +129,15 @@ fn describe(c: &Component, geometry: &labels::Geometry) -> Result<Value> {
     });
     annotation(c.kind, &mut data);
     orientation(c, &mut data);
-    if matches!(c.kind, Kind::Splitter | Kind::Frame) {
+    if matches!(
+        c.kind,
+        Kind::Splitter
+            | Kind::Frame
+            | Kind::Callout
+            | Kind::BitSlice
+            | Kind::ReductionGate
+            | Kind::Breakpoint
+    ) {
         data["captions"] = geometry.captions(c)?.into();
     }
     data["label_source"] = geometry.source().into();
@@ -171,7 +179,7 @@ pub(super) fn annotation(kind: Kind, data: &mut Value) {
         data["category"] = "Base".into();
         data["annotation"] = true.into();
         data["rotatable"] = kind.rotatable().into();
-        data["opaque"] = (kind != Kind::Frame).into();
+        data["opaque"] = (kind == Kind::Text).into();
     }
 }
 

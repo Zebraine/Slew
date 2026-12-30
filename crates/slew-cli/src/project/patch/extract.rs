@@ -777,7 +777,7 @@ fn placement(
     let ports = instance.ports();
     let mut obstacles = Vec::new();
     for part in &c.components {
-        if part.kind == Kind::Frame {
+        if matches!(part.kind, Kind::Frame | Kind::Callout) {
             continue;
         }
         obstacles.push(("component_id", part.id, part.grid_bounds()));

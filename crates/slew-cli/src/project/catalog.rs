@@ -14,6 +14,20 @@ impl Entry {
     fn named(kind: Kind) -> Self {
         Self { kind, alias: None }
     }
+    fn aliases(&self) -> &[&'static str] {
+        if self.kind == Kind::HexDisplay {
+            &["HexDisplay", "Hex Display"]
+        } else {
+            self.alias.as_slice()
+        }
+    }
+    fn matches(&self, name: &str) -> bool {
+        self.kind.name().eq_ignore_ascii_case(name)
+            || self
+                .aliases()
+                .iter()
+                .any(|alias| alias.eq_ignore_ascii_case(name))
+    }
     pub fn requires_circuit_id(&self) -> bool {
         matches!(self.kind, Kind::Subcircuit(_))
     }
@@ -32,23 +46,13 @@ fn entries() -> impl Iterator<Item = Entry> {
 
 pub(crate) fn kind_name(name: &str) -> Option<&'static str> {
     entries()
-        .find(|e| {
-            e.kind.name().eq_ignore_ascii_case(name)
-                || e.alias
-                    .is_some_and(|alias| alias.eq_ignore_ascii_case(name))
-                || e.kind == Kind::Plugin && name.eq_ignore_ascii_case("plugin")
-        })
+        .find(|e| e.matches(name) || e.kind == Kind::Plugin && name.eq_ignore_ascii_case("plugin"))
         .map(|e| e.kind.name())
 }
 
 pub(super) fn placement(name: &str) -> Result<Entry> {
     entries()
-        .find(|entry| {
-            entry.kind.name().eq_ignore_ascii_case(name)
-                || entry
-                    .alias
-                    .is_some_and(|alias| alias.eq_ignore_ascii_case(name))
-        })
+        .find(|entry| entry.matches(name))
         .filter(|entry| !properties::fields(entry.kind).is_empty())
         .ok_or_else(|| edit::unsupported(name))
 }
@@ -90,7 +94,7 @@ pub(crate) fn catalog(kind: Option<&str>, compact: bool) -> Result<Value> {
             }
             let mut descriptor = json!({
                 "name": entry.kind.name(),
-                "aliases": entry.alias.as_slice(),
+                "aliases": entry.aliases(),
                 "addable": writable,
                 "editable": writable || entry.kind == Kind::Plugin,
                 "requires_circuit_id": entry.requires_circuit_id(),

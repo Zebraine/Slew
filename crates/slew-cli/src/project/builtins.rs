@@ -47,6 +47,59 @@ macro_rules! enum_field {
 }
 
 field!(BITS, "bits", WIDTH, bits);
+field!(SLICE_INPUT, "input_bits", WIDTH, input_bits);
+field!(LSB, "lsb", Rule::Integer(0, 31), bit_slice.lsb);
+field!(
+    REDUCE,
+    "op",
+    Rule::Enum(|| vec!["and", "or", "nand", "nor", "xor", "xnor"]),
+    reduction.op
+);
+field!(TICKS, "ticks", Rule::Integer(1, 65_535), reset_pulse.ticks);
+field!(
+    PULSE_HIGH,
+    "active_high",
+    Rule::Boolean,
+    reset_pulse.active_high
+);
+field!(BAR_BITS, "bits", Rule::Integer(2, 32), bits);
+field!(
+    BAR_ORDER,
+    "bit_order",
+    Rule::Enum(|| vec!["msb_first", "lsb_first"]),
+    led_bar.bit_order
+);
+field!(DIGITS, "digits", Rule::Integer(1, 8), io.hex_digits);
+field!(SHOW_DP, "show_dp", Rule::Boolean, io.hex_show_dp);
+field!(
+    BREAK_MODE,
+    "mode",
+    Rule::Enum(|| vec!["trigger", "assert_equal"]),
+    breakpoint.mode
+);
+field!(
+    BREAK_HIGH,
+    "active_high",
+    Rule::Boolean,
+    breakpoint.active_high
+);
+field!(ENABLED, "enabled", Rule::Boolean, breakpoint.enabled);
+field!(MESSAGE, "message", Rule::Label, breakpoint.message);
+const DELTA: Rule = Rule::Integer(-(FrameOptions::MAX as i64), FrameOptions::MAX as i64);
+field!(DX, "dx", DELTA, callout.dx);
+field!(DY, "dy", DELTA, callout.dy);
+field!(
+    ELBOW,
+    "elbow",
+    Rule::Enum(|| vec!["straight", "hv", "vh"]),
+    callout.elbow
+);
+field!(
+    ARROW,
+    "arrow",
+    Rule::Enum(|| vec!["end", "both", "none"]),
+    callout.arrow
+);
 field!(
     ADDRESS_BITS,
     "address_bits",
@@ -351,6 +404,32 @@ const CATALOG: &[Entry] = &[
     ),
     (Kind::Clock, None, &[HIGH, LOW, LABEL_FACING]),
     (Kind::Text, None, &[TEXT, HALIGN, VALIGN]),
+    (Kind::BitSlice, Some("BitSlice"), &[SLICE_INPUT, BITS, LSB]),
+    (Kind::ReductionGate, Some("ReductionGate"), &[BITS, REDUCE]),
+    (
+        Kind::ResetPulse,
+        Some("ResetPulse"),
+        &[TICKS, PULSE_HIGH, LABEL_FACING],
+    ),
+    (
+        Kind::LedBar,
+        Some("LedBar"),
+        &[
+            BAR_BITS,
+            BAR_ORDER,
+            ACTIVE_HIGH,
+            ON,
+            OFF,
+            BACKGROUND,
+            LABEL_FACING,
+        ],
+    ),
+    (
+        Kind::Breakpoint,
+        None,
+        &[BREAK_MODE, BITS, BREAK_HIGH, ENABLED, MESSAGE, LABEL_FACING],
+    ),
+    (Kind::Callout, None, &[DX, DY, ELBOW, ARROW]),
     (Kind::Frame, None, &[FRAME_WIDTH, FRAME_HEIGHT, FILL_ALPHA]),
     (Kind::BitExtender, None, &[IN_WIDTH, OUT_WIDTH, EXTENSION]),
     (Kind::Arithmetic(Arithmetic::Shifter), None, &[BITS, SHIFT]),
@@ -467,7 +546,11 @@ const CATALOG: &[Entry] = &[
         Some("SevenSegment"),
         &[ON, OFF, BACKGROUND, ACTIVE_HIGH],
     ),
-    (Kind::HexDisplay, Some("HexDisplay"), &[ON, OFF, BACKGROUND]),
+    (
+        Kind::HexDisplay,
+        Some("HexDisplay"),
+        &[DIGITS, SHOW_DP, ON, OFF, BACKGROUND],
+    ),
     (Kind::RgbLed, Some("RGBLED"), &[MULTIBIT, LABEL_FACING]),
     (
         Kind::DotMatrix,

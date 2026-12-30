@@ -7,6 +7,19 @@ use slew_core::{
 
 pub(super) fn summary(kind: Kind) -> Option<&'static str> {
     Some(match kind {
+        Kind::BitSlice => "Copy bits starting at lsb, preserving X and E.",
+        Kind::ReductionGate => "Reduce all input bits to one bit. XOR uses odd parity.",
+        Kind::ResetPulse => {
+            "Assert out for the configured number of ticks on initialization, reset or trigger."
+        }
+        Kind::LedBar => "Display the input bits in bit_order, applying active_high to each light.",
+        Kind::HexDisplay => {
+            "Display four bits per digit, most significant digit first. Optional dp has one bit per digit."
+        }
+        Kind::Breakpoint => {
+            "Stop on a new settled trigger level or unequal buses. A connected low enable disables comparison."
+        }
+        Kind::Callout => "Non-electrical leader from the label to the relative endpoint (dx, dy).",
         Kind::Arithmetic(Arithmetic::Adder) => {
             "Unsigned a + b + cin. out holds the low word and cout the one-bit carry_out. Unknown carry_in (cin) defaults to zero."
         }
@@ -107,6 +120,19 @@ pub(super) fn alternatives(mut c: Component) -> Value {
         cases.push(json!({"when":when, "ports":ports}));
     };
     match c.kind {
+        Kind::Breakpoint => {
+            c.breakpoint.mode = slew_core::BreakpointMode::AssertEqual;
+            add(&c, json!({"mode":"assert_equal"}));
+        }
+        Kind::HexDisplay => {
+            for digits in 1..=8 {
+                for show_dp in [false, true] {
+                    c.io.set_hex_digits(digits);
+                    c.io.hex_show_dp = show_dp;
+                    add(&c, json!({"digits":digits,"show_dp":show_dp}));
+                }
+            }
+        }
         Kind::Ram => {
             for interface in MemoryInterface::ALL {
                 c.memory.interface = interface;

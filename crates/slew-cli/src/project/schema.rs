@@ -13,7 +13,7 @@ pub(super) enum Rule {
     Font,
     FontFamily,
     Rgba { opaque: bool },
-    FrameColor,
+    AnnotationColor,
     Position,
     Mapping,
     RomRuns,
@@ -41,7 +41,7 @@ impl Rule {
             Self::Integer(..) | Self::IntegerEnum(_) => "integer",
             Self::Enum(_) | Self::Direction { .. } | Self::Label | Self::FontFamily => "string",
             Self::Font => "object",
-            Self::FrameColor
+            Self::AnnotationColor
             | Self::Rgba { .. }
             | Self::Position
             | Self::Mapping
@@ -70,7 +70,7 @@ impl Rule {
                 "x-maxUtf8Bytes":FAMILY_BYTES,"pattern":r"^(?=[\s\S]*\S)[^\u0000-\u001F\u007F-\u009F\uFFFE\uFFFF]+$"}),
             Self::Font => json!({"type":ty,"additionalProperties":false,
                 "properties":object(FONT_FIELDS)}),
-            Self::FrameColor => json!({
+            Self::AnnotationColor => json!({
                 "type":[ty,"string"],"minItems":3,"maxItems":4,"items":BYTE.json(),
                 "pattern":"^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$",
                 "description":"RGB or RGBA bytes, #RRGGBB or #RRGGBBAA. Snapshots return four bytes."
@@ -131,7 +131,7 @@ impl Rule {
                     false
                 }
             }
-            Self::FrameColor => frame_color(value).is_some(),
+            Self::AnnotationColor => annotation_color(value).is_some(),
             Self::Rgba { opaque } => value.as_array().is_some_and(|a| {
                 a.len() == 4
                     && a.iter().all(|v| v.as_u64().is_some_and(|n| n <= 255))
@@ -163,7 +163,7 @@ impl Rule {
     }
 }
 
-pub(super) fn frame_color(value: &Value) -> Option<[u8; 4]> {
+pub(super) fn annotation_color(value: &Value) -> Option<[u8; 4]> {
     if let Some(channels) = value.as_array() {
         if !(3..=4).contains(&channels.len()) {
             return None;

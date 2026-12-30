@@ -84,7 +84,19 @@ impl Geometry {
             .scoped_layout(&circuit, TextScope::Static)?
             .items
             .into_iter()
-            .filter(|item| item.branch.is_some() || item.label.kind == "frame_badge")
+            .filter(|item| {
+                item.branch.is_some()
+                    || matches!(
+                        item.label.kind,
+                        "frame_badge"
+                            | "callout_badge"
+                            | "slice_range"
+                            | "reduction_op"
+                            | "actual_caption"
+                            | "expected_caption"
+                            | "enable_caption"
+                    )
+            })
             .map(|item| item.owner())
             .collect::<Vec<_>>();
         captions.sort_by_key(|item| {
@@ -211,9 +223,11 @@ impl Geometry {
             } else {
                 let start = items.len();
                 for mut label in component.estimated_labels() {
-                    if component.kind == slew_core::Kind::Frame {
-                        label.kind = "frame_badge";
-                    }
+                    label.kind = match component.kind {
+                        slew_core::Kind::Frame => "frame_badge",
+                        slew_core::Kind::Callout => "callout_badge",
+                        _ => label.kind,
+                    };
                     items.push(Item::new(component, label));
                 }
                 let end = items.len();
@@ -305,6 +319,12 @@ impl Geometry {
                 "pla_internal",
                 "width_caption",
                 "frame_badge",
+                "callout_badge",
+                "slice_range",
+                "reduction_op",
+                "actual_caption",
+                "expected_caption",
+                "enable_caption",
                 "branch_caption",
                 "branch_index",
                 "interface_text",
@@ -470,7 +490,7 @@ impl<'a> Item<'a> {
         }
         if let Some(ink) = self.ink {
             result["ink_bounds"] = json!(ink);
-            if label.kind == "frame_badge" {
+            if matches!(label.kind, "frame_badge" | "callout_badge") {
                 result["badge_bounds"] = json!(self.exact);
             }
         }

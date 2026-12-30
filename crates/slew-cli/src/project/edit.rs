@@ -5,16 +5,21 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use slew_core::{Component, Facing, FrameOptions, GateSize, Kind, ParityOutput, Point, Project};
 
-// The legacy component codec cannot validate a native-only annotation. Its
-// editable fields are checked by the schema, then by the native batch writer.
+// Native-only fields are checked by the schema and the native batch writer.
+// The legacy XML codec cannot represent these components.
 pub(super) fn validate_component(c: &Component, project: &Project) -> Result<()> {
-    if c.kind == Kind::Frame {
-        return validate_frame_at(c, c.position);
+    if c.kind == Kind::Frame || c.requires_v4() {
+        return validate_annotation_at(c, c.position);
     }
     slew_file::validate_component(c, project).map_err(|e| Error::new("invalid_edit", e))
 }
 
-pub(super) fn validate_frame_at(c: &Component, at: Point) -> Result<()> {
+pub(super) fn validate_annotation_at(c: &Component, at: Point) -> Result<()> {
+    if c.kind == Kind::Callout && !c.callout.valid_at(at) {
+        return Err(invalid(
+            "Callout endpoints must differ and stay within ±1000000 world units.",
+        ));
+    }
     if c.kind == Kind::Frame && !c.frame.valid_at(at) {
         let mut error = Error::new(
             "invalid_edit",
@@ -149,6 +154,15 @@ pub(super) fn apply(c: &mut Component, properties: &Map<String, Value>) -> Resul
             c.gate_options.negated = mask as u8;
         }
     }
+    if c.kind == Kind::BitSlice && c.bit_slice.lsb + c.bits > c.input_bits {
+        return Err(invalid("lsb + bits must not exceed input_bits."));
+    }
+    if c.kind == Kind::HexDisplay && properties.contains_key("digits") {
+        c.io.set_hex_digits(c.io.hex_digits);
+        if let Some(value) = properties.get("show_dp") {
+            c.io.hex_show_dp = decode("show_dp", value)?;
+        }
+    }
     if c.kind == Kind::PlaRom {
         super::pla::update(&mut c.pla, properties)?;
     }
@@ -197,8 +211,9 @@ pub(super) fn apply_document_field(c: &mut Component, key: &str, v: &Value) -> R
             }
         }
         "color" => {
-            let [r, g, b, a] = if c.kind == Kind::Frame {
-                super::schema::frame_color(v).ok_or_else(|| invalid("Invalid Frame color."))?
+            let [r, g, b, a] = if matches!(c.kind, Kind::Frame | Kind::Callout) {
+                super::schema::annotation_color(v)
+                    .ok_or_else(|| invalid("Invalid annotation color."))?
             } else {
                 decode(key, v)?
             };

@@ -516,8 +516,8 @@ impl ProjectOp {
                     MoveComponent { position, .. } => {
                         let mut axes = axes::Axes::new(project, cid, aliases);
                         let at = axes.point(position, Some(old), "position")?;
-                        // Interactive moves clamp frames. A patch must reach its requested anchor.
-                        edit::validate_frame_at(old, at)?;
+                        // Interactive moves clamp annotations. A patch must reach its requested anchor.
+                        edit::validate_annotation_at(old, at)?;
                         axes.record(change);
                         change["position"] = json!(super::point(at));
                         let delta = at - old.position;
