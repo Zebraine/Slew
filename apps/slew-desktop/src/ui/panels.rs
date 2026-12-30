@@ -12,6 +12,7 @@ use slew_app::{
     workspace::interaction::Modal,
 };
 use slew_editor::FileAction;
+mod analysis;
 mod bundle;
 mod editors;
 mod image;
@@ -691,7 +692,7 @@ pub(super) fn spec(s: &State, t: Theme, viewport: [f32; 2]) -> DialogSpec {
         Some(Dialog::Settings) => preferences::spec(s, t, viewport),
         Some(Dialog::Memory { .. }) => editors::memory(s, t),
         Some(Dialog::Pla { .. }) => editors::pla(s, t, width),
-        Some(Dialog::Analysis(_) | Dialog::Generator) => editors::generator(s, t, width),
+        Some(Dialog::Analysis(_) | Dialog::Generator) => analysis::workspace(s, t, width),
         Some(Dialog::ProjectOptions) => page(
             "projectOptions",
             SizeClass::Standard,

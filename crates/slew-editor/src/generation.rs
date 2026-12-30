@@ -9,12 +9,34 @@ use slew_core::{
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Tab {
+pub enum Section {
+    CircuitAnalysis,
     #[default]
-    Inputs,
-    Outputs,
-    Table,
-    Expression,
+    InputsOutputs,
+    TruthTable,
+    Expressions,
+    BuildOptions,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stage {
+    #[default]
+    Idle,
+    Analyzing,
+    Converting,
+    Minimizing,
+    Simplifying,
+    Preparing,
+    AwaitingReplaceConfirm,
+    Installing,
+}
+impl Stage {
+    pub fn running(self) -> bool {
+        !matches!(self, Self::Idle | Self::AwaitingReplaceConfirm)
+    }
+    pub fn editing(self) -> bool {
+        matches!(self, Self::Idle | Self::Minimizing | Self::Simplifying)
+    }
 }
 
 #[derive(Default)]
@@ -26,12 +48,16 @@ pub struct VariableEditor {
 pub struct Generator {
     pub open: bool,
     pub serial: u64,
-    pub computing: bool,
-    pub building: bool,
+    pub stage: Stage,
+    pub source_revision: u64,
+    pub draft_revision: u64,
+    pub modified: bool,
+    pub show_truth_table: bool,
+    job_revision: (u64, u64),
     requested: Option<Request>,
     cache: slew_core::generation::Minimizer,
     pub analysis: Analysis,
-    pub tab: Tab,
+    pub section: Section,
     pub inputs: VariableEditor,
     pub outputs: VariableEditor,
     pub output: usize,
@@ -55,12 +81,16 @@ impl Default for Generator {
         Self {
             open: false,
             serial: 0,
-            computing: false,
-            building: false,
+            stage: Stage::Idle,
+            source_revision: 0,
+            draft_revision: 0,
+            modified: false,
+            show_truth_table: false,
+            job_revision: (0, 0),
             requested: None,
             cache: Default::default(),
             analysis,
-            tab: Tab::Inputs,
+            section: Section::InputsOutputs,
             inputs: Default::default(),
             outputs: Default::default(),
             output: 0,
@@ -78,10 +108,8 @@ impl Default for Generator {
 }
 impl Generator {
     pub fn open_for_project(&mut self, project: &slew_core::Project, truth_table: bool) {
-        if !truth_table {
-            self.hide_truth_table();
-        }
-        if project.named(&self.name).is_some() {
+        self.show_truth_table = truth_table;
+        if !self.modified && project.named(self.name.trim()).is_some() {
             let mut i = 2;
             while project.named(&format!("generated{i}")).is_some() {
                 i += 1;
@@ -89,30 +117,41 @@ impl Generator {
             self.name = format!("generated{i}");
         }
         self.open = true;
+        self.ensure_expression();
     }
 
-    /// Hide the table without converting or discarding its contents or a pending draft.
-    pub fn hide_truth_table(&mut self) {
-        if self.tab == Tab::Table {
-            self.tab = Tab::Expression;
-        }
-    }
-    pub fn load_analysis(&mut self, analysis: Analysis) {
-        self.cancel_computation();
+    pub fn new_draft(&mut self) {
         *self = Self {
-            serial: self.serial,
-            tab: if analysis.outputs().is_empty() {
-                Tab::Inputs
-            } else if analysis.is_expression_mode() {
-                Tab::Expression
-            } else {
-                Tab::Table
-            },
-            analysis,
-            name: "analyzed".into(),
+            serial: self.serial.wrapping_add(1),
+            source_revision: self.source_revision.wrapping_add(1),
+            draft_revision: self.draft_revision.wrapping_add(1),
             ..Self::default()
         };
+    }
+    pub fn load_analysis(&mut self, analysis: Analysis) {
+        self.new_draft();
+        self.analysis = analysis;
+        self.section = Section::CircuitAnalysis;
         self.refresh();
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.modified
+            || self.pending()
+            || !self.inputs.name.is_empty()
+            || !self.outputs.name.is_empty()
+    }
+    pub fn edit_expression(&mut self, text: &str) {
+        if self.stage.editing() && self.draft != text {
+            self.cancel_computation();
+            self.draft_revision = self.draft_revision.wrapping_add(1);
+            self.draft = text.to_owned();
+            self.error = None;
+        }
+    }
+    pub fn mark_modified(&mut self) {
+        self.draft_revision = self.draft_revision.wrapping_add(1);
+        self.modified = true;
     }
     pub fn pending(&self) -> bool {
         self.draft != self.applied
@@ -129,13 +168,23 @@ impl Generator {
             .unwrap_or_default();
         self.draft.clone_from(&self.applied);
         self.error = None;
-        if self.applied.is_empty() {
+        self.ensure_expression();
+    }
+    pub fn ensure_expression(&mut self) {
+        if self.section == Section::Expressions
+            && self.stage == Stage::Idle
+            && self.applied.is_empty()
+            && !self.pending()
+        {
             self.request_minimize();
         }
     }
     pub fn result(&mut self, result: Result<(), Error>) {
         match result {
-            Ok(()) => self.refresh(),
+            Ok(()) => {
+                self.mark_modified();
+                self.refresh();
+            }
             Err(error) => self.error = Some(error),
         }
     }

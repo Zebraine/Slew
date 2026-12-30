@@ -36,6 +36,14 @@ pub(crate) struct Service {
     jobs: LatestJob<Request, Result<Reply, Error>>,
 }
 impl Service {
+    pub fn running(&self) -> bool {
+        self.jobs.running()
+    }
+    pub fn queue(&mut self, incoming: Option<Request>) {
+        if let Some(request) = incoming {
+            self.jobs.submit(request);
+        }
+    }
     pub fn active(&self) -> bool {
         !self.jobs.is_idle()
     }
@@ -46,9 +54,7 @@ impl Service {
         pending: impl Fn(u64) -> bool,
         wake: impl FnOnce() + Send + 'static,
     ) -> Option<(u64, Result<Reply, Error>)> {
-        if let Some(task) = incoming {
-            self.jobs.submit(Request::new(workspace, task));
-        }
+        self.queue(incoming.map(|task| Request::new(workspace, task)));
         if let Some((r, result)) = self.jobs.poll(|r| pending(r.task.serial)) {
             let result = result.unwrap_or_else(|_| Err(error("Computation worker stopped.")));
             return Some((r.task.serial, r.validate(workspace, result)));

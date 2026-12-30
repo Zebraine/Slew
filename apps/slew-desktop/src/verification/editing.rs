@@ -272,6 +272,7 @@ fn modal_submit_escape_and_traversal() {
     assert_eq!(w.rt.state.m.settings.tick_hz.get(), 64);
     w.act(Action::Dialog(Dialog::Generator));
     w.click("variable");
+    w.type_chars("C");
     w.key(Key::Tab, Mods::NONE);
     w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("add")));
     w.key(Key::Tab, SHIFT);
@@ -481,5 +482,42 @@ fn appearance_drag_previews_handles_and_undo_restores_default_artwork() {
     assert!(slew_render::cpu::render(&scene, s.view.rect, &ops).is_ok());
     w.ctrl('z');
     assert_eq!(w.rt.state.m.editor.session.circuit.appearance, before);
+    w.close();
+}
+
+#[test]
+fn analysis_fields_preserve_pending_edits_and_never_install_on_enter() {
+    let mut w = TestWindow::new(0);
+    let id = w.rt.state.m.active_circuit();
+    let before = w.rt.state.m.project().clone();
+    w.act(Action::Dialog(Dialog::Generator));
+    w.click("expressions");
+    w.click("expression");
+    w.ctrl('a');
+    w.type_chars("A & (");
+    w.key(Key::Enter, Mods::NONE);
+    assert!(w.rt.state.panels.generator.error.is_some());
+    w.click("inputs");
+    w.dialog_shell(&["cancel", "revert", "apply"]);
+    w.click("cancel");
+    w.click("dismiss");
+    w.act(Action::Dialog(Dialog::Generator));
+    assert_eq!(w.rt.state.panels.generator.draft, "A & (");
+    w.click("expression");
+    w.ctrl('a');
+    w.type_chars("A | B");
+    w.key(Key::Enter, Mods::NONE);
+    assert_eq!(w.rt.state.panels.generator.applied, "A | B");
+    w.click("source");
+    w.click("newDraft");
+    w.dialog_shell(&["cancel", "discardDraft"]);
+    w.key(Key::Escape, Mods::NONE);
+    w.click("dismiss");
+    w.act(Action::Dialog(Dialog::Analysis(id)));
+    w.dialog_shell(&["cancel", "discardDraft"]);
+    w.click("cancel");
+    assert_eq!(w.rt.state.panels.generator.applied, "A | B");
+    assert_eq!(w.rt.state.m.project(), &before);
+    w.click("dismiss");
     w.close();
 }

@@ -1,10 +1,19 @@
 //! Analysis presentation and host requests; evaluation belongs to slew-sim.
-use crate::generation::{Generator, Memory};
+use crate::generation::{Generator, Memory, Stage};
 use slew_core::Project;
 use slew_core::{
     Id,
     generation::{Analysis, Error},
 };
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Provenance {
+    #[default]
+    Draft,
+    Analyzed,
+    Remembered,
+    Empty,
+}
 
 #[derive(Default)]
 pub struct AnalysisController {
@@ -13,6 +22,7 @@ pub struct AnalysisController {
     target: Option<Id>,
     open: bool,
     error: Option<Error>,
+    pub provenance: Provenance,
 }
 impl AnalysisController {
     pub fn open(&self) -> bool {
@@ -39,6 +49,7 @@ impl AnalysisController {
         generator: &mut Generator,
     ) -> bool {
         self.cancel();
+        generator.cancel_computation();
         self.open = true;
         self.target = Some(id);
         if partial {
@@ -56,10 +67,19 @@ impl AnalysisController {
             return false;
         };
         if let Some(expressions) = memory.recall(definition) {
-            self.receive(project, generator, self.serial, Ok(expressions))
+            let ok = self.receive(project, generator, self.serial, Ok(expressions));
+            if ok {
+                self.provenance = Provenance::Remembered;
+            }
+            ok
         } else if definition.circuit.components.is_empty() && definition.circuit.wires.is_empty() {
-            self.receive(project, generator, self.serial, Ok(Analysis::expressions()))
+            let ok = self.receive(project, generator, self.serial, Ok(Analysis::expressions()));
+            if ok {
+                self.provenance = Provenance::Empty;
+            }
+            ok
         } else {
+            generator.stage = Stage::Analyzing;
             self.requested = true;
             false
         }
@@ -82,6 +102,7 @@ impl AnalysisController {
         if !self.analysis_pending(serial) {
             return false;
         }
+        generator.stage = Stage::Idle;
         let result = result.and_then(|analysis| {
             let definition = self
                 .target
@@ -98,7 +119,7 @@ impl AnalysisController {
                 self.cancel();
                 generator.load_analysis(analysis);
                 generator.target = Some(target);
-                generator.replace_target = true;
+                self.provenance = Provenance::Analyzed;
                 true
             }
             Err(error) => {

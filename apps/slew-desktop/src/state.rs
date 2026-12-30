@@ -426,6 +426,7 @@ impl State {
         }
         self.launch_native_dialog(tx);
         self.shell.flush(tx);
+        self.analysis_effects(tx);
         if std::mem::take(&mut self.shell.reset_pointer) {
             tx.cancel_pointer();
         }

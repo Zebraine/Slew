@@ -12,6 +12,7 @@ fn workspace() -> Draft {
     w.request_analysis();
     let (serial, _) = w.take_analysis_request().unwrap();
     w.receive_analysis(serial, Ok(a));
+    w.show_expressions();
     w
 }
 fn wait(service: &mut Service, w: &mut Draft) {

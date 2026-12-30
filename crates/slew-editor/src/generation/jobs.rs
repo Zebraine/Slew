@@ -103,14 +103,18 @@ impl Request {
 impl Generator {
     pub fn cancel_computation(&mut self) {
         self.serial = self.serial.wrapping_add(1);
-        self.computing = false;
-        self.building = false;
+        self.stage = Stage::Idle;
         self.requested = None;
     }
     fn request(&mut self, operation: Operation) {
         self.cancel_computation();
-        self.building = matches!(operation, Operation::Build { .. } | Operation::Mode { .. });
-        self.computing = true;
+        self.stage = match operation {
+            Operation::Mode { .. } => Stage::Converting,
+            Operation::Build { .. } => Stage::Preparing,
+            Operation::Minimize { editing: true, .. } => Stage::Simplifying,
+            Operation::Minimize { editing: false, .. } => Stage::Minimizing,
+        };
+        self.job_revision = (self.source_revision, self.draft_revision);
         self.error = None;
         self.requested = Some(Request {
             serial: self.serial,
@@ -120,6 +124,7 @@ impl Generator {
         });
     }
     fn receive_expression(&mut self, expression: Expression, editing: bool) {
+        self.draft_revision = self.draft_revision.wrapping_add(1);
         self.draft = expression.text(self.analysis.inputs());
         if !editing {
             self.applied.clone_from(&self.draft);
@@ -134,7 +139,7 @@ impl Generator {
         self.minimize(true);
     }
     fn minimize(&mut self, editing: bool) {
-        if self.analysis.outputs().is_empty() {
+        if self.analysis.outputs().is_empty() || (!editing && self.pending()) {
             return;
         }
         let form = if editing {
@@ -196,7 +201,13 @@ impl Generator {
         self.open.then(|| self.requested.take()).flatten()
     }
     pub fn generation_pending(&self, serial: u64) -> bool {
-        self.open && self.computing && self.serial == serial
+        self.open
+            && self.serial == serial
+            && self.job_revision == (self.source_revision, self.draft_revision)
+            && matches!(
+                self.stage,
+                Stage::Preparing | Stage::Converting | Stage::Minimizing | Stage::Simplifying
+            )
     }
 
     /// Reject replies from superseded jobs before updating either the draft or cache.
@@ -204,13 +215,12 @@ impl Generator {
         &mut self,
         serial: u64,
         result: Result<Reply, Error>,
-        truth_table: bool,
+        show_truth_table: bool,
     ) -> Option<Build> {
         if !self.generation_pending(serial) {
             return None;
         }
-        self.computing = false;
-        self.building = false;
+        self.stage = Stage::Idle;
         self.requested = None;
         let result = result.and_then(|reply| {
             self.cache = reply.cache;
@@ -219,11 +229,8 @@ impl Generator {
         match result {
             Ok(Outcome::Converted { analysis }) => {
                 self.analysis = analysis;
-                self.tab = if self.analysis.is_expression_mode() || !truth_table {
-                    Tab::Expression
-                } else {
-                    Tab::Table
-                };
+                self.show_truth_table = show_truth_table;
+                self.mark_modified();
                 self.refresh();
             }
             Ok(Outcome::Minimized {

@@ -23,7 +23,31 @@ impl Grid {
         self.planes[i].set(range);
         start..start + count
     }
+    /// Reserve one column for every nonempty plane, then lend unused space.
+    pub fn capacities(inputs: usize, outputs: usize, budget: usize) -> [usize; 2] {
+        let budget = budget.max(usize::from(inputs != 0) + usize::from(outputs != 0));
+        let left = (budget / 2).min(inputs);
+        let right = (budget - left).min(outputs);
+        [(budget - right).min(inputs), right]
+    }
+    pub fn can_shift(&self, i: usize, right: bool) -> bool {
+        let Some(plane) = self.planes.get(i) else {
+            return false;
+        };
+        let range = plane.take();
+        let first = self.first[i].get();
+        let enabled = if right {
+            first + self.visible[i].get() < range.end
+        } else {
+            first > range.start
+        };
+        plane.set(range);
+        enabled
+    }
     pub fn shift(&self, i: usize, right: bool) {
+        if !self.can_shift(i, right) {
+            return;
+        }
         let range = self.planes[i].take();
         let delta = if right { 1 } else { -1 };
         self.first[i].set(

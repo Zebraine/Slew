@@ -14,6 +14,7 @@ pub enum Stop {
     Respond(Response),
     Field(Input),
     Preview(preview::Op),
+    Generation(generation::Op),
     NextError,
     Keep,
     Discard,
@@ -72,6 +73,7 @@ impl Ring {
         let stop = match event {
             Event::Respond(r) => Stop::Respond(r.clone()),
             Event::Settings(settings::Op::Copy(path)) => Stop::Copy(path.clone()),
+            Event::Generation(op) => Stop::Generation(*op),
             Event::Preview(z) => Stop::Preview(*z),
             Event::NextError => Stop::NextError,
             Event::Memory(memory::Op::Cancel) | Event::Close => Stop::Keep,
@@ -143,6 +145,7 @@ impl Ring {
                 current,
                 Some(
                     Stop::Clear
+                        | Stop::Generation(generation::Op::Confirm | generation::Op::Revert)
                         | Stop::Discard
                         | Stop::Respond(
                             Response::Discard
@@ -171,6 +174,7 @@ impl Ring {
             Some(Stop::Keep) => Event::Close,
             Some(Stop::Clear) => Event::Memory(memory::Op::Write(slew_editor::memory::Edit::Clear)),
             Some(Stop::Discard) => Event::Pla(pla::Op::Discard),
+            Some(Stop::Generation(op)) => Event::Generation(op),
             Some(Stop::Preview(z)) => Event::Preview(z),
             Some(Stop::Picker(op)) => Event::Picker(op),
             _ => return Step::Ignore,

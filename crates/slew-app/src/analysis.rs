@@ -17,6 +17,14 @@ pub(crate) struct Service {
     jobs: LatestJob<Request, Result<Analysis, Error>>,
 }
 impl Service {
+    pub fn running(&self) -> bool {
+        self.jobs.running()
+    }
+    pub fn queue(&mut self, incoming: Option<Request>) {
+        if let Some(request) = incoming {
+            self.jobs.submit(request);
+        }
+    }
     pub fn active(&self) -> bool {
         !self.jobs.is_idle()
     }
@@ -27,9 +35,7 @@ impl Service {
         pending: impl Fn(u64) -> bool,
         wake: impl FnOnce() + Send + 'static,
     ) -> Option<(u64, Result<Analysis, Error>)> {
-        if let Some(request) = incoming {
-            self.jobs.submit(request);
-        }
+        self.queue(incoming);
         if let Some((request, result)) = self.jobs.poll(|r| pending(r.serial)) {
             let result = result.unwrap_or_else(|_| Err(error("Circuit analysis worker stopped.")));
             return Some((

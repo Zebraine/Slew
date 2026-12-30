@@ -48,7 +48,9 @@ fn worker_analyzes_the_explicit_target_while_a_stateful_parent_is_open() {
     w.request_circuit_analysis(child);
     poll(&mut service, &mut w);
     wait(&mut service, &mut w);
-    // A successful result opens the generator and requests its initial expression.
+    // The source page never requests an expression until it is needed.
+    assert!(w.take_generation_request().is_none());
+    w.show_expressions();
     assert!(w.take_generation_request().is_some());
     assert_eq!(w.active_circuit(), parent);
     assert_eq!(w.project(), &project);

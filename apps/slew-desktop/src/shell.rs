@@ -33,6 +33,7 @@ pub struct Shell {
     pub library_scroll: Option<(&'static str, f32)>,
     pub library_focus: bool,
     pub reset_pointer: bool,
+    focus_rename: bool,
     pub copy: Option<String>,
     pub modal: Option<Modal>,
     pub ports: String,
@@ -105,6 +106,31 @@ impl State {
             p.close_page(&mut self.m);
             self.recenter();
             self.sync(Trigger::Workspace);
+        }
+    }
+    pub fn analysis_effects(&mut self, tx: &mut rune::Tx) {
+        let p = &mut self.panels;
+        if !p.generator.open || p.host.is_some() {
+            return;
+        }
+        if std::mem::take(&mut p.workspace.reset_scroll) {
+            for scope in ["truth", "analysisPane", "expressionPane", "buildPane"] {
+                tx.scroll_to_instant(scope, 0., 0.);
+            }
+        }
+        if let Some((side, i)) = p.workspace.reveal_variable.take() {
+            let (scope, prefix) = match side {
+                generation::Side::Input => ("inputVars", "var"),
+                generation::Side::Output => ("outputVars", "outVar"),
+            };
+            tx.scroll_into_view_in(scope, format!("{prefix}{i}"));
+        }
+        if std::mem::take(&mut self.shell.focus_rename) && p.workspace.rename.is_some() {
+            tx.focus_in_and_reveal("dialog", "renameField", true);
+        }
+        if p.workspace.prompt.is_some() && p.ring.active.is_none() {
+            p.ring.active = Some(Stop::Generation(generation::Op::Cancel));
+            self.shell.initial_focus = Some("cancel".into());
         }
     }
     pub fn present_host(&mut self, h: HostDialog) {
@@ -269,7 +295,15 @@ impl State {
                 }
             }
             Event::Generation(op) => {
-                p.generation_action(op);
+                if p.generation_action(&mut self.m, op) {
+                    p.close_page(&mut self.m);
+                    self.recenter();
+                } else if matches!(op, generation::Op::Rename(_) | generation::Op::Commit(_))
+                    && let Some((side, value)) = p.workspace.rename.clone()
+                {
+                    self.begin(Edit::Panel(Input::Rename(side)), value);
+                    self.shell.focus_rename = true;
+                }
             }
             Event::Memory(op) => {
                 p.memory_action(&mut self.m, op);
@@ -474,6 +508,18 @@ impl State {
                 return true;
             }
         }
+        if p.generator.open && p.host.is_none() && k == "escape" {
+            if p.workspace.prompt.is_some() {
+                p.cancel_prompt();
+                return true;
+            }
+            if (p.generator.section == slew_editor::generation::Section::InputsOutputs
+                && p.workspace.rename.take().is_some())
+                || std::mem::take(&mut p.workspace.choosing)
+            {
+                return true;
+            }
+        }
         let event = if p.trap_buttons() {
             match p.ring.step(k, mods.shift, field) {
                 Step::Focus(s) => {
@@ -541,10 +587,6 @@ impl State {
                         generation::Key::Ignore => return false,
                         generation::Key::Handled => return true,
                         generation::Key::Apply(op) => Event::Generation(op),
-                        generation::Key::Rename(i, v) => {
-                            self.begin(Edit::Panel(Input::Variable(i)), v);
-                            return true;
-                        }
                     }
                 }
                 _ => return false,

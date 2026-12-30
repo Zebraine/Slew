@@ -90,7 +90,12 @@ impl Live {
                 for i in 0..6 {
                     a.add_output(format!("Q{i}")).unwrap();
                 }
-                rt.state.panels.generator.load_analysis(a);
+                rt.state.m.settings.truth_table = true;
+                let g = &mut rt.state.panels.generator;
+                g.analysis = a;
+                g.show_truth_table = true;
+                g.refresh();
+                click(rt, "table");
             }
             20 => key(rt, Key::End),
             21 => key(rt, Key::PageUp),

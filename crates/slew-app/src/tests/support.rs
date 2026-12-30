@@ -59,6 +59,10 @@ impl Draft {
                 .open_for_project(self.model.project(), self.model.settings.truth_table);
         }
     }
+    pub fn show_expressions(&mut self) {
+        self.generator.section = slew_editor::generation::Section::Expressions;
+        self.generator.ensure_expression();
+    }
     pub fn take_generation_request(&mut self) -> Option<slew_editor::generation::Request> {
         self.generator.take_request()
     }

@@ -114,7 +114,9 @@ impl Fields {
     fn input(&self, t: Theme, edit: Edit, value: &str, active: bool) -> El {
         let mut mounted = self.mounted.borrow_mut();
         let field = if let Some(f) = mounted.iter_mut().find(|f| f.edit == edit) {
-            if !active && f.model.text != value {
+            // A lazy table expression can arrive while its field has focus.
+            // The revision guard has already rejected replies superseded by typing.
+            if (!active || edit == Edit::Panel(Input::Expression)) && f.model.text != value {
                 f.model = TextEdit::new(value);
             }
             f
@@ -149,7 +151,7 @@ pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32)
         Edit::Panel(Input::Width) => "Width",
         Edit::Panel(Input::Height) => "Height",
         Edit::Ports => "Search ports",
-        Edit::Panel(Input::Variable(_)) => "Variable name",
+        Edit::Panel(Input::Variable(_) | Input::Rename(_)) => "Variable name",
         Edit::Panel(Input::Path) => "File name or full path",
         Edit::Panel(Input::Location(_) | Input::Directory) => "Path",
         Edit::Panel(Input::Name) => "Circuit name",
@@ -323,6 +325,17 @@ impl State {
             && e.key == Key::Tab
         {
             return self.key(e, true, tx);
+        }
+        if self.edit == Some(Edit::Panel(Input::Expression))
+            && e.key == Key::Enter
+            && (e.mods.ctrl || e.mods.cmd)
+            && self
+                .fields
+                .model(Edit::Panel(Input::Expression))
+                .is_some_and(|m| m.preedit().is_none())
+        {
+            self.submit(tx);
+            return true;
         }
         if self.edit == Some(Edit::Catalogue) && e.key == Key::Down {
             let nav = &mut self.shell.nav;
@@ -557,11 +570,24 @@ impl State {
                 [0.; 2],
             ),
             Edit::Panel(
-                Input::Variable(_) | Input::Address | Input::Word | Input::Path | Input::Directory,
+                Input::Variable(_)
+                | Input::Rename(_)
+                | Input::Address
+                | Input::Word
+                | Input::Path
+                | Input::Directory,
             ) => {
                 self.panel_key("enter", tx.mods());
             }
             _ => {}
+        }
+        if matches!(
+            edit,
+            Edit::Panel(Input::Expression | Input::Variable(_) | Input::Rename(_))
+        ) && self.panels.generator.error.is_some()
+        {
+            self.edit = Some(edit);
+            return;
         }
         self.edit = None;
         tx.blur();

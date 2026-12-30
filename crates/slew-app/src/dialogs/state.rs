@@ -17,12 +17,11 @@ pub struct DialogState {
     pub analysis_snapshot: Option<generation::AnalysisSnapshot>,
     pub generator: Generator,
     pub expressions: Memory,
-    pub computation: Option<generation::CancelFlag>,
+    pub workspace: generation::Workspace,
     pub pla: PlaEditor,
     pub discard: bool,
     pub pla_failed: bool,
     pub grid: grid::Grid,
-    pub rename: bool,
     pub hex: memory::Drafts,
     pub settings: settings::SettingsPage,
     pub scan: u64,
@@ -39,7 +38,8 @@ pub enum Input {
     Height,
     ThemeColor(slew_editor::theme::ColorSlot),
     Number(usize),
-    Variable(bool),
+    Variable(generation::Side),
+    Rename(generation::Side),
     Name,
     Expression,
     Address,
@@ -72,6 +72,7 @@ impl DialogState {
     pub fn reset(&mut self) {
         // Keep serials monotonic across document replacements.
         self.analysis.cancel();
+        self.analysis.provenance = Default::default();
         self.generator.cancel_computation();
         let serial = self.generator.serial;
         *self = Self {
@@ -99,13 +100,9 @@ impl DialogState {
         close
     }
     pub fn cancel_rename(&mut self, field: Input) -> bool {
-        if self.rename
-            && let Input::Variable(input) = field
-        {
-            generation::variable(&mut self.generator, input)
-                .name
-                .clear();
-            self.rename = false;
+        if matches!(field, Input::Rename(_)) {
+            self.workspace.rename = None;
+            self.generator.error = None;
             return true;
         }
         false
@@ -130,13 +127,8 @@ impl DialogState {
                     }
                 }
             }
-            Input::Variable(input) => {
-                generation::variable(&mut self.generator, input).name = text.into()
-            }
-            Input::Name => self.generator.name = text.into(),
-            Input::Expression => {
-                self.generator.draft = text.into();
-                self.generator.error = None;
+            Input::Variable(_) | Input::Rename(_) | Input::Name | Input::Expression => {
+                self.generation_typing(model, field, text)
             }
             Input::Address => self.hex.address = text.into(),
             Input::Last => self.hex.through = text.into(),
@@ -177,7 +169,10 @@ impl DialogState {
     }
 
     pub fn trap_buttons(&self) -> bool {
-        self.host.is_some() || self.discard || self.hex.confirm.is_some()
+        self.host.is_some()
+            || self.discard
+            || self.hex.confirm.is_some()
+            || self.workspace.prompt.is_some()
     }
 
     /// Both rendering and dispatch use the current model, including when
@@ -199,6 +194,10 @@ impl DialogState {
             }
         }
         match event {
+            Event::Generation(op) => self.disabled_reason(*op).is_none(),
+            Event::Shift(i, right) if self.generator.open => {
+                self.table_active() && self.grid.can_shift(*i, *right)
+            }
             Event::Respond(Response::Library(op)) => match &self.host {
                 Some(HostDialog::Libraries(m)) => m.enabled(*op),
                 Some(HostDialog::Plugins(_)) => *op == libraries::Op::Project,
@@ -249,26 +248,11 @@ impl DialogState {
                     state.pla.prepare(e).is_some()
                 }
                 Dialog::Analysis(id) => {
-                    if state.analysis.request(
-                        &e.session.project,
-                        id,
-                        partial,
-                        &state.expressions,
-                        &mut state.generator,
-                    ) {
-                        state
-                            .generator
-                            .open_for_project(&e.session.project, m.settings.truth_table);
-                    } else if state.analysis.error().is_none() {
-                        state.analysis_snapshot =
-                            Some(generation::AnalysisSnapshot::new(&e.session.project))
-                    }
+                    state.open_generation(m, Some(id), partial);
                     true
                 }
                 Dialog::Generator => {
-                    state
-                        .generator
-                        .open_for_project(&e.session.project, m.settings.truth_table);
+                    state.open_generation(m, None, partial);
                     true
                 }
                 _ => true,
@@ -280,8 +264,9 @@ impl DialogState {
         state.page = Some(d);
         state.discard = false;
         state.pla_failed = false;
-        state.grid = Default::default();
-        state.rename = false;
+        if !state.generator.open {
+            state.grid = Default::default();
+        }
         true
     }
     /// Return true when no confirmation keeps this page open.
@@ -302,10 +287,13 @@ impl DialogState {
             Some(Dialog::Memory { .. }) => m.memory.close(&mut m.editor),
             Some(Dialog::Pla { .. }) => state.pla.close(&mut m.editor),
             Some(Dialog::Analysis(_) | Dialog::Generator) => {
-                state.analysis.cancel();
+                if state.generator.stage == slew_editor::generation::Stage::Analyzing {
+                    state.workspace.stopped = true;
+                    state.analysis.cancel();
+                }
                 state.analysis_snapshot = None;
-                state.computation = None;
-                state.generator.cancel_computation();
+                state.workspace.choosing = false;
+                state.cancel_prompt();
                 state.generator.open = false;
             }
             Some(Dialog::Settings) => state.settings.search(""),

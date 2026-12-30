@@ -290,23 +290,44 @@ fn analysis_and_build() {
     );
     w.key(Key::Text("0".into()), Mods::NONE);
     w.click("expressions");
-    w.until(|s| !s.panels.generator.computing);
+    w.until(|s| !s.panels.generator.stage.running());
+    let width = w.rt.presented("outputList").unwrap().0[2];
+    assert!(
+        (180.0..=240.0).contains(&width),
+        "output list width {width}"
+    );
+    w.click("output1");
+    w.until(|s| !s.panels.generator.stage.running());
+    assert_eq!(w.rt.state.panels.generator.output, 1);
+    w.click("output0");
+    w.until(|s| !s.panels.generator.stage.running());
     w.replace("expression", "A ^ B");
     w.key(Key::Enter, parity::PRIMARY);
     assert!(w.rt.state.edit.is_none());
-    w.until(|s| !s.panels.generator.computing);
+    w.until(|s| !s.panels.generator.stage.running());
     w.assert_view("expressions", &["expression", "simplify", "apply"]);
-    assert!(w.rt.state.panels.generator.replace_target);
-    w.click("build");
-    w.until(|s| s.panels.page.is_none() || s.panels.generator.error.is_some());
-    assert!(
-        w.rt.state.panels.page.is_none(),
-        "{:?}",
-        w.rt.state.panels.generator.error
-    );
-    assert_eq!(w.rt.state.m.project().circuits.len(), 1);
-    w.act(A::Dialog(D::Generator));
+    assert!(!w.rt.state.panels.generator.replace_target);
+    let before = w.rt.state.m.project().clone();
+    w.click("buildOptions");
     w.click("replace");
+    assert!(w.rt.state.panels.generator.replace_target);
+    w.click("nand");
+    w.click("build");
+    w.until(|s| s.panels.workspace.prompt.is_some() || s.panels.generator.error.is_some());
+    w.dialog_shell(&["cancel", "confirmReplace"]);
+    assert!(w.rt.presented("impact").is_some());
+    w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("cancel")));
+    w.key(Key::Tab, Mods::NONE);
+    w.key(Key::Enter, Mods::NONE);
+    assert!(w.rt.state.panels.workspace.prompt.is_some());
+    assert_eq!(w.rt.state.m.project(), &before);
+    w.click("confirmReplace");
+    assert!(w.rt.state.panels.page.is_none());
+    assert_eq!(w.rt.state.m.project().circuits.len(), 1);
+    assert_ne!(w.rt.state.m.project(), &before);
+    w.act(A::Command(C::Undo));
+    assert_eq!(w.rt.state.m.project(), &before);
+    w.act(A::Dialog(D::Generator));
     assert!(!w.rt.state.panels.generator.replace_target);
     w.click("build");
     w.until(|s| s.panels.page.is_none() || s.panels.generator.error.is_some());
@@ -331,13 +352,16 @@ fn analysis_and_build() {
     );
     w.click("var1");
     w.key(Key::Function(2), Mods::NONE);
-    assert!(w.rt.state.panels.rename);
-    w.replace("variable", "Base");
+    assert!(w.rt.state.panels.workspace.rename.is_some());
+    w.replace("renameField", "Temporary");
+    w.key(Key::Escape, Mods::NONE);
+    assert_eq!(w.rt.state.panels.generator.analysis.inputs()[1], "B");
+    w.click("rename");
+    w.replace("renameField", "Base");
     w.key(Key::Enter, Mods::NONE);
     assert_eq!(w.rt.state.panels.generator.analysis.inputs()[1], "Base");
-    w.click("outputs");
     w.dialog_shell(&["build"]);
-    w.assert_view("generator", &["variable", "add", "outputs", "build"]);
+    w.assert_view("generator", &["variable", "add", "outputVariable", "build"]);
     w.click("dismiss");
     w.close()
 }
@@ -961,12 +985,13 @@ fn virtual_tables_and_picker() {
     w.key(Key::End, Mods::NONE);
     w.visible_in("matrix", "cell31-0");
     w.click("dismiss");
+    w.rt.state.m.settings.truth_table = true;
     w.act(A::Dialog(D::Generator));
     let mut a = Analysis::default();
     for i in 0..12 {
         a.add_input(format!("A{i}")).unwrap();
     }
-    for i in 0..8 {
+    for i in 0..32 {
         a.add_output(format!("Y{i}")).unwrap();
     }
     assert_eq!(a.rows(), 4096);
@@ -1001,6 +1026,35 @@ fn virtual_tables_and_picker() {
             );
         }
     }
+    for _ in 0..31 {
+        w.key(Key::Right, Mods::NONE);
+    }
+    w.key(Key::End, Mods::NONE);
+    w.visible_in("truth", "value4095-43");
+    assert!(w.rt.presented("value0-43").is_none());
+    for (key, cell) in [
+        ("0", Cell::Zero),
+        ("1", Cell::One),
+        ("X", Cell::DontCare),
+        (" ", Cell::Zero),
+    ] {
+        w.key(Key::Text(key.into()), Mods::NONE);
+        assert_eq!(
+            w.rt.state.panels.generator.analysis.outputs()[31].values()[4095],
+            cell
+        );
+    }
+    w.click("toExpressions");
+    w.dialog_shell(&["cancel", "confirmConvert"]);
+    w.click("cancel");
+    w.click("dismiss");
+    w.rt.state.m.settings.truth_table = false;
+    w.act(A::Dialog(D::Generator));
+    assert!(w.rt.presented("truth").is_none() && w.rt.presented("hiddenReason").is_some());
+    assert_eq!(
+        w.rt.state.panels.generator.analysis.outputs()[31].values()[4095],
+        Cell::Zero
+    );
     w.click("dismiss");
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
         "target/fixtures/deep-{}/a/b/c/d/e/f/g/h/i/j/k",
@@ -1320,3 +1374,88 @@ fn guarded_dialog_keys() {
 }
 
 mod native;
+
+#[test]
+fn analysis_sections_localize_and_fit_at_all_workspace_scales() {
+    use slew_editor::{Language, UiScale};
+    let mut w = TestWindow::new(0);
+    for language in Language::ALL {
+        for (size, ui_scale) in [
+            ((720., 480.), UiScale::P150),
+            ((1280., 800.), UiScale::P100),
+            ((1600., 1000.), UiScale::P80),
+        ] {
+            w.rt.update(|s, _| {
+                s.m.apply_settings(slew_editor::Settings {
+                    language,
+                    ui_scale,
+                    reduce_motion: true,
+                    truth_table: true,
+                    ..Default::default()
+                })
+            });
+            w.rt.set_viewport(size, 1.);
+            w.frame(None);
+            w.act(A::Dialog(D::Generator));
+            for (section, anchor) in [
+                ("inputs", "inputVars"),
+                ("source", "target"),
+                ("buildOptions", "generatedName"),
+                ("expressions", "expressionPane"),
+                ("table", "truth"),
+            ] {
+                if w.rt.presented("sectionChooser").is_some() {
+                    w.click("sectionChooser");
+                    w.reveal("sections", section);
+                }
+                w.click(section);
+                if section == "table" && w.rt.presented("convert").is_some() {
+                    w.click("convert");
+                    w.until(|s| !s.panels.generator.stage.running());
+                }
+                if section == "source" {
+                    w.dialog_shell(&["analyze"])
+                } else {
+                    w.dialog_shell(&["build"])
+                }
+                assert!(
+                    w.rt.a11y_json()
+                        .contains(language.translate("Combinational analysis"))
+                );
+                let [x, y, width, height] = w.rt.presented("dialog").unwrap().0;
+                for key in [
+                    anchor,
+                    "summary",
+                    "analysisTabs",
+                    "destination",
+                    "footerActions",
+                ] {
+                    let [left, top, wide, tall] =
+                        w.rt.presented(key)
+                            .unwrap_or_else(|| panic!("missing {key} {size:?}"))
+                            .0;
+                    assert!(
+                        left >= x
+                            && top >= y
+                            && left + wide <= x + width + 0.5
+                            && top + tall <= y + height + 0.5
+                            && tall > 10.,
+                        "{section} {key} {size:?} {language:?} {:?}",
+                        [left, top, wide, tall]
+                    );
+                }
+                if section == "inputs" {
+                    for key in ["add", "rename", "moveUp", "moveDown", "remove"] {
+                        w.compact_dialog_action(key);
+                    }
+                }
+                if section == "table" {
+                    w.visible_in("truth", "value0-2");
+                    w.compact_dialog_action("toExpressions");
+                }
+            }
+            w.click("dismiss");
+        }
+    }
+    w.close();
+}

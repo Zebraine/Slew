@@ -37,5 +37,6 @@ fn only_live_requests_load_the_generator_and_failures_preserve_drafts() {
     assert!(controller.request(&project, empty, false, &memory, &mut generator));
     assert!(!controller.open());
     assert_eq!(generator.target.unwrap().id(), empty);
-    assert!(generator.replace_target);
+    assert!(!generator.replace_target);
+    assert!(controller.provenance == Provenance::Empty);
 }

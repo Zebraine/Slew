@@ -382,6 +382,12 @@ impl DesktopSession {
         if self.closed() || request.is_none() && !self.analysis.active() {
             return None;
         }
+        // Analysis and synthesis share one worker slot. A stopped job must
+        // finish draining before the other queue can launch its replacement.
+        if self.generation.running() {
+            self.analysis.queue(request.map(Into::into));
+            return None;
+        }
         self.analysis.update(
             model.project(),
             request.map(Into::into),
@@ -396,6 +402,11 @@ impl DesktopSession {
         pending: impl Fn(u64) -> bool,
     ) -> Option<(u64, Result<Reply, Error>)> {
         if self.closed() || request.is_none() && !self.generation.active() {
+            return None;
+        }
+        if self.analysis.running() {
+            self.generation
+                .queue(request.map(|task| generation::Request::new(model, task)));
             return None;
         }
         self.generation
