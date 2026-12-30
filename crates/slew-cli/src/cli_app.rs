@@ -64,8 +64,8 @@ pub fn app() -> Command {
         SDK and stub exports print source unless given --output.\n\
         Use <command> --help for options and examples.",
         "Examples\n  \
-        slew-cli inspect metrics examples/cli/counter.lrs\n  \
-        slew-cli sim run examples/cli/counter.lrs --ticks 6 --watch '[3]'\n  \
+        slew-cli inspect metrics examples/counter.lrs\n  \
+        slew-cli sim run examples/counter.lrs --ticks 6 --watch '[3]'\n  \
         slew-cli run build.py -- --verify",
     ))
     .bin_name("slew-cli")
@@ -178,7 +178,7 @@ pub fn app() -> Command {
             Choose route_mode (guided or direct) and corner (auto, hv or vh).\n\
             Read committed signal bits with simulation_explain.\n\
             Close stdin to drain outstanding requests and end all sessions.",
-            "Example\n  echo '{\"protocol\":2,\"tool\":\"project_open\",\"arguments\":{\"path\":\"examples/cli/counter.lrs\"}}' | slew-cli serve",
+            "Example\n  echo '{\"protocol\":2,\"tool\":\"project_open\",\"arguments\":{\"path\":\"examples/counter.lrs\"}}' | slew-cli serve",
         )
         .arg(option("protocol", "VERSION", "Assert protocol 2 at launch. Each line still requires protocol.").value_parser(["2"]))
         .arg(jobs().default_value("1")),
@@ -417,7 +417,7 @@ fn inspect() -> Command {
         "Inspect files, circuits and component definitions",
         "Read project data or component schemas without opening a persistent session.",
         "Examples\n  \
-        slew-cli inspect check examples/cli/counter.lrs\n  \
+        slew-cli inspect check examples/counter.lrs\n  \
         slew-cli inspect geometry --kind Pin --facing west\n  \
         slew-cli inspect catalog --wasm plugins/course/course.wasm",
     ))
@@ -426,7 +426,7 @@ fn inspect() -> Command {
             "file",
             "Decode native project metadata and contents",
             "Read a binary .lrs file as diagnostic JSON, including circuits and plugin dependencies.",
-            "Example\n  slew-cli inspect file examples/cli/counter.lrs --output counter.json",
+            "Example\n  slew-cli inspect file examples/counter.lrs --output counter.json",
         )
         .arg(path("FILE", "Native .lrs project"))
         .arg(output("JSON")),
@@ -437,7 +437,7 @@ fn inspect() -> Command {
             "Find electrical, hierarchy and plugin problems",
             "Check wiring, circuit hierarchy, combinational feedback and Wasm dependencies.\n\
             Read data.ok and the diagnostics to identify circuit errors.",
-            "Example\n  slew-cli inspect check examples/cli/register-file.lrs --scope hierarchy --detail all",
+            "Example\n  slew-cli inspect check examples/register-file.lrs --scope hierarchy --detail all",
         )
         .arg(option("scope", "SCOPE", "Check definitions separately or follow instances from --circuit (hierarchy defaults to main)")
             .value_parser(["definition", "hierarchy"]).default_value("definition"))
@@ -453,7 +453,7 @@ fn inspect() -> Command {
             "netlist",
             "Trace logical nets, ports and hierarchy",
             "List logical connections, splitter bit aliases, clocks and circuit hierarchy.",
-            "Example\n  slew-cli inspect netlist examples/cli/adder.lrs",
+            "Example\n  slew-cli inspect netlist examples/adder.lrs",
         )
         .arg(flag("include-bits", "List splitter bit aliases"))
         .arg(flag(
@@ -466,7 +466,7 @@ fn inspect() -> Command {
             "Report wire counts, Manhattan lengths, crossings, tunnels and longest nets.\n\
             Locate overlaps, wire collisions, dangling ends, open ports and crossings.\n\
             Omit --circuit to measure all circuit definitions.",
-            "Example\n  slew-cli inspect metrics examples/cli/counter.lrs --circuit Counter",
+            "Example\n  slew-cli inspect metrics examples/counter.lrs --circuit Counter",
         )
         .arg(
             option("labels", "MODE", "Inspect label collisions using estimates or host fonts")
@@ -508,7 +508,7 @@ fn inspect() -> Command {
             "Examples\n  \
             slew-cli inspect geometry --kind 'AND Gate' --props '{\"inputs\":5,\"size\":\"Wide\"}'\n  \
             slew-cli inspect geometry --wasm plugins/input/input.wasm --tool keyboard\n  \
-            slew-cli inspect geometry --project examples/cli/counter.lrs --circuit Counter --facing north",
+            slew-cli inspect geometry --project examples/counter.lrs --circuit Counter --facing north",
         )
         .group(ArgGroup::new("component").args(["kind", "wasm", "project"]).required(true))
         .arg(option("labels", "MODE", "Use estimates (default) or measure ink using host fonts").value_parser(["estimated", "measured"]))
@@ -531,7 +531,7 @@ fn render() -> Command {
         Fit the circuit inside the requested pixel dimensions, or set a fixed zoom.\n\
         Use --ticks 0 to capture the initial simulation state.",
         "Examples\n  \
-        slew-cli render examples/cli/counter.lrs --ticks 6 --output counter.png\n  \
+        slew-cli render examples/counter.lrs --ticks 6 --output counter.png\n  \
         slew-cli render board.lrs --circuit ALU --appearance --theme dark --output alu.png\n  \
         slew-cli render board.lrs --focus '{\"diagnostics\":true}' --overlays '{\"layout\":[\"unconnected_ports\"]}' --output ports.png",
     )
@@ -623,7 +623,7 @@ fn sim() -> Command {
         "Run a fresh simulation from a project or a JSON test specification. Use serve for\n\
         interactive state, checkpoints and forks.",
         "Examples\n  \
-        slew-cli sim run examples/cli/counter.lrs --ticks 6\n  \
+        slew-cli sim run examples/counter.lrs --ticks 6\n  \
         slew-cli sim test suite.json --jobs 4",
     ))
     .subcommand(
@@ -633,8 +633,8 @@ fn sim() -> Command {
             "Open a fresh simulation and stop at a tick limit or a matching condition.\n\
             Return counters, stop reason and selected signals. JSON options take inline values.",
             "Examples\n  \
-            slew-cli sim run examples/cli/counter.lrs --ticks 6 --watch '[3]' --sample-every 1\n  \
-            slew-cli sim run examples/cli/counter.lrs --ticks 16 --until '{\"target\":3,\"op\":\"eq\",\"value\":3}'",
+            slew-cli sim run examples/counter.lrs --ticks 6 --watch '[3]' --sample-every 1\n  \
+            slew-cli sim run examples/counter.lrs --ticks 16 --until '{\"target\":3,\"op\":\"eq\",\"value\":3}'",
         )
         .arg(path("FILE", "Project to simulate"))
         .arg(circuit("circuit"))
@@ -699,7 +699,7 @@ fn sim() -> Command {
             "Sweep binary inputs or supply explicit vectors. The evaluation budget defaults to\n\
             --max-rows for all rows and 262144 for abnormal rows.",
             "Example\n  \
-            slew-cli sim truth-table examples/cli/adder.lrs --strategy vectors --vectors '[{\"A\":5,\"B\":3}]'",
+            slew-cli sim truth-table examples/adder.lrs --strategy vectors --vectors '[{\"A\":5,\"B\":3}]'",
         )
         .arg(path("FILE", "Combinational project"))
         .arg(circuit("circuit"))

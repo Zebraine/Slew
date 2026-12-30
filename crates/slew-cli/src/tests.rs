@@ -323,28 +323,32 @@ fn snapshots_and_settled_signals_share_ids_and_never_write_the_source() {
 fn course_modules_are_loaded_only_from_recorded_and_matching_paths() {
     use std::{fs, path::Path};
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let real = repo.join("examples/course/single-cycle.lrs");
-    let archive = repo.join("examples/course/circ/single-cycle.circ");
+    let real = repo.join("examples/single-cycle.lrs");
+    // A public local board can still be exported with the old plugin identity.
+    let register = fs::read(repo.join("examples/register-file.lrs")).unwrap();
+    let mut local = slew_file::parse_native(&register).unwrap();
     let mut file = slew_file::parse_native(&fs::read(&real).unwrap()).unwrap();
     let temp = Temp::new();
     let legacy = temp.0.join("export.circ");
-    file.plugin_sources[0].path = "course.wasm".into();
+    local.plugin_sources[0].path = "course.wasm".into();
     fs::copy(
         repo.join("plugins/course/course.wasm"),
         temp.0.join("course.wasm"),
     )
     .unwrap();
-    fs::write(
-        &legacy,
-        slew_file::ProjectFormat::Circ.export(&file).unwrap(),
-    )
-    .unwrap();
+    let xml = slew_file::ProjectFormat::Circ.export(&local).unwrap();
+    fs::write(&legacy, &xml).unwrap();
+    let archive = temp.0.join("old-identity.circ");
+    let old = String::from_utf8(xml)
+        .unwrap()
+        .replace("org.slew.course", "org.logisim-rs.course");
+    fs::write(&archive, old).unwrap();
     let altered = temp.0.join("copy.lrs");
     fs::write(temp.0.join("wrong.wasm"), slew_plugin_fixtures::keyboard()).unwrap();
     for (path, substitute, expected) in [
         (&real, None, "loaded"),
         (&legacy, None, "loaded"),
-        // The archived XML records a different plugin identity at the same module path.
+        // The legacy XML records a different plugin identity at the same module path.
         (&archive, None, "missing"),
         (&altered, Some("missing.wasm"), "missing"),
         (&altered, Some("wrong.wasm"), "missing"),

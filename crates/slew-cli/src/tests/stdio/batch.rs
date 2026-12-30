@@ -307,7 +307,7 @@ fn serial_and_parallel_servers_share_one_budget_across_session_workers() {
         let mut call = |tool: &str, args: Value| client.tool(tool, args);
         let huge = call(
             "project_open",
-            json!({"path":base.join("course/pipeline-interrupt.lrs")}),
+            json!({"path":base.join("pipeline-interrupt.lrs")}),
         );
         assert_eq!(huge["error"]["code"], "memory_limit");
         assert_eq!(huge["error"]["details"]["category"], "cache");

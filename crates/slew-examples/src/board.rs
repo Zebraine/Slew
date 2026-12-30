@@ -177,7 +177,7 @@ pub fn generate(input: &Plugin, display: &Plugin, words: &[u32]) -> Result<Proje
         project.plugin_sources.push(plugin::PluginSource {
             plugin: plugin.manifest().id.clone(),
             version: plugin.manifest().version.clone(),
-            path: format!("../../plugins/{name}/{name}.wasm"),
+            path: format!("../plugins/{name}/{name}.wasm"),
             fallback: String::new(),
         });
     }

@@ -646,7 +646,7 @@ impl TestWindow {
                 .label,
             old
         );
-        self.rt.pointer_down(x - 60., y - 60.);
+        self.rt.pointer_down(x - 100., y - 90.);
         self.rt.pointer_move(x + 50., y + 40.);
         self.frame(None);
         assert!(self.rt.state.m.editor.marquee().is_some());
@@ -788,13 +788,13 @@ pub fn run(measure: bool) {
                     .project()
                     .circuits
                     .iter()
-                    .find(|c| c.id != active)
+                    .find(|c| c.id != active && !c.is_read_only())
                     .unwrap()
                     .id;
             for id in [other, active] {
                 let generation = w.canvas.generation;
                 let revision = w.rt.state.session.snapshot_revision();
-                w.click(&format!("circuit{id}"));
+                w.reveal_and_click(&format!("circuit{id}"));
                 w.click(&format!("circuit{id}"));
                 w.until(|s| s.revision > revision && !s.m.editor.simulation.view.awaiting_snapshot);
                 assert_eq!(w.rt.state.revision, w.rt.state.session.snapshot_revision());

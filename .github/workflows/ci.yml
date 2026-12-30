@@ -70,7 +70,7 @@ jobs:
           cargo run -p slew --locked --offline -- --print-plugin-runtime |
             jq -e '. == {"abi":5,"private_disk_cache":true}'
       - name: Verify programmable G16 circuits with synced plugins
-        run: cargo run --release --locked --offline -p slew-examples --bin cpu-tool -- check examples/game
+        run: cargo run --release --locked --offline -p slew-examples --bin cpu-tool -- check examples
 
   native:
     if: ${{ github.event_name != 'workflow_call' || inputs.run_native }}

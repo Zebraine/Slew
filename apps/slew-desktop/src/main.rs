@@ -35,15 +35,11 @@ const SIZE: (f32, f32) = (1440., 900.);
 const PREVIEW_SLOT: u32 = 124;
 const SLOT: u32 = 123;
 #[cfg(any(test, feature = "verify"))]
-const EXAMPLES: [&str; 3] = [
-    "counter.lrs",
-    "pipeline-interrupt/pipeline-interrupt.lrs",
-    "lumenOS/lumen_soc.lrs",
-];
+const EXAMPLES: [&str; 3] = ["counter.lrs", "pipeline-interrupt.lrs", "lumen_soc.lrs"];
 #[cfg(any(test, feature = "verify"))]
 fn example(i: usize) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples/cli")
+        .join("../../examples")
         .join(EXAMPLES[i])
         .canonicalize()
         .unwrap()

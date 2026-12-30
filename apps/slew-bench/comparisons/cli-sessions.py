@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
-PROJECT = Path("examples/course/single-cycle.lrs")
+PROJECT = Path("examples/single-cycle.lrs")
 PLUGIN = Path("plugins/course/course.wasm")
 TIMEOUT = 30
 

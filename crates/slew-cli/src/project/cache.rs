@@ -267,7 +267,7 @@ mod tests {
     #[test]
     fn opens_and_isolated_tests_share_the_same_compilation() {
         let mut service = Service::default();
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/counter.lrs");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/counter.lrs");
         let mut sessions = vec![];
         for _ in 0..2 {
             let opened = service

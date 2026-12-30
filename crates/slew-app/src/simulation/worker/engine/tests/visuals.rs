@@ -114,10 +114,10 @@ fn compare(file: &str, ticks: usize, stride: usize, audio_count: usize, rasters:
 
 #[test]
 fn course_pipeline_matches_eager_across_snapshots() {
-    compare("course/pipeline-interrupt.lrs", 256, 17, 0, 0);
+    compare("pipeline-interrupt.lrs", 256, 17, 0, 0);
 }
 
 #[test]
 fn lumenos_greeter_matches_eager_including_boot_audio_and_both_rasters() {
-    compare("cli/lumenOS/lumen_soc.lrs", 12_000, 251, 3, 2);
+    compare("lumen_soc.lrs", 12_000, 251, 3, 2);
 }

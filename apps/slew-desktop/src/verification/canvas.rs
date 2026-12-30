@@ -231,7 +231,7 @@ impl TestWindow {
 fn dense_canvas_reuses_bodies_and_invalidates_changed_ink() {
     use std::rc::Rc;
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../examples/course/pipeline-interrupt.lrs")
+        .join("../../examples/pipeline-interrupt.lrs")
         .canonicalize()
         .unwrap();
     let mut w = TestWindow::open(path);
@@ -354,7 +354,7 @@ fn embedded_counter_and_selection() {
     w.rt.pointer_up(x, y);
     w.frame(None);
     assert!(w.rt.state.m.editor.session.selection.contains(&id));
-    w.rt.pointer_down(x - 60., y - 60.);
+    w.rt.pointer_down(x - 100., y - 90.);
     w.rt.pointer_move(x + 50., y + 40.);
     w.changed_effect();
     assert!(w.rt.state.m.editor.marquee().is_some());
@@ -383,9 +383,12 @@ fn embedded_counter_and_selection() {
 #[test]
 fn embedded_pipeline_and_appearance() {
     let mut w = TestWindow::new(1);
-    bench::zoom(&mut w.rt.state, 0.25);
+    bench::zoom(&mut w.rt.state, 0.5);
     w.changed_effect();
     w.compare_canvas("pipeline", 97., 1.);
+    // Edit the source symbol directly, since the pipeline snapshot is read-only.
+    w.close();
+    let mut w = TestWindow::open(example(0).with_file_name("library").join("course-core.lrs"));
     let id = w.rt.state.m.project().named("◆ALU").unwrap().id;
     w.act(Action::Open(id, true));
     w.until(|s| s.art() && !s.fit);
@@ -415,6 +418,12 @@ fn embedded_lumen_greeter() {
             .values()
             .any(|r| r.width == 480 && r.pixels.as_chunks::<4>().0.iter().any(|p| p[0] > 128))
     );
+    // Center both live peripherals at an integral device pixel scale.
+    let s = &mut w.rt.state;
+    s.view.camera.zoom = 1.;
+    let center = s.view.screen(slew_core::Point::new(2320, 640));
+    s.view.camera.pan(s.view.rect.center() - center);
+    w.changed_effect();
     let picture = w.canvas.picture.as_ref().unwrap();
     for width in [160, 480] {
         assert!(picture.ops.iter().any(|op| {

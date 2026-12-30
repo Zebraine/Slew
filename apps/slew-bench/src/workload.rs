@@ -93,9 +93,9 @@ impl Fixture {
             "deep" => deep(&mut project.main_circuit_mut().circuit),
             "single-cycle" | "plugin" => {
                 let path = root.join(if name == "plugin" {
-                    "examples/cli/register-file.lrs"
+                    "examples/register-file.lrs"
                 } else {
-                    "examples/course/single-cycle.lrs"
+                    "examples/single-cycle.lrs"
                 });
                 #[cfg(feature = "plugin-metrics")]
                 let read = slew_plugin::metrics::timer("project_read");

@@ -1336,7 +1336,7 @@ with sdk.managed() as ctx, ctx.client.create("logic.lrs", main="Top", id_seed="l
 fn render_cli_accepts_structured_focus_and_overlays() {
     let fixture = Fixture::new();
     fs::copy(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/counter.lrs"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/counter.lrs"),
         fixture.0.join("counter.lrs"),
     )
     .unwrap();
@@ -1390,7 +1390,7 @@ fn render_cli_accepts_structured_focus_and_overlays() {
 fn render_unsaved_instance_and_live_ticks_without_mutating_the_session() {
     let fixture = Fixture::new();
     fs::copy(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/counter.lrs"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/counter.lrs"),
         fixture.0.join("counter.lrs"),
     )
     .unwrap();
@@ -1474,7 +1474,7 @@ fn w3_policy_and_typed_edits_round_trip_through_managed_sdk() {
     )
     .unwrap();
     fs::copy(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/counter.lrs"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/counter.lrs"),
         fixture.0.join("counter.lrs"),
     )
     .unwrap();
@@ -1621,7 +1621,7 @@ with s.managed() as ctx,ctx.client.open("counter.lrs") as project:
 fn a6_cli_and_managed_sdk_project_the_same_edge_table() {
     let fixture = Fixture::new();
     fs::copy(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/counter.lrs"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/counter.lrs"),
         fixture.0.join("counter.lrs"),
     )
     .unwrap();
@@ -1750,7 +1750,7 @@ with s.managed() as ctx,ctx.client.create("review.lrs") as p:
 fn w10_managed_sdk_preflights_and_preserves_live_history() {
     let fixture = Fixture::new();
     fs::copy(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/adder.lrs"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/adder.lrs"),
         fixture.0.join("adder.lrs"),
     )
     .unwrap();

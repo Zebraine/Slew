@@ -74,7 +74,7 @@ fn select_an_independent_root_and_keep_it_on_reopen() {
 
 #[test]
 fn logical_nets_expose_scoped_ports_tunnels_and_splitter_aliases() {
-    let mut s = session(include_bytes!("../../../../../examples/cli/adder.lrs"));
+    let mut s = session(include_bytes!("../../../../../examples/adder.lrs"));
     let saved = s.state();
     let netlist = s.call("project_netlist", json!({})).unwrap();
     let first = &netlist["circuits"][0]["nets"][0];
@@ -276,7 +276,7 @@ fn isolated_suites_bound_work_and_preserve_failure_context_across_reset() {
     assert_eq!(s.state(), initial);
 }
 
-const COUNTER: &[u8] = include_bytes!("../../../../../examples/cli/counter.lrs");
+const COUNTER: &[u8] = include_bytes!("../../../../../examples/counter.lrs");
 
 #[test]
 fn run_matches_individual_ticks() {

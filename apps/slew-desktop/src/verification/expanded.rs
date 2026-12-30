@@ -669,7 +669,7 @@ fn catalogue_and_prompts() {
 
 #[test]
 fn alu_appearance() {
-    let mut w = TestWindow::new(1);
+    let mut w = TestWindow::open(example(0).with_file_name("library").join("course-core.lrs"));
     let id = w.rt.state.m.project().named("◆ALU").unwrap().id;
     w.reveal_and_click(&format!("circuit{id}"));
     w.click(&format!("circuit{id}"));

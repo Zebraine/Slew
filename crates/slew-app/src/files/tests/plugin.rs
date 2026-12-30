@@ -106,11 +106,11 @@ fn browse_cancel_keeps_resolution_and_new_clears_old_catalogue() {
 fn reopening_a_project_checks_the_module_at_its_recorded_path() {
     let temp = Temp::new();
     let (mut document, wasm) = fixture("test.reopen", 1);
-    document.plugin_sources[0].path = "../../modules/logic.wasm".into();
+    document.plugin_sources[0].path = "../modules/logic.wasm".into();
     slew_file::native::IdentityAssignments::default()
         .complete(&mut document)
         .unwrap();
-    let project = temp.path("examples/cli/project.lrs");
+    let project = temp.path("examples/project.lrs");
     let source = temp.path("modules/logic.wasm");
     fs::create_dir_all(project.parent().unwrap()).unwrap();
     fs::create_dir_all(source.parent().unwrap()).unwrap();

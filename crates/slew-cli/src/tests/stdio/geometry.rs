@@ -416,7 +416,7 @@ fn geometry_reads_current_default_and_custom_subcircuit_interfaces() {
         &after["circuits"][0]["components"][0],
     );
     cli.finish();
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/counter.lrs");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/counter.lrs");
     let result = command(&[
         "inspect",
         "geometry",

@@ -241,7 +241,7 @@ fn serve_requires_request_objects_and_recovers_from_errors() {
 
 #[test]
 fn stateless_simulation_stops_and_records_the_matching_tick() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/counter.lrs");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/counter.lrs");
     let data = command(&[
         "sim",
         "run",

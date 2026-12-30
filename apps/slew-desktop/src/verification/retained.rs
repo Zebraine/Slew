@@ -208,14 +208,7 @@ impl TestWindow {
 }
 
 fn pipeline() -> TestWindow {
-    let mut w = TestWindow::open(
-        example(0)
-            .parent()
-            .unwrap()
-            .join("../course/pipeline-interrupt.lrs")
-            .canonicalize()
-            .unwrap(),
-    );
+    let mut w = TestWindow::open(example(1));
     w.live_canvas();
     w
 }
@@ -353,13 +346,12 @@ fn retained_counter_and_invalidation() {
         s.m.editor.display.highlight_net = true;
         s.m.editor.display.show_wire_values = true;
     });
-    // The probe can cover the badge. Its text must still be submitted
-    // underneath the body in document order.
+    // Both four-bit bus segments are long enough to display a value at this zoom.
     let labelled = w.canvas.frame.textures.len();
     w.invalidate_canvas("bus badges", |s| {
         s.m.editor.display.show_wire_values = false
     });
-    assert_eq!(labelled, w.canvas.frame.textures.len() + 1);
+    assert_eq!(labelled, w.canvas.frame.textures.len() + 2);
     w.invalidate_canvas("bus and markers", |s| {
         s.m.editor.display.show_wire_values = true;
         s.m.editor.display.show_connection_markers = false;

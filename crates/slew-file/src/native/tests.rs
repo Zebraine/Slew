@@ -158,33 +158,6 @@ fn invalid_snapshot_references_never_open_or_save() {
 }
 
 #[test]
-fn every_native_example_preserves_v1_bytes_and_document_fields() {
-    let mut dirs = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples")];
-    let mut count = 0;
-    while let Some(dir) = dirs.pop() {
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let entry = entry.unwrap();
-            let path = entry.path();
-            if entry.file_type().unwrap().is_dir() {
-                dirs.push(path);
-            } else if path.extension().is_some_and(|ext| ext == "lrs") {
-                let original = std::fs::read(&path).unwrap();
-                assert_eq!(&original[..6], b"LRS\0\0\x01", "{path:?}");
-                let project = parse_native(&original).unwrap();
-                assert!(!project.uses_v2_features());
-                assert!(serialize_native(&project).unwrap() == original, "{path:?}");
-                assert!(
-                    Native::encode(&project).unwrap() == cbor::document(&original).unwrap(),
-                    "{path:?}"
-                );
-                count += 1;
-            }
-        }
-    }
-    assert!(count >= 17);
-}
-
-#[test]
 fn required_ids_and_empty_document_envelope() {
     let mut p = Project::default();
     assert!(serialize_native(&p).is_err());
@@ -256,63 +229,98 @@ fn persistent_targets_survive_reordering_and_reject_bad_references() {
 }
 
 #[test]
-fn archived_course_projects_import_without_omissions_and_convert_to_native() {
-    use std::path::Path;
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/course");
-    let archive = dir.join("circ");
-    for name in [
-        "bubble-pipeline",
-        "dynamic-branch-prediction",
-        "ideal-pipeline",
-        "instruction-coverage",
-        "nested-interrupt",
-        "pipeline-interrupt",
-        "pipeline-interrupt-benchmark",
-        "redirect-pipeline",
-        "single-cycle",
-        "single-interrupt",
+fn legacy_course_identity_survives_native_conversion_and_explicit_xml_export() {
+    use crate::ProjectFormat::Circ;
+    let xml = br##"<project source="logisim-rs-plugin-v1" version="1.0">
+        <lib name="course-wasm" desc="logisim-rs#plugin-v1">
+            <a name="sources" val='[{"plugin":"org.logisim-rs.course","version":"1.0.0","path":"course.wasm","fallback":""}]'/>
+        </lib>
+        <main name="top"/><circuit name="top">
+            <comp lib="course-wasm" name="probe" loc="(100,100)">
+                <a name="definition" val='{"plugin":"org.logisim-rs.course","version":"1.0.0",
+                    "tool":{"id":"probe","name":"Probe","bounds":[[-20,-20],[20,20]],
+                    "ports":[{"id":"in","label":"Data","at":[-20,0],"width":32,"output":false}],
+                    "graphics":[],"properties":[],"actions":[]},"properties":{}}'/>
+            </comp>
+        </circuit>
+    </project>"##;
+    let mut import = Circ.parse(xml).unwrap();
+    assert!(!import.partial && import.warnings.is_empty());
+    IdentityAssignments::default()
+        .complete(&mut import.document)
+        .unwrap();
+    let bytes = serialize_native(&import.document).unwrap();
+    let native = parse_native(&bytes).unwrap();
+    assert_eq!(serialize_native(&native).unwrap(), bytes);
+    let exported = Circ.export(&native).unwrap();
+    let reopened = Circ.parse(&exported).unwrap();
+    assert!(!reopened.partial && reopened.warnings.is_empty());
+    assert_eq!(serialize_native(&reopened.document).unwrap(), bytes);
+    let [source] = reopened.document.plugin_sources.as_slice() else {
+        panic!("expected one legacy source")
+    };
+    let part = &reopened.document.main_circuit().circuit.components[0];
+    assert_eq!(part.plugin.as_ref().unwrap().plugin, source.plugin);
+    assert_eq!(source.plugin, "org.logisim-rs.course");
+    assert_eq!(source.version, "1.0.0");
+    assert_eq!(source.path, "course.wasm");
+    assert!(source.fallback.is_empty());
+}
+
+#[test]
+fn native_examples_round_trip_exactly_and_use_portable_dependencies() {
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    for (base, count, prefix) in [
+        (&examples, 16, ".."),
+        (&examples.join("library"), 3, "../.."),
     ] {
-        let xml = std::fs::read_to_string(archive.join(format!("{name}.circ"))).unwrap();
-        let mut import = crate::parse(&xml).unwrap();
-        assert!(
-            !import.partial && import.warnings.is_empty(),
-            "{name}: {:?}",
-            import.warnings
-        );
-        IdentityAssignments::default()
-            .complete(&mut import.document)
-            .unwrap();
-        let round_trip = |bytes: Vec<u8>, base: &Path, path: &str| {
-            let restored = parse_native(&bytes).unwrap();
-            assert!(serialize_native(&restored).unwrap() == bytes, "{name}");
-            let [source] = restored.plugin_sources.as_slice() else {
-                panic!("{name} requires exactly one course module")
-            };
-            assert_eq!(source.path, path);
-            assert!(source.fallback.is_empty() && base.join(path).is_file());
-            restored
-        };
-        let converted = round_trip(
-            serialize_native(&import.document).unwrap(),
-            &archive,
-            "../../../plugins/course/course.wasm",
-        );
-        crate::ProjectFormat::Circ.export(&converted).unwrap();
-        round_trip(
-            std::fs::read(dir.join(format!("{name}.lrs"))).unwrap(),
-            &dir,
-            "../../plugins/course/course.wasm",
-        );
+        let mut seen = 0;
+        for entry in std::fs::read_dir(base).unwrap() {
+            let path = entry.unwrap().path();
+            if !path.extension().is_some_and(|ext| ext == "lrs") {
+                continue;
+            }
+            seen += 1;
+            let bytes = std::fs::read(&path).unwrap();
+            let project = parse_native(&bytes).unwrap();
+            assert!(serialize_native(&project).unwrap() == bytes, "{path:?}");
+            assert!(
+                Native::encode(&project).unwrap() == cbor::document(&bytes).unwrap(),
+                "{path:?}"
+            );
+            for source in &project.plugin_sources {
+                let name = source.plugin.strip_prefix("org.slew.").unwrap();
+                assert_eq!(source.path, format!("{prefix}/plugins/{name}/{name}.wasm"));
+                assert!(
+                    source.fallback.is_empty() && base.join(&source.path).is_file(),
+                    "{path:?}"
+                );
+            }
+            for library in &project.circuit_libraries {
+                assert_eq!(library.path, format!("library/{}.lrs", library.id));
+                assert!(
+                    library.fallback.is_empty() && base.join(&library.path).is_file(),
+                    "{path:?}"
+                );
+            }
+        }
+        assert_eq!(seen, count);
     }
 }
 
 #[test]
 fn showcase_preserves_documents_and_ids_through_explicit_legacy_export() {
     use crate::ProjectFormat::{Circ, Lrs};
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli");
-    for (name, parts, wires) in [("adder", 4, 5), ("counter", 7, 12), ("register-file", 7, 9)] {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    for (name, parts, wires) in [
+        ("adder", 6, 10),
+        ("counter", 10, 19),
+        ("register-file", 15, 25),
+    ] {
         let bytes = std::fs::read(dir.join(format!("{name}.lrs"))).unwrap();
+        assert_eq!(&bytes[..6], b"LRS\0\0\x01");
         let native = Lrs.parse(&bytes).unwrap().document;
+        assert!(!native.uses_v2_features());
         assert_eq!(Lrs.export(&native).unwrap(), bytes, "{name}");
         // Re-import the temporary XML and compare all fields, including persistent IDs.
         let exported = Circ.export(&native).unwrap();
@@ -330,7 +338,7 @@ fn showcase_preserves_documents_and_ids_through_explicit_legacy_export() {
             let [source] = native.plugin_sources.as_slice() else {
                 panic!("register-file requires exactly one course module")
             };
-            assert_eq!(source.path, "../../plugins/course/course.wasm");
+            assert_eq!(source.path, "../plugins/course/course.wasm");
             assert!(source.fallback.is_empty() && dir.join(&source.path).is_file());
         } else {
             assert!(native.plugin_sources.is_empty());

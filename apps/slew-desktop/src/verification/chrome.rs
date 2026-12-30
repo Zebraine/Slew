@@ -831,7 +831,7 @@ fn place_circuit_and_plugin_without_opening_the_source() {
         .project()
         .circuits
         .iter()
-        .find(|c| m.project().can_instantiate(active, c.id))
+        .find(|c| !c.is_read_only() && m.project().can_instantiate(active, c.id))
         .unwrap()
         .id;
     let plugin = &m.libraries[0].manifest;

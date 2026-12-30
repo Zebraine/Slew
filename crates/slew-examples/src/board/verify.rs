@@ -11,24 +11,21 @@ use std::path::Path;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub fn check(path: &Path) -> Result<()> {
-    let input = Plugin::load(&std::fs::read(path.join("../../plugins/input/input.wasm"))?)?;
+    let input = Plugin::load(&std::fs::read(path.join("../plugins/input/input.wasm"))?)?;
     let display = Plugin::load(&std::fs::read(
-        path.join("../../plugins/display/display.wasm"),
+        path.join("../plugins/display/display.wasm"),
     )?)?;
+    let assets = path.join("assets");
     let mut boards = Vec::new();
     for (program, circuit) in [
         ("cpu-demo", None),
         ("snake", Some("game.lrs")),
         ("ping-pong", Some("ping-pong.lrs")),
     ] {
-        let source = std::fs::read_to_string(path.join(format!("{program}.asm")))?;
+        let source = std::fs::read_to_string(assets.join(format!("{program}.asm")))?;
         let code = assembler::compile(&source)?;
-        assert_eq!(
-            assembler::hex(&code.words),
-            std::fs::read_to_string(path.join(format!("{program}.hex")))?,
-            "Stale {program} image"
-        );
-        let generated = generate(&input, &display, &code.words)?;
+        let image = std::fs::read_to_string(assets.join(format!("{program}.hex")))?;
+        assert_eq!(assembler::hex(&code.words), image, "Stale {program} image");
         let project = if let Some(circuit) = circuit {
             let bytes = std::fs::read(path.join(circuit))?;
             let project = slew_file::parse_native(&bytes)?;
@@ -36,13 +33,25 @@ pub fn check(path: &Path) -> Result<()> {
                 slew_file::serialize_native(&project)? == bytes,
                 "File roundtrip {circuit}"
             );
-            assert!(
-                slew_file::serialize_native(&generated)? == bytes,
-                "Stale circuit generation {circuit}"
-            );
+            let [library] = project.circuit_libraries.as_slice() else {
+                panic!("Expected the shared G16 core in {circuit}")
+            };
+            assert_eq!(library.path, "library/g16-core.lrs");
+            assert!(library.fallback.is_empty());
+            let mut roms = project
+                .main_circuit()
+                .circuit
+                .components
+                .iter()
+                .filter(|part| part.kind == Kind::Rom);
+            let rom = roms.next().expect("Missing program ROM");
+            assert!(roms.next().is_none());
+            assert_eq!((rom.memory.address_bits, rom.bits), (16, 32));
+            let image = slew_file::parse_hex(&image, 16, 32).unwrap();
+            assert_eq!(rom.memory.contents, image, "Stale program ROM in {circuit}");
             project
         } else {
-            generated
+            generate(&input, &display, &code.words)?
         };
         boards.push((project, code));
     }

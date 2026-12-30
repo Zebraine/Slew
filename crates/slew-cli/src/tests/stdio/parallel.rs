@@ -74,7 +74,7 @@ fn failed_open_releases_reservation_and_close_frees_the_sixty_fourth_slot() {
 #[test]
 fn idless_cli_pipeline_replies_in_command_order() {
     let mut c = Client::start(&["serve"]);
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/counter.lrs");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/counter.lrs");
     c.send(json!({"tool":"project_open","arguments":{"path":path}}));
     let session = c.read()["data"]["session_id"].clone();
     for tool in [
@@ -100,7 +100,7 @@ fn idless_cli_pipeline_replies_in_command_order() {
 fn parallel_cli_publishes_ids_promptly_then_drains_in_line_order() {
     use std::io::Write;
     let mut cli = Client::start(&["serve", "--jobs", "4"]);
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/counter.lrs");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/counter.lrs");
     cli.send(json!({"tool":"project_open","arguments":{"path":path}}));
     let first = cli.read()["data"]["session_id"].clone();
     assert!(first.is_string());

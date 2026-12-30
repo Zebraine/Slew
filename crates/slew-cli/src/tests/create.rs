@@ -475,11 +475,7 @@ fn protocol2_plan_and_preview_identify_forks_and_ignore_simulation_restores() {
     let dir = Temp::new();
     let mut service = Service::with_root(&dir.0).unwrap();
     let path = dir.0.join("guard.lrs");
-    fs::write(
-        &path,
-        include_bytes!("../../../../examples/cli/counter.lrs"),
-    )
-    .unwrap();
+    fs::write(&path, include_bytes!("../../../../examples/counter.lrs")).unwrap();
     let opened = call(&mut service, "project_open", json!({"path":path})).unwrap();
     let parent = &opened["session_id"];
     call(&mut service, "simulation_open", json!({"session":parent})).unwrap();

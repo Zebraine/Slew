@@ -18,9 +18,16 @@ pub(super) struct Machine {
 }
 impl Machine {
     pub fn new(project: &Project, plugins: &slew_plugin::Registry, root: Vec<Id>) -> Result<Self> {
-        let def = |name: &str| &project.named(name).unwrap().circuit;
+        // ISA fixtures use local definitions, the published boards import G16 snapshots.
+        let definition = |name: &str| {
+            project
+                .named(name)
+                .or_else(|| project.named(&format!("g16-core::{name}")))
+                .unwrap()
+        };
+        let def = |name: &str| &definition(name).circuit;
         let instance = |parent: &str, child: &str| {
-            let id = project.named(child).unwrap().id;
+            let id = definition(child).id;
             def(parent)
                 .components
                 .iter()
@@ -39,7 +46,15 @@ impl Machine {
                 .components
                 .iter()
                 .filter(|c| c.kind == Kind::Register)
-                .map(|c| (c.label.clone(), c.id))
+                .map(|c| {
+                    let label = c.label.to_ascii_lowercase();
+                    let key = if label == "halt" {
+                        "halted".into()
+                    } else {
+                        label
+                    };
+                    (key, c.id)
+                })
                 .collect()
         };
         let plugin = |tool: &str| {

@@ -4,8 +4,7 @@ use std::path::Path;
 #[test]
 fn lumen_frames_include_dynamic_shapes_and_both_rasters_after_headless_restore() {
     let mut service = Service::default();
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/lumenOS/lumen_soc.lrs");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/lumen_soc.lrs");
     let opened = service.call(Request::ProjectOpen { path }).unwrap();
     let session = opened["session_id"].as_str().unwrap().to_owned();
     service

@@ -6,7 +6,7 @@ use std::{hint::black_box, path::Path, time::Instant};
 #[ignore = "manual release benchmark"]
 fn single_cycle_snapshot_cost() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let file = root.join("examples/course/single-cycle.lrs");
+    let file = root.join("examples/single-cycle.lrs");
     let project = slew_file::parse_native(&std::fs::read(&file).unwrap()).unwrap();
     let mut registry = slew_plugin::Registry::default();
     registry

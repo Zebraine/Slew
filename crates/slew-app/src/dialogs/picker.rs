@@ -672,16 +672,21 @@ mod tests {
         let folders = Picker::scan(Mode::Directory, &path).unwrap();
         assert!(folders.entries.iter().all(|(_, dir)| *dir));
         assert!(folders.entries.contains(&(path.join("src"), true)));
-        let files = Picker::scan(Mode::Open, &root.join("../../examples/cli")).unwrap();
+        let files = Picker::scan(Mode::Open, &root.join("../../examples")).unwrap();
         assert!(files.entries.iter().any(|(p, _)| p.ends_with("adder.lrs")));
         assert!(!files.entries.iter().any(|(p, _)| p.ends_with("README.md")));
-        let archive = Picker::scan(Mode::Open, &root.join("../../examples/course/circ")).unwrap();
         assert!(
-            archive
+            files
                 .entries
                 .iter()
-                .any(|(p, _)| p.ends_with("single-cycle.circ"))
-        )
+                .any(|(p, dir)| *dir && p.ends_with("library"))
+        );
+        assert!(
+            files
+                .entries
+                .iter()
+                .any(|(p, _)| p.ends_with("single-cycle.lrs"))
+        );
     }
 
     #[test]

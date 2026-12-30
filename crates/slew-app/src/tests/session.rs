@@ -56,7 +56,7 @@ fn session_owns_audio_on_the_simulation_worker_until_close() {
 fn startup_wake_and_dirty_close_round_trip_without_a_window() {
     let dir = Temp::new();
     let path = dir.path("counter.lrs");
-    let bytes = include_bytes!("../../../../examples/cli/counter.lrs");
+    let bytes = include_bytes!("../../../../examples/counter.lrs");
     fs::write(&path, bytes).unwrap();
     let mut model = WorkspaceState::default();
     let preferences = Preferences::at(Some(dir.path("preferences.json")), &mut model);
@@ -147,11 +147,7 @@ fn snapshot_revision_tracks_deliveries_without_resetting_live_counter() {
 
     let dir = Temp::new();
     let path = dir.path("counter.lrs");
-    fs::write(
-        &path,
-        include_bytes!("../../../../examples/cli/counter.lrs"),
-    )
-    .unwrap();
+    fs::write(&path, include_bytes!("../../../../examples/counter.lrs")).unwrap();
     let mut model = WorkspaceState::default();
     let config = dir.path("preferences.json");
     fs::write(&config, br#"{"version":21,"simulation":{"tick_hz":0}}"#).unwrap();

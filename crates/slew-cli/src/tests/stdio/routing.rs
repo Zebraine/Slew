@@ -383,7 +383,7 @@ fn project_metrics_locate_layout_defects_without_changing_electrical_checks() {
 fn routed_examples_have_no_overlaps_collisions_or_dangling_ends() {
     for name in ["counter.lrs", "adder.lrs"] {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../examples/cli")
+            .join("../../examples")
             .join(name);
         let report = super::command(&["inspect", "metrics", path.to_str().unwrap()]);
         for key in [
@@ -400,16 +400,8 @@ fn routed_examples_have_no_overlaps_collisions_or_dangling_ends() {
 #[test]
 fn project_metrics_match_between_inspect_and_serve_on_both_pipeline_projects() {
     let mut peer = Client::start(&["serve"]);
-    for (relative, components, nets, tunnels, crossings) in [
-        (
-            "cli/pipeline-interrupt/pipeline-interrupt.lrs",
-            95,
-            72,
-            0,
-            4,
-        ),
-        ("course/pipeline-interrupt.lrs", 649, 601, 1283, 28),
-    ] {
+    for relative in ["pipeline-interrupt.lrs", "pipeline-interrupt-benchmark.lrs"] {
+        let (components, nets, tunnels, crossings) = (133, 169, 189, 138);
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples")
             .join(relative)
@@ -464,8 +456,7 @@ fn project_metrics_match_between_inspect_and_serve_on_both_pipeline_projects() {
 fn w7_metrics_flags_continue_across_processes_and_validate_stdio() {
     use super::{command, tool_error};
     let mut peer = Client::start(&["serve", "--jobs", "2"]);
-    let file =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/counter.lrs");
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/counter.lrs");
     let file = file.to_str().unwrap();
     let session = peer.data("project_open", json!({"path":file}))["session_id"].clone();
     let options = [

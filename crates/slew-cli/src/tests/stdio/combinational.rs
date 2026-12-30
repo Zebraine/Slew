@@ -4,8 +4,7 @@ use slew_core::{Arithmetic, Circuit, Component, Gate, Kind, Point, Project};
 
 #[test]
 fn w6_check_scope_is_strict_and_matches_the_shell() {
-    let file =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/counter.lrs");
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/counter.lrs");
     let shell = super::command(&[
         "inspect",
         "check",
@@ -300,7 +299,7 @@ fn cli_sweeps_and_finds_the_first_bad_lane() {
 
 #[test]
 fn rooted_read_only_verification_and_sampling() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
     let mut client = Client::start(&["--root", root.to_str().unwrap(), "serve", "--jobs", "4"]);
     let open = |client: &mut Client, path: &str| {
         client.tool("project_open", json!({"path":path}))["data"]["session_id"].clone()
@@ -327,7 +326,7 @@ fn rooted_read_only_verification_and_sampling() {
     assert_eq!(
         tool_error(&client.tool(
             "circuit_equivalence",
-            json!({"session":counter,"other_path":"../course/single-cycle.lrs"})
+            json!({"session":counter,"other_path":"../outside.lrs"})
         ))["code"],
         "path_outside_root"
     );
@@ -339,7 +338,7 @@ fn rooted_read_only_verification_and_sampling() {
     let data = &table["data"];
     assert_eq!(data["output_probes"][0]["label"], "Sum");
     assert_eq!(data["rows"][53]["outputs"]["Sum"]["number"], 8);
-    let path = "lumenOS/lumen_soc.lrs";
+    let path = "lumen_soc.lrs";
     let id = open(&mut client, path);
     let args = json!({"session":id,"circuit_a":"ControlUnit","other_path":path,"circuit_b":"ControlUnit","strategy":"sampled","four_state_corners":true,"samples":123,"seed":42});
     let proof = client.tool("circuit_equivalence", args);
@@ -353,8 +352,7 @@ fn rooted_read_only_verification_and_sampling() {
 
 #[test]
 fn a_rejected_table_releases_admission_and_preserves_the_simulation() {
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/adder.lrs");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/adder.lrs");
     let mut c = Client::start(&["--memory-limit-mib", "1", "serve"]);
     let id = &cli(
         &mut c,

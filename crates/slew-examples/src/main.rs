@@ -40,7 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err(concat!(
                 "Usage: cpu-tool assemble program.asm program.hex | ",
                 "generate program.hex input.wasm display.wasm game.lrs | ",
-                "check examples/game"
+                "check examples"
             )
             .into());
         }

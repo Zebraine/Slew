@@ -124,7 +124,7 @@ mod tests {
         let mut service = Service::default().with_memory_limit_mib(1).unwrap();
         let memory = service.cache.memory.clone();
         let path =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/counter.lrs");
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/counter.lrs");
         let id = service.call(Request::ProjectOpen { path }).unwrap()["session_id"]
             .as_str()
             .unwrap()

@@ -404,7 +404,7 @@ fn legacy_json_migration_is_explicit_rooted_and_create_only() {
         assert_eq!(value["ok"], output.status.success(), "{value}");
         value
     };
-    let source = include_bytes!("../../../../../examples/cli/register-file.lrs");
+    let source = include_bytes!("../../../../../examples/register-file.lrs");
     fs::write(root.join("current.lrs"), source).unwrap();
     let dump = run(&["inspect", "file", "current.lrs", "--output", "old.json"]);
     assert_eq!(dump["ok"], true, "{dump}");

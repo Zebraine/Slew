@@ -13,11 +13,11 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> RectF {
 #[test]
 fn native_examples_replay_identically_with_warm_caches_in_both_themes() {
     for name in [
-        "cli/counter.lrs",
-        "cli/register-file.lrs",
-        "course/single-cycle.lrs",
-        "course/redirect-pipeline.lrs",
-        "game/game.lrs",
+        "counter.lrs",
+        "register-file.lrs",
+        "single-cycle.lrs",
+        "redirect-pipeline.lrs",
+        "game.lrs",
     ] {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples")

@@ -1,6 +1,6 @@
 //! End-to-end visual and audio acceptance against the shipped board and Wasm, without decoding guest state.
 use slew_core::{
-    Value,
+    Kind, Value,
     plugin::api::{
         Component, Shape,
         audio::{Command, CommandKind, Waveform},
@@ -75,8 +75,24 @@ fn advance(sim: &mut ProjectSimulator, ticks: usize) {
 #[test]
 #[ignore = "full firmware and 320,000-cycle boot chime, run in release mode"]
 fn lumenos_terminal_sunset_and_tone() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/lumenOS");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
     let project = slew_file::parse_native(&fs::read(dir.join("lumen_soc.lrs")).unwrap()).unwrap();
+    let firmware = |name| {
+        let text = fs::read_to_string(dir.join("assets").join(name)).unwrap();
+        slew_file::parse_hex(&text, 16, 32).unwrap()
+    };
+    let image = firmware("lumenos.hex");
+    let diagnostic = firmware("bringup.hex");
+    let mut bringup = project.clone();
+    let mut roms = 0;
+    for part in &mut bringup.main_circuit_mut().circuit.components {
+        if part.kind == Kind::Rom {
+            assert_eq!(part.memory.contents, image);
+            part.memory.contents = diagnostic.clone();
+            roms += 1;
+        }
+    }
+    assert_eq!(roms, 2);
     let mut plugins = Registry::default();
     plugins
         .load(&fs::read(dir.join(&project.plugin_sources[0].path)).unwrap())
@@ -92,6 +108,29 @@ fn lumenos_terminal_sunset_and_tone() {
     };
     let tty = device("ansi_tty");
     let letters = alphabet(&plugins, tty.plugin.as_ref().unwrap());
+    let mut sim = ProjectSimulator::default();
+    sim.set_plugins(plugins.clone());
+    sim.synchronize(&bringup, bringup.main);
+    sim.settle().unwrap();
+    advance(&mut sim, 40_000);
+    for (label, expected) in [("HEX", 0x4c554d31), ("LED", 0xff), ("HALT", 1)] {
+        let part = bringup
+            .main_circuit()
+            .circuit
+            .components
+            .iter()
+            .find(|part| part.label == label)
+            .unwrap();
+        assert_eq!(
+            sim.view(&[])
+                .unwrap()
+                .port_value(part.id, 0)
+                .unwrap()
+                .number(),
+            Some(expected),
+            "{label}"
+        );
+    }
     let mut sim = ProjectSimulator::default();
     sim.set_plugins(plugins);
     sim.synchronize(&project, project.main);
