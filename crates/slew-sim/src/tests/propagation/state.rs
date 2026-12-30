@@ -112,3 +112,25 @@ fn feedback_is_bounded_and_can_recover_after_changing_input() {
     assert_eq!(sim.pending_count(), 0);
     assert_eq!(sim.port_value(output, 0).unwrap().number(), Some(0));
 }
+
+#[test]
+fn frame_underlays_do_not_change_stable_evaluation_or_outputs() {
+    let (mut circuit, output, inputs) = fixture(Gate::Xor, 2, 1);
+    let mut plain = run(&circuit);
+    let frame = circuit.add_component(Component::new(Kind::Frame, Point::new(100, 50)));
+    circuit.components.rotate_right(1);
+    let mut annotated = run(&circuit);
+    for bits in 0..4 {
+        for (i, id) in inputs.iter().enumerate() {
+            plain.set_input(*id, (bits >> i) & 1);
+            annotated.set_input(*id, (bits >> i) & 1);
+        }
+        let a = plain.settle().unwrap();
+        let b = annotated.settle().unwrap();
+        assert_eq!(a.evaluated_instructions, b.evaluated_instructions);
+        assert_eq!(plain.port_value(output, 0), annotated.port_value(output, 0));
+    }
+    circuit.remove(&[frame].into());
+    assert!(!annotated.synchronize(&circuit));
+    assert_eq!(annotated.settle().unwrap().evaluated_instructions, 0);
+}
