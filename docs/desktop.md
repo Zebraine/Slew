@@ -22,6 +22,12 @@ To try a clock, open [`examples/cli/counter.lrs`](../examples/cli/counter.lrs) v
 - On macOS, substitute `Cmd` for `Ctrl` in these shortcuts.
 - Open **File → Settings** to configure language (English or Simplified Chinese), tick frequency, theme, interface density, editor defaults, shortcuts, autosave and crash recovery.
 
+## Dialogs and Settings
+
+Each dialog has a title and a **×** (Close) button above a single horizontal rule. Scroll inside the pane you are using. When a dialog has final actions, they stay at the bottom right while the content scrolls. Use **Tab** and **Shift+Tab** to move focus. For destructive confirmations, click the action or focus it and press **Space**. Pressing **Enter** alone cannot confirm replacement or deletion.
+
+Choose **File → Settings**. The category list and settings cards scroll independently. Press **Ctrl+F** to search across categories, then **Tab** to reach the results. **Esc** clears the search. Changes take effect as you make them. Close with **×**. Under **Advanced → Configuration**, you can copy the preferences path, import or export portable settings, or review a reset to defaults. Import preserves local paths, including library search directories.
+
 ## Libraries
 
 The left explorer separates circuits and components across its two tabs: **Project** lists **Project Circuits** and imported circuit **Libraries** (hiding transitive helpers), while **Components** lists **Built-in** tools and loaded Wasm **Plugins**. Use `Ctrl+F` to search across all groups. To publish a circuit, open its layout, choose **Select** and clear the selection. In the Inspector, toggle **Public** (available to other projects) or **Private** (usable within this project). Save the project as `.lrs`.
@@ -29,7 +35,7 @@ The left explorer separates circuits and components across its two tabs: **Proje
 ### Browse & Install
 
 1. Choose **Project → Manage Libraries…** or the **+** beside **Libraries** (on **Project**) or **Plugins** (on **Components**). Select **Browse libraries**. Badges identify project neighbors, the user store, configured directories and bundled libraries.
-2. Choose **Install Library File…** at the top right to copy a validated `.lrs` or `.wasm` file into your user store. Slew reuses an identical file and reports a conflict if the contents differ. Install any required Wasm files separately.
+2. Choose **Install Library File…** to copy a validated `.lrs` or `.wasm` file into your user store. Slew reuses an identical file and reports a conflict if the contents differ. Install any required Wasm files separately.
 3. Choose **Add to Project** on a listed library. The manager stays open and reports each result so you can add several libraries before closing with **×**. A Wasm module registers its tools under **Components → Plugins**. A circuit library adds read-only snapshots of all public exports, including the helpers they need, under **Project → Libraries**. Transitive helpers stay hidden from the explorer and public exports.
 
 Use **Ctrl+F** (**Cmd+F** on macOS) to search both tabs. Each word must occur somewhere in the library’s name, identity, status, origin, path, public circuits or tools. The search stays in place across updates and file selection. Press **Esc** to clear it.
@@ -68,7 +74,27 @@ The preview lists added, removed and changed pins, then shows affected parent in
 
 ## Combinational analysis
 
-Generate combinational circuits from truth tables (up to **12 inputs**) or Boolean expressions (up to **32 inputs**). Both support up to **32 outputs**.
+Choose **Project → Combinational Circuit Generator** to start with **Inputs & outputs** or resume this document’s draft. **Project → Analyze Circuit…** starts from the active definition. The same command in a circuit’s context menu targets that definition, even when a parent is open. The appearance editor’s **Generate** command edits the package separately.
+
+The header shows the source, representation, variable counts and current job. On a narrow window use the section chooser. Changing sections leaves the representation unchanged. **Stop** cancels the current computation. **×** closes the workspace and keeps the draft for this open document. Opening another project clears it. Reanalysis and **New draft** ask before discarding edits.
+
+### Circuit analysis
+
+Use the arrows beside **Source circuit** to select a definition. **Analyze** checks the whole hierarchy using an isolated simulator. Each input and output Pin must be one bit. Analysis rejects feedback, unsupported components and signals that fail to settle. An unknown (`X`) or erroneous (`E`) output fails analysis. Only a deliberate synthesis don’t-care uses `x`.
+
+An empty definition opens with no variables. A circuit previously generated in this document can reuse its remembered expressions while its definition still matches. On failure, read the diagnostic, then choose **Retry**, **New draft** or **Return to draft**. Failed and stopped analyses keep the previous draft.
+
+### Editing logic
+
+- **Inputs & outputs** supports 32 outputs, 32 expression inputs or 12 table inputs. Give each variable a unique name across both lists. Start with a letter, followed by letters, digits or underscores, up to 32 Unicode characters. Select a row to move, remove or rename it. **F2** starts renaming, **Enter** commits and **Esc** cancels. Review the loss count before removing logic or merging differing rows into `x`. Edit expressions that use an input before removing it.
+- **Truth table** is available when **Settings → Circuit generation → Enable truth table generation** is on. Hiding it preserves existing data and leaves the expression editor available. Choose **Convert to truth table** to materialize up to 4,096 rows. Inputs are read-only. Click an output or press **Space** to cycle `0 → 1 → x → 0`, or type `0`, `1` or `X`. Use the arrow keys, **Home**, **End**, **Page Up** or **Page Down** to navigate. Page keys move ten rows. **Convert to expressions** asks before resolving don’t-cares and discarding the dense table.
+- **Expressions** shows the applied expression separately from the draft for the selected output. Use `~`, `&`, `^`, `|`, parentheses and constants `0` or `1`. Expressions are limited to 16,384 bytes, 2,048 nodes and depth 64. **Simplify form** chooses sum of products (SOP) or product of sums (POS) for **Simplify**, which supports up to 12 inputs. **Enter**, **Ctrl+Enter** or **Cmd+Enter** applies just this output. When switching with a pending edit, choose **Apply**, **Revert** or **Keep editing**.
+
+### Building a circuit
+
+**Build options** defaults to **Create new circuit** with an editable, unique name. Choose **Standard gates** or **NAND only** and optionally **Two-input gates only**. Generation uses supplied expressions and minimizes other table columns as SOP. Bounded computations can stop at the 20,000,000-unit work limit. A generated circuit can contain up to 4,096 items and a project up to 65,536.
+
+To update a definition, explicitly choose **Replace analyzed circuit**. Review the target name and ID, interface changes, parent count and affected contacts. Read-only or changed targets cannot be replaced. Choose **Generate** to prepare the circuit, then **Cancel** or **Replace**. Parent wires stay at their original coordinates, so check any moved or removed contacts. Creation and replacement each take one **Undo** to reverse.
 
 ## Stable simulation
 
@@ -102,6 +128,8 @@ Press **F12** or click **FPS** in the status bar to show or hide the overlay. A 
 - **Ticks** compares the target and actual simulation rates. The readouts use binary units of 1,024 Hz per `1k` and 1,048,576 Hz per `1M`. **Circuit** counts components and wires in the active circuit.
 
 ## Exporting PNG images
+
+Choose the output resolution before adjusting the frame. The preview and saved PNG use the same captured image.
 
 1. Choose **File → Export Image…** in the circuit or appearance editor. The image starts at the canvas’s physical pixel dimensions and captures the displayed view, colors, selection, grid, origin and simulation tick. The simulator keeps running. Choose **Refresh** to capture a newer tick or **Off** to omit live state.
 2. Enter a width or height in pixels, or choose a preset. **Lock aspect ratio** keeps the ratio fixed across repeated edits. A change in aspect ratio reveals more of the circuit to contain the original region. The limits are 32,768 px per side and 33,554,432 pixels total. **Use largest safe size** reduces an oversized draft proportionally.

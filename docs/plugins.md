@@ -20,6 +20,8 @@ Use `Evaluate` only for reset and explicit actions. During simulation, `StableOu
 
 Open [**Project → Manage Libraries…**](desktop.md#libraries) to browse and install circuit libraries and Wasm modules. **Add to Project** registers a module’s tools under **Components → Plugins** or embeds a library’s public circuits and required helpers under **Project → Libraries**.
 
+**Remove from Project…** unregisters an unused module in one undoable edit. [**Delete from Store…**](desktop.md#delete-a-file-from-the-user-store) permanently removes an eligible file after confirmation. Slew blocks deletion of a Wasm file referenced by the open project. Other projects may also depend on that file.
+
 Slew searches three tiers in order for circuit sources and modules.
 
 1. **Project** — resolve the saved relative hint against the project directory. When adding a circuit library, resolve its plugin hints relative to that library first.
