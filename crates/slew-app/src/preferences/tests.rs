@@ -870,6 +870,26 @@ fn refused_import_preserves_live_settings_and_conflicting_or_protected_config() 
 }
 
 #[test]
+fn resetting_repositories_replaces_custom_sources_and_clears_the_error() {
+    use crate::dialogs::{DialogState, settings::Op};
+    let mut ws = Workspace::default();
+    let mut dialog = DialogState::default();
+    let layout = ws.layout;
+    ws.host.libraries.directories.push("local".into());
+    dialog.setting(Op::RemoveRepository(0), &mut ws, false, layout);
+    assert!(ws.host.libraries.repositories.is_empty());
+    dialog.settings.repository = "owner/tools".into();
+    dialog.setting(Op::AddRepository, &mut ws, false, layout);
+    assert_eq!(ws.host.libraries.repositories, ["owner/tools"]);
+    dialog.setting(Op::AddRepository, &mut ws, false, layout);
+    assert!(dialog.settings.repository_error.is_some());
+    dialog.setting(Op::ResetRepositories, &mut ws, false, layout);
+    assert_eq!(ws.host.libraries.repositories, ["Zebraine/slew-plugins"]);
+    assert_eq!(ws.host.libraries.directories, ["local"]);
+    assert!(dialog.settings.repository_error.is_none());
+}
+
+#[test]
 fn local_library_settings_survive_v22_migration_and_portable_imports() {
     use serde_json::{Value, json};
     let temp = Temp::new();

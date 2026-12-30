@@ -49,6 +49,30 @@ fn text(dir: &ModuleDir, args: &[&str]) -> String {
 }
 
 #[test]
+fn an_implicit_v23_official_repository_can_be_removed_explicitly() {
+    let dir = ModuleDir::create();
+    let file = dir.write("prefs.json", br#"{"version":23}"#);
+    let repo = |args: &[&str]| {
+        reply(
+            &dir,
+            &[
+                &["library", "repo"][..],
+                args,
+                &["--library-config", "prefs.json", "--json"],
+            ]
+            .concat(),
+            true,
+        )
+    };
+    let official = "Zebraine/slew-plugins";
+    assert_eq!(repo(&["list"])["repositories"][0]["reference"], official);
+    assert_eq!(repo(&["add", official])["changed"], false);
+    assert_eq!(fs::read_to_string(file).unwrap(), r#"{"version":23}"#);
+    assert_eq!(repo(&["remove", official])["changed"], true);
+    assert_eq!(repo(&["list"])["repositories"], json!([]));
+}
+
+#[test]
 fn sources_require_explicit_config_and_preserve_other_settings() {
     let dir = ModuleDir::create();
     let source = json!({"version":22,"general":{"language":"zh-CN"},"appearance":{"theme":"dark"},

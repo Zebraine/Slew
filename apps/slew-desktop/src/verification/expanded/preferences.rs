@@ -677,6 +677,7 @@ fn plugin_repositories_are_host_only_searchable_and_validated() {
     w.replace("newRepository", custom);
     w.key(Key::Enter, Mods::NONE);
     assert_eq!(w.rt.state.m.host.libraries.repositories, [official, custom]);
+    assert!(!disabled(&w, "resetRepositories"));
     assert!(w.rt.state.panels.settings.repository.is_empty());
     w.pref("removeRepository");
     assert_eq!(w.rt.state.m.host.libraries.repositories, [custom]);
