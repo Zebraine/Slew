@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "repository": "Zebraine/slew-plugins",
+  "tag": "v1.0.0",
+  "entries": [
+    {
+      "name": "course",
+      "id": "org.slew.course",
+      "version": "1.0.0",
+      "abi": 5,
+      "target_path": "plugins/course/course.wasm",
+      "url": "https://github.com/Zebraine/slew-plugins/releases/download/v1.0.0/course.wasm",
+      "sha256": "eb1a06115215fd00f1ba39fe1db177b60c8b642b2548a0fb53d95df3a3980b9a",
+      "size": 417373
+    },
+    {
+      "name": "display",
+      "id": "org.slew.display",
+      "version": "1.0.0",
+      "abi": 5,
+      "target_path": "plugins/display/display.wasm",
+      "url": "https://github.com/Zebraine/slew-plugins/releases/download/v1.0.0/display.wasm",
+      "sha256": "23718a77d475cc6c70b24219e181bd7a69ec6904f14dcbb84391d9f33f410893",
+      "size": 348130
+    },
+    {
+      "name": "input",
+      "id": "org.slew.input",
+      "version": "1.0.0",
+      "abi": 5,
+      "target_path": "plugins/input/input.wasm",
+      "url": "https://github.com/Zebraine/slew-plugins/releases/download/v1.0.0/input.wasm",
+      "sha256": "a616b26fd545783126921a7b91b7d7caeb24dd29fe4239906a9d50c1d6f16dad",
+      "size": 438001
+    },
+    {
+      "name": "lumen-io",
+      "id": "org.slew.lumen-io",
+      "version": "1.0.0",
+      "abi": 5,
+      "target_path": "plugins/lumen-io/lumen-io.wasm",
+      "url": "https://github.com/Zebraine/slew-plugins/releases/download/v1.0.0/lumen-io.wasm",
+      "sha256": "1783795581f19ab76cd2e7154f47c28d656318bb7e3b6c0d1169c6d0c591fdd3",
+      "size": 523518
+    },
+    {
+      "name": "ttl",
+      "id": "org.slew.ttl",
+      "version": "1.0.0",
+      "abi": 5,
+      "target_path": "plugins/ttl/ttl.wasm",
+      "url": "https://github.com/Zebraine/slew-plugins/releases/download/v1.0.0/ttl.wasm",
+      "sha256": "5bba39bc9c9f9cadda5b5be091637c6c3f8280275a798d1a2647ff61df4bc0e4",
+      "size": 397696
+    },
+    {
+      "name": "ttl-combinational",
+      "id": "org.slew.ttl-combinational",
+      "version": "1.0.0",
+      "abi": 5,
+      "target_path": "plugins/ttl-combinational/ttl-combinational.wasm",
+      "url": "https://github.com/Zebraine/slew-plugins/releases/download/v1.0.0/ttl-combinational.wasm",
+      "sha256": "8736799a741ff8c8be21ac7e71759e9b75e55068b069df2de2a89543f7d7907d",
+      "size": 400925
+    },
+    {
+      "name": "ttl-sequential",
+      "id": "org.slew.ttl-sequential",
+      "version": "1.0.0",
+      "abi": 5,
+      "target_path": "plugins/ttl-sequential/ttl-sequential.wasm",
+      "url": "https://github.com/Zebraine/slew-plugins/releases/download/v1.0.0/ttl-sequential.wasm",
+      "sha256": "724205e4be9c5fe8c3eb8a69a6033d5fdff3a8c25689ef759883397980992750",
+      "size": 368978
+    }
+  ]
+}

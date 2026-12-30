@@ -4,6 +4,7 @@
 # Workspace, toolchain, license, and root project documents.
 !/Cargo.toml
 !/Cargo.lock
+!/plugins.lock.json
 !/rust-toolchain.toml
 !/rustfmt.toml
 !/clippy.toml
@@ -49,26 +50,6 @@
 !/crates/slew-cli/python/slew.py
 !/crates/slew-cli/python/slew.pyi
 !/crates/slew-render/src/**/*.wgsl
-
-# Bundled plugin source packages and their portable runtime modules.
-!/plugins/
-!/plugins/**/
-!/plugins/**/Cargo.toml
-!/plugins/**/src/**/*.rs
-!/plugins/course/locales/zh-CN.json
-!/plugins/ttl/locales/zh-CN.json
-!/plugins/course/course.wasm
-!/plugins/ttl/ttl.wasm
-!/plugins/ttl-combinational/ttl-combinational.wasm
-!/plugins/ttl-combinational/locales/zh-CN.json
-!/plugins/display/display.wasm
-!/plugins/display/locales/zh-CN.json
-!/plugins/lumen-io/lumen-io.wasm
-!/plugins/lumen-io/locales/zh-CN.json
-!/plugins/input/input.wasm
-!/plugins/input/locales/zh-CN.json
-!/plugins/ttl-sequential/ttl-sequential.wasm
-!/plugins/ttl-sequential/locales/zh-CN.json
 
 # Language catalogs are compile-time inputs, embedded in the application.
 !/crates/slew-editor/locales/en.json

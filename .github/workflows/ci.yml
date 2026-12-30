@@ -38,7 +38,6 @@ jobs:
         run: |
           rustup show
           rustup component add rustfmt clippy
-          rustup target add wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: ci-check
@@ -50,6 +49,14 @@ jobs:
         run: cargo check --workspace --all-targets --all-features --locked --offline
       - name: Check lints
         run: cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings
+      - name: Sync and verify locked official plugins
+        run: |
+          cargo build --locked --offline -p slew-cli -p slew-plugin --bin slew-cli --bin slew-plugin-check
+          target/debug/slew-cli library sync --lockfile plugins.lock.json
+          target/debug/slew-cli library sync --lockfile plugins.lock.json --verify-only
+          for module in plugins/*/*.wasm; do
+            target/debug/slew-plugin-check "$module"
+          done
       - name: Test workspace
         run: cargo test --workspace --all-features --locked --offline
       - name: Verify Rune memoization
@@ -62,40 +69,8 @@ jobs:
         run: |
           cargo run -p slew --locked --offline -- --print-plugin-runtime |
             jq -e '. == {"abi":5,"private_disk_cache":true}'
-      - name: Build and verify dynamic plugins
-        run: |
-          # Keep dependency panic locations independent of the builder's home directory.
-          export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
-          cargo build -p slew-course-plugin -p slew-ttl-plugin -p slew-ttl-combinational-plugin -p slew-ttl-sequential-plugin -p slew-input-plugin -p slew-display-plugin -p slew-lumen-io-plugin --release --target wasm32-unknown-unknown --locked --offline
-          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_course_plugin.wasm
-          cargo run -p slew-course-plugin --features host-check --bin course-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_course_plugin.wasm
-          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_ttl_plugin.wasm
-          cargo run -p slew-ttl-plugin --features host-check --bin ttl-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_ttl_plugin.wasm
-          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_ttl_combinational_plugin.wasm
-          cargo run -p slew-ttl-combinational-plugin --features host-check --bin ttl-combinational-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_ttl_combinational_plugin.wasm
-          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_ttl_sequential_plugin.wasm
-          cargo run -p slew-ttl-sequential-plugin --features host-check --bin ttl-sequential-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_ttl_sequential_plugin.wasm
-          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_input_plugin.wasm
-          cargo run -p slew-input-plugin --features host-check --bin input-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_input_plugin.wasm
-          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_display_plugin.wasm
-          cargo run -p slew-display-plugin --features host-check --bin display-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_display_plugin.wasm
-          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_lumen_io_plugin.wasm
-          cargo run -p slew-lumen-io-plugin --features host-check --bin lumen-io-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_lumen_io_plugin.wasm
-      - name: Check committed plugin bytes
-        run: |
-          for plugin in course ttl ttl-combinational ttl-sequential input display lumen-io; do
-            cmp "plugins/$plugin/$plugin.wasm" "target/wasm32-unknown-unknown/release/slew_${plugin//-/_}_plugin.wasm"
-          done
-      - name: Verify programmable G16 circuit with built plugins
-        run: |
-          # Regenerate each .hex from its .asm with cpu-tool assemble.
-          # Generate game.lrs from snake.hex, ping-pong.lrs from ping-pong.hex.
-          # cpu-tool generate IMAGE.hex plugins/input/input.wasm plugins/display/display.wasm OUTPUT.lrs
-          mkdir -p target/game-check/examples/game target/game-check/plugins/input target/game-check/plugins/display
-          cp examples/game/*.lrs examples/game/*.asm examples/game/*.hex target/game-check/examples/game/
-          cp target/wasm32-unknown-unknown/release/slew_input_plugin.wasm target/game-check/plugins/input/input.wasm
-          cp target/wasm32-unknown-unknown/release/slew_display_plugin.wasm target/game-check/plugins/display/display.wasm
-          cargo run -p slew-examples --release --locked --offline -- check target/game-check/examples/game
+      - name: Verify programmable G16 circuits with synced plugins
+        run: cargo run --release --locked --offline -p slew-examples --bin cpu-tool -- check examples/game
 
   native:
     if: ${{ github.event_name != 'workflow_call' || inputs.run_native }}

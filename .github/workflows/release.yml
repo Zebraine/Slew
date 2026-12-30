@@ -42,42 +42,23 @@ jobs:
         run: |
           python .github/scripts/package.py --version
           rustup show
-          rustup target add wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: release-plugin
       - name: Fetch locked dependencies
         run: cargo fetch --locked
-      - name: Build and verify bundled plugins
+      - name: Sync and verify locked official plugins
         run: |
-          # Keep dependency panic locations independent of the builder's home directory.
-          export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
-          cargo build -p slew-course-plugin -p slew-ttl-plugin -p slew-ttl-combinational-plugin -p slew-ttl-sequential-plugin -p slew-input-plugin -p slew-display-plugin -p slew-lumen-io-plugin --release --target wasm32-unknown-unknown --locked --offline
-          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_course_plugin.wasm
-          cargo run -p slew-course-plugin --features host-check --bin course-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_course_plugin.wasm
-          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_ttl_plugin.wasm
-          cargo run -p slew-ttl-plugin --features host-check --bin ttl-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_ttl_plugin.wasm
-          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_ttl_combinational_plugin.wasm
-          cargo run -p slew-ttl-combinational-plugin --features host-check --bin ttl-combinational-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_ttl_combinational_plugin.wasm
-          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_ttl_sequential_plugin.wasm
-          cargo run -p slew-ttl-sequential-plugin --features host-check --bin ttl-sequential-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_ttl_sequential_plugin.wasm
-          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_input_plugin.wasm
-          cargo run -p slew-input-plugin --features host-check --bin input-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_input_plugin.wasm
-          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_display_plugin.wasm
-          cargo run -p slew-display-plugin --features host-check --bin display-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_display_plugin.wasm
-          cargo run -p slew-plugin --bin slew-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_lumen_io_plugin.wasm
-          cargo run -p slew-lumen-io-plugin --features host-check --bin lumen-io-plugin-check --locked --offline -- target/wasm32-unknown-unknown/release/slew_lumen_io_plugin.wasm
+          cargo build --release --locked --offline -p slew-cli -p slew-plugin --bin slew-cli --bin slew-plugin-check
+          target/release/slew-cli library sync --lockfile plugins.lock.json
+          target/release/slew-cli library sync --lockfile plugins.lock.json --verify-only
+          for module in plugins/*/*.wasm; do
+            target/release/slew-plugin-check "$module"
+          done
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: bundled-wasm
-          path: |
-            target/wasm32-unknown-unknown/release/slew_course_plugin.wasm
-            target/wasm32-unknown-unknown/release/slew_ttl_plugin.wasm
-            target/wasm32-unknown-unknown/release/slew_ttl_combinational_plugin.wasm
-            target/wasm32-unknown-unknown/release/slew_ttl_sequential_plugin.wasm
-            target/wasm32-unknown-unknown/release/slew_input_plugin.wasm
-            target/wasm32-unknown-unknown/release/slew_display_plugin.wasm
-            target/wasm32-unknown-unknown/release/slew_lumen_io_plugin.wasm
+          path: plugins/*/*.wasm
           if-no-files-found: error
 
   desktop:
@@ -121,11 +102,11 @@ jobs:
       - uses: actions/download-artifact@v8.0.2
         with:
           name: bundled-wasm
-          path: target/release-plugin
+          path: plugins
       - name: Package desktop and examples
         run: |
           for pass in 1 2; do
-            python .github/scripts/package.py "$BUILD_TARGET" --profile dist --plugin course=target/release-plugin/slew_course_plugin.wasm --plugin ttl=target/release-plugin/slew_ttl_plugin.wasm --plugin ttl-combinational=target/release-plugin/slew_ttl_combinational_plugin.wasm --plugin ttl-sequential=target/release-plugin/slew_ttl_sequential_plugin.wasm --plugin input=target/release-plugin/slew_input_plugin.wasm --plugin display=target/release-plugin/slew_display_plugin.wasm --plugin lumen-io=target/release-plugin/slew_lumen_io_plugin.wasm
+            python .github/scripts/package.py "$BUILD_TARGET" --profile dist --plugins-lock plugins.lock.json
             if [[ "$pass" == 1 ]]; then
               cat dist/*.sha256 | sort > target/first.sha256
             else
@@ -133,11 +114,11 @@ jobs:
             fi
           done
           cargo build -p slew-plugin --bin slew-plugin-check --release --target "$BUILD_TARGET" --locked --offline
-          python .github/scripts/test_package.py --plugin-check "target/$BUILD_TARGET/release/slew-plugin-check${{ runner.os == 'Windows' && '.exe' || '' }}" dist/*.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
+          python .github/scripts/test_package.py --plugins-lock plugins.lock.json --plugin-check "target/$BUILD_TARGET/release/slew-plugin-check${{ runner.os == 'Windows' && '.exe' || '' }}" dist/*.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
           if [[ "${{ runner.os }}" == "Linux" ]]; then
             dpkg-deb --info dist/*.deb
             dpkg-deb --contents dist/*.deb > /dev/null
-            python .github/scripts/test_package.py --plugin-check "target/$BUILD_TARGET/release/slew-plugin-check" dist/*.deb
+            python .github/scripts/test_package.py --plugins-lock plugins.lock.json --plugin-check "target/$BUILD_TARGET/release/slew-plugin-check" dist/*.deb
           fi
       - uses: actions/upload-artifact@v7.0.2
         with:

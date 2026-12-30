@@ -2622,41 +2622,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "slew-course"
-version = "0.8.0"
-dependencies = [
- "slew-core",
-]
-
-[[package]]
-name = "slew-course-plugin"
-version = "0.8.0"
-dependencies = [
- "roxmltree",
- "serde_json",
- "slew-core",
- "slew-course",
- "slew-file",
- "slew-plugin",
- "slew-plugin-api",
- "slew-plugin-sdk",
- "slew-sim",
-]
-
-[[package]]
-name = "slew-display-plugin"
-version = "0.8.0"
-dependencies = [
- "serde_json",
- "slew-core",
- "slew-file",
- "slew-plugin",
- "slew-plugin-api",
- "slew-plugin-sdk",
- "slew-sim",
-]
-
-[[package]]
 name = "slew-editor"
 version = "0.8.0"
 dependencies = [
@@ -2686,32 +2651,6 @@ dependencies = [
  "serde",
  "serde_json",
  "slew-core",
-]
-
-[[package]]
-name = "slew-input-plugin"
-version = "0.8.0"
-dependencies = [
- "serde_json",
- "slew-core",
- "slew-file",
- "slew-plugin",
- "slew-plugin-api",
- "slew-plugin-sdk",
- "slew-sim",
-]
-
-[[package]]
-name = "slew-lumen-io-plugin"
-version = "0.8.0"
-dependencies = [
- "serde_json",
- "slew-core",
- "slew-plugin",
- "slew-plugin-api",
- "slew-plugin-sdk",
- "slew-sim",
- "zerocopy",
 ]
 
 [[package]]
@@ -2810,48 +2749,6 @@ dependencies = [
  "slew-core",
  "slew-plugin",
  "wat",
-]
-
-[[package]]
-name = "slew-ttl-combinational-plugin"
-version = "0.8.0"
-dependencies = [
- "serde_json",
- "slew-core",
- "slew-file",
- "slew-plugin",
- "slew-plugin-api",
- "slew-plugin-sdk",
- "slew-sim",
-]
-
-[[package]]
-name = "slew-ttl-plugin"
-version = "0.8.0"
-dependencies = [
- "roxmltree",
- "serde_json",
- "slew-core",
- "slew-file",
- "slew-plugin",
- "slew-plugin-api",
- "slew-plugin-sdk",
- "slew-sim",
- "slew-ttl-combinational-plugin",
- "slew-ttl-sequential-plugin",
-]
-
-[[package]]
-name = "slew-ttl-sequential-plugin"
-version = "0.8.0"
-dependencies = [
- "serde_json",
- "slew-core",
- "slew-file",
- "slew-plugin",
- "slew-plugin-api",
- "slew-plugin-sdk",
- "slew-sim",
 ]
 
 [[package]]
