@@ -92,7 +92,8 @@ pub(super) fn splitter_labels(
                 } else {
                     branch as i32 + 2 - ports.len() as i32
                 };
-                let start = if c.facing == Facing::North { -15 } else { 15 };
+                // Keep the first rows between the adjacent grid lines used by bus elbows.
+                let start = if c.facing == Facing::North { -17 } else { 17 };
                 (
                     canvas.screen(c.position + Point::new(right + 10, start + 11 * row)),
                     Align::LeftCenter,
