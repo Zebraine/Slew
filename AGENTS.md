@@ -29,7 +29,7 @@ Current features are documented in [README.md](README.md). Checks, branching, co
 
 - Imports containing unsupported content must report omissions, protect the original file and save only implemented features. Unknown appearances, invalid port bindings or unsupported interface pins must never silently fall back to default port coordinates.
 - `.circ` libraries are imported as whole editable snapshots with isolated namespaces, remapped IDs and preserved port bindings; validate completeness and budgets first, reject the whole library on any omission, and restore the pre-import project with one undo.
-- Native `.lrs` saves use v3 for Frame annotations. Without Frames, use v1 for public local circuits with no circuit sources and v2 otherwise. Refuse lossy XML export. Embed read-only snapshots with hidden transitive helpers. Match upstream circuit and Pin agent IDs, preview parent contacts before updates and keep update and detach undoable.
+- Native `.lrs` saves use v4 for BitSlice, ReductionGate, ResetPulse, LedBar, Breakpoint, Callout or HexDisplay with multiple digits or no decimal point. Otherwise use v3 for Frame annotations, v2 for library metadata or private visibility and v1 for public local circuits without sources. Refuse lossy legacy `.circ` export. Embed read-only snapshots with hidden transitive helpers. Match upstream circuit and Pin agent IDs, preview parent contacts before updates and keep update and detach undoable.
 - Resolve imported Wasm hints relative to the library directory. Modules stay external to `.lrs`. Portable `.lrsb` bundles include required modules and optional locked sources. Validate the full frame, SHA-256 and ABI 5 dependencies before local or global publication. Do not simulate `file#` live links.
 
 ## Plugins

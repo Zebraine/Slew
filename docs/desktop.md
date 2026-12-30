@@ -28,7 +28,20 @@ Choose **Components → Built-in → Base → Frame** to mark a region behind th
 
 With **Select** (`V`), click the border or title badge to select the Frame. Drag a corner handle to resize it around the opposite corner. Components and wires take priority where they cross the border. The interior stays hollow for picking, even with a solid fill. A marquee drawn entirely inside selects the contents. Cross the border or badge to include the Frame.
 
-In the Inspector, set **Width** and **Height** from 20 to 10,000, edit **Label** and the font for the top-left badge, and choose **Color** with optional transparency. A blank label hides the badge. **Fill opacity** ranges from 0% (outline only) to 100% of the chosen color’s opacity and defaults to 16%. The Inspector rounds to whole percentages. Save as [native `.lrs` v3](formats.md#native-projects) to keep the annotation.
+In the Inspector, set **Width** and **Height** from 20 to 10,000, edit **Label** and the font for the top-left badge, and choose **Color** with optional transparency. A blank label hides the badge. **Fill opacity** ranges from 0% (outline only) to 100% of the chosen color’s opacity and defaults to 16%. The Inspector rounds to whole percentages. Save as [native `.lrs` v3 or later](formats.md#native-projects) to keep the annotation.
+
+## Bus displays, pulses and breakpoints
+
+To try all seven tools, open the [instruments.lrs board built by the Python example](python-sdk.md#build-and-run-a-board-with-breakpoints). Alternatively, use **Components → Built-in** to create the same connections.
+
+1. Connect a 32-bit Constant holding `0x12345678` to **Input/Output → Hex Digit Display**. Set **Digits** to 8 to show the whole word. Changing the count enables decimal points for one digit and disables them for multiple digits. Enable them explicitly to add one input bit per dot.
+2. Connect the same bus to **Wiring → Bit Slice**. Set the input width to 32, output width to 8 and LSB to 0. Connect the result to **Input/Output → LED Bar** with eight lights, most significant first. The bar reads `01111000`. Reverse the order or change polarity in the Inspector.
+3. Connect the slice to **Gates → Reduction Gate**. Choose OR and wire the output to an LED. It lights because the byte contains a one. XOR instead tests odd parity.
+4. Connect **Wiring → Reset Pulse** to **Wiring → Breakpoint** in Trigger mode. Leave the pulse active high for two ticks and set the breakpoint active low. After **Reset Simulation**, tick twice to pause at release. The footer reports the hit. Run or tick past a held condition. Use **Poke** on the pulse or its Inspector trigger to reload it, then tick twice for a new hit. The Inspector shows the remaining count.
+5. For a bus mismatch, switch a Breakpoint to **Assert equal**. Connect the actual and expected buses at the chosen width. A connected low enable disables the comparison. Breakpoints observe settled values across instances. They never drive a net or create a simulation fault.
+6. Choose **Base → Callout** to point to the breakpoint. Drag from the label to the tip. Select the line or badge and drag either endpoint to adjust it. Choose a straight or right-angle path, arrowheads and color in the Inspector. The leader can cross wires without connecting.
+
+These features select [native v4](formats.md#native-projects) on save, except for the original single-digit display with its decimal point. Runtime hits and pulse counters stay out of the file.
 
 ## Dialogs and Settings
 

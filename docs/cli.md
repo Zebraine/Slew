@@ -18,7 +18,7 @@ The ten command groups share the same [host options](#host-options).
 | `python` | Create a workspace, export the SDK and type stubs, or list methods and stub line numbers with [`python api-index`](python-sdk.md#start-with-a-working-circuit). |
 | `run` | Execute a trusted Python 3.10+ script with the matching SDK and a private local connection. Pass script arguments after `--`. |
 | `serve` | Retain unsaved projects, simulation state and checkpoints across newline-delimited JSON requests. |
-| `convert` | Write a separate native `.lrs` or supported `.circ` copy. XML export refuses to discard library metadata or visibility. |
+| `convert` | Write a separate native `.lrs` or supported `.circ` copy. XML export refuses to discard native devices, annotations, library metadata or visibility. |
 | `config` | List desktop settings, read preferences or preview and apply edits to a configuration file. |
 
 Release packages include the official modules. In a source checkout, run `slew-cli library sync --lockfile plugins.lock.json` from the repository root before using the plugin examples. See [Sync an official release](#sync-an-official-release) for offline verification.
@@ -204,11 +204,65 @@ In a native session, add a Frame with `project_patch`. Use `update_component` to
 
 `project_render` draws the rectangle and title badge behind wires and components. Fill opacity multiplies the color alpha by `fill_alpha / 255`. A full `project_snapshot` returns the six fields above with four color channels. `inspect file` shows the [native v3](formats.md#native-projects) representation with `properties.frame`, RGB `color` and separate `color_alpha`. See also the [Python helper](python-sdk.md#add-a-frame).
 
+### Inspect native v4 devices
+
+Use the catalog name or the alias in parentheses with `add_component`, `component_geometry` and `geometry_variants`. These commands show the actual terminals and bounds before placement.
+
+```sh
+slew-cli inspect geometry --kind BitSlice --props '{"input_bits":32,"lsb":8,"bits":8}'
+slew-cli inspect geometry --kind ReductionGate --props '{"bits":8,"op":"xor"}'
+slew-cli inspect geometry --kind ResetPulse --props '{"ticks":2,"active_high":true}'
+slew-cli inspect geometry --kind LedBar --props '{"bits":8,"bit_order":"lsb_first"}'
+slew-cli inspect geometry --kind 'Hex Display' --props '{"digits":8,"show_dp":false}'
+slew-cli inspect geometry --kind Breakpoint --props '{"mode":"assert_equal","bits":8}'
+slew-cli inspect geometry --kind Callout --props '{"label":"Data","dx":-60,"dy":30,"elbow":"hv"}'
+```
+
+| Component | Properties and terminals |
+| --- | --- |
+| Bit Slice (`BitSlice`) | `in` has `input_bits` bits. `out` copies `bits` bits from zero-based `lsb`, preserving X and E. Both widths are 1–32 and `lsb + bits <= input_bits`. |
+| Reduction Gate (`ReductionGate`) | Reduce a 1–32 bit `in` bus to one `out` bit. Choose `and`, `or`, `nand`, `nor`, `xor` or `xnor` for `op`. XOR tests odd parity. |
+| Reset Pulse (`ResetPulse`) | One `out` bit stays active for `ticks` (1–65,535, default 2). Set `active_high:false` for an active low pulse. |
+| LED Bar (`LedBar`) | `in` accepts 2–32 bits. Choose `msb_first` or `lsb_first` for `bit_order`. Set polarity with `active_high`. Both displays accept RGBA byte arrays for `on_color`, `off_color` and `background`. |
+| Hex Digit Display (`HexDisplay`, `Hex Display`) | `digits` (1–8) sets the input width to four times the digit count and defaults `show_dp` to true only for one digit. An explicit `show_dp` wins. The single digit with dot keeps `in` and `dp`. Other configurations use `value` and optional `dp` (one bit per digit). Both `in` and `value` address port 0. |
+| Breakpoint | `mode:"trigger"` watches `trigger` with the configured `active_high`. `mode:"assert_equal"` compares `actual` and `expected` (1–32 bits) including X and E. Only a connected low `enable` disables comparison. Both modes accept `enabled`, `label` and `message`. |
+| Callout | No ports or routing obstacle. `dx` and `dy` specify a nonzero vector from the label, each within ±10,000. Keep both ends within ±1,000,000 on each axis. Choose `straight`, `hv` or `vh` for `elbow` and `end`, `both` or `none` for `arrow`. Use Frame color syntax. |
+
+Callouts can move across wires in `reroute_nets.moves`. Explicit extraction reports `annotation_in_child`. The [Python example](python-sdk.md#build-and-run-a-board-with-breakpoints) creates a complete board.
+
 ## Simulation and combinational checks
 
 `sim run`, `sim test`, live rendering and server sessions use the same Stable simulation as the desktop. Each tick settles the circuit before the next edge. Width errors are reported per net. Feedback that fails to converge stops simulation at the propagation limit.
 
 `sim truth-table` and `sim equivalence` (also `sim equiv`) check up to 64 input combinations at a time with `bitslice64`. Both tools compile acyclic, width-matched combinational definitions directly from the document. They neither read nor change live inputs, clocks, checkpoints or history. Start with [a plan](#filter-rows-and-compare-interfaces) to see the cost and pin choices before running a sweep.
+
+### Stop at a breakpoint and re-arm a pulse
+
+Run the [instruments.py example](python-sdk.md#build-and-run-a-board-with-breakpoints) first. The first command stops when Boot releases on tick 2. The second opens a fresh board, advances four ticks ignoring breakpoints, triggers Boot and reports two ticks remaining.
+
+```sh
+slew-cli sim run instruments.lrs --ticks 10
+slew-cli sim inspect instruments.lrs --ticks 4 --trigger-reset-pulse '"Boot"'
+```
+
+Use `serve` to continue in one session. After opening the board and simulation, replace `SESSION` with its session ID.
+
+```jsonl
+{"protocol":2,"tool":"simulation_run","arguments":{"session":"SESSION","ticks":10}}
+{"protocol":2,"tool":"simulation_tick","arguments":{"session":"SESSION"}}
+{"protocol":2,"tool":"simulation_trigger_reset_pulse","arguments":{"session":"SESSION","target":{"label":"Boot"}}}
+{"protocol":2,"tool":"simulation_state","arguments":{"session":"SESSION","watch":[{"label":"Boot","port":"out"}]}}
+```
+
+A new settled hit stops a live run before the next edge, even at tick zero or while waiting for a required predicate. The successful reply includes these fields.
+
+```json
+{"stop_reason":"breakpoint","ticks_advanced":2,"fault":null,"breakpoint_hits":[{"instance_path":[],"component":8,"label":"Ready","message":"Reset released","mode":"trigger","actual":{"bits":1,"binary":"0","number":0},"expected":{"bits":1,"binary":"0","number":0},"hit_count":1}]}
+```
+
+Hits cover the whole hierarchy. `instance_path` contains numeric instance IDs from the root. For a trigger, `expected` is its active bit. A step, settle, tick or other control returns the new `breakpoint_hits` once. State and render reads never consume hits. `active_breakpoints` lists the selected instance's active component IDs, and `reset_pulse_remaining` maps its decimal ID strings to counts. Continuing past a held level produces no repeat until the condition clears and fires again. Reset reloads the pulses and clears hit counts.
+
+Trigger a child pulse with `"target":{"path":["Unit"],"label":"Boot"}`. The action settles its drive and returns the selected instance's state. Use `--ignore-breakpoints` or `"stop_on_breakpoint":false` to run to the normal tick or predicate limit. Isolated tests and batch cases also ignore stops and accept `{"trigger_reset_pulse":{"target":"Boot"}}` in setup or steps.
 
 ### Scope observations and read Stable progress
 
@@ -500,7 +554,7 @@ Save the following as `counter-test.json` and run `slew-cli sim test counter-tes
 }
 ```
 
-Each step has one operation. Use `setup` to load RAM, drive inputs or invoke plugin actions before sampling. Use `vcd` with a new `output` path for a waveform. For a batch, replace `steps` with `cases` containing individual named step lists. `sim test suite.json --jobs 4` runs independent cases and returns them in input order. Give every waveform its own output path. See the [typed test and simulation interfaces](https://github.com/Zebraine/slew/blob/main/crates/slew-cli/python/slew.pyi) for step fields and result shapes.
+Each step has one operation. Use `setup` to load RAM, drive inputs, trigger pulses or invoke plugin actions before sampling. Use `vcd` with a new `output` path for a waveform. For a batch, replace `steps` with `cases` containing individual named step lists. `sim test suite.json --jobs 4` runs independent cases and returns them in input order. Give every waveform its own output path. See the [typed test and simulation interfaces](https://github.com/Zebraine/slew/blob/main/crates/slew-cli/python/slew.pyi) for step fields and result shapes.
 
 A `run` step always requires `ticks`. The [same predicate and deadline rules](#run-to-a-deadline) apply in `simulation_test` and each `simulation_batch` case. An unmet required predicate fails the step with `passed:false` and a `failure` containing `deadline`. This field describes a test failure. A runtime fault instead produces a tool error or a case with `status:"error"` and `error.details.fault`. For an optional early stop, record the deadline and continue as follows.
 
@@ -517,7 +571,7 @@ Each `deadline` records the tick budget, ticks advanced, `require_match`, `match
 
 ## Stateful JSON protocol
 
-The JSON service uses **Protocol 2**. The component catalog schema uses version 1. [Native projects](formats.md#native-projects) use v3 whenever a Frame is present. Without Frames, they use v2 for circuit library sources, snapshots or private circuits and v1 otherwise. Wasmtime plugins use ABI 5. Desktop preferences use v23 (`config patch` accepts `expected_sha256`).
+The JSON service uses **Protocol 2**. The component catalog schema uses version 1. [Native projects](formats.md#native-projects) use v4 for the new devices and extended displays, then v3 for Frames, v2 for circuit library sources, snapshots or private circuits and v1 otherwise. Wasmtime plugins use ABI 5. Desktop preferences use v23 (`config patch` accepts `expected_sha256`).
 
 Start `slew-cli serve` or assert the version at launch with `slew-cli serve --protocol 2`. Send one JSON object per line on stdin and read one envelope per line from stdout. Wait for `data.session_id` from the first request, then replace `SESSION` on subsequent lines in the same process.
 
@@ -861,9 +915,9 @@ The following edit places the gate first in logical level 2, keeps its X coordin
 {"op":"layout_circuit","circuit":1,"nets":[[{"alias":"a","port":0},{"alias":"g","port":"in0"}]],"pinned":[{"alias":"a"}],"partial_columns":[{"index":2,"members":[{"alias":"g"}]}],"lock_x":[{"alias":"g"}],"text":"header","single_fanout":{"mode":"nearby_or_flow","distance":30,"offsets":[0,-40,40],"rotate":true}}
 ```
 
-- Use `columns` for exhaustive left-to-right order. Each nonempty column lists rows top to bottom. Cover every unpinned component once, including Text and Frame. An omission returns all missing IDs in `details.component_ids`, each `id`, `kind` and `label` in `details.omitted`, and a repair suggestion in `details.hint`. Alternatively, use `partial_columns` with distinct indices from 0 through 4095 and nonempty `members`. Each list runs first at its level. Unlisted flow components retain their inferred order after listed members are removed. Empty levels keep their logical indices without taking horizontal space.
+- Use `columns` for exhaustive left-to-right order. Each nonempty column lists rows top to bottom. Cover every unpinned component once, including Text, Frame and Callout. An omission returns all missing IDs in `details.component_ids`, each `id`, `kind` and `label` in `details.omitted`, and a repair suggestion in `details.hint`. Alternatively, use `partial_columns` with distinct indices from 0 through 4095 and nonempty `members`. Each list runs first at its level. Unlisted flow components retain their inferred order after listed members are removed. Empty levels keep their logical indices without taking horizontal space.
 - `lock_x` and `lock_y` independently fix current anchor coordinates. `pinned` fixes both and facing, removes the component from flow and reserves its body. Use `keep_facing` to block rotation independently. Select by `id`, `alias` or `agent_id`. Duplicate selectors in one constraint, out-of-scope components, pinned column members and redundant axis locks on pinned components fail.
-- `text` defaults to `keep`, leaving unlisted Text and Frame annotations fixed. `header` reserves a row above flow. `flow` includes annotations in graph order. Listed annotations follow the requested column.
+- `text` defaults to `keep`, leaving unlisted Text, Frame and Callout annotations fixed. `header` reserves a row above flow. `flow` includes annotations in graph order. Listed annotations follow the requested column.
 - `single_fanout` defaults to `flow`. For an unpinned Constant, Power or Ground driving just one consumer terminal, `nearby` requires an available offset by that terminal. `nearby_or_flow` permits fallback. A listed source has an assigned row and conflicts with required nearby placement. The object form above shows the defaults for the optional parameters. Use a positive distance and 1–64 distinct perpendicular offsets, all multiples of 10 with magnitude at most 1,000,000. The target port’s outward side resolves corner ties. Trials follow array order with offsets perpendicular to that direction. `rotate:false` preserves facing.
 
 The default `origin` is `[40,40]`. `column_gap` and `row_gap` default to 100 and 60 and accept multiples of 10 from 20 to 1000. The solver reserves space backwards from locked positions, then advances past occupied rectangles. Locks can shift the starting point. Anchors use the 10-unit grid and inclusive rotated body and terminal bounds must stay within ±1,000,000. External labels are excluded by default. Search stops after 33,554,432 probes, including relative constraint checks. A failed placement leaves the sheet unchanged. Inspect `field_path`, `component_ids`, `selector_paths`, `axes`, `bounds` and `layout_search` for the conflict and limits.
@@ -1138,9 +1192,9 @@ IDs refer to one sheet and revision. Join `project_metrics` entries by `nets[].i
 | `unconnected_ports` | `component_id`, `port_index`, `port_name`, `role`, `side` and `position` of a port touching no wire or other port. |
 | `crossing_points` | `point` and the two segment IDs in `wires` at an orthogonal crossing of different nets. Its count equals `wire_crossings`. |
 
-The first three checks use body and port bounds, excluding Text, Frame and external labels. Wire interiors count as contacts for ends and ports. `totals` sums the first five lists by name and keeps `wire_crossings` for the sixth. After fixing overlaps and dangling ends, use crossing coordinates to choose a clear corridor for `waypoints` or a shared `trunk`.
+The first three checks use body and port bounds, excluding Text, Frame, Callout and external labels. Wire interiors count as contacts for ends and ports. `totals` sums the first five lists by name and keeps `wire_crossings` for the sixth. After fixing overlaps and dangling ends, use crossing coordinates to choose a clear corridor for `waypoints` or a shared `trunk`.
 
-Omit `labels` or choose `none` to skip label analysis. Supply `text_scope` only with `estimated` or `measured` labels. Both modes add `layout.labels` with `space:"world"`, `included` categories, `excluded` decorations and `items`. Each item identifies its component (`id`, `kind`), `object_kind`, text in `label`, and integer `bounds`. The default `text_scope="document"` covers component labels, Frame titles, Text annotations, internal Button and Tunnel labels, PLA titles and separate width captions. Runtime values, pin markings, PLA dimensions, unnamed tunnel placeholders, plugin graphics and interface artwork and text are excluded.
+Omit `labels` or choose `none` to skip label analysis. Supply `text_scope` only with `estimated` or `measured` labels. Both modes add `layout.labels` with `space:"world"`, `included` categories, `excluded` decorations and `items`. Each item identifies its component (`id`, `kind`), `object_kind`, text in `label`, and integer `bounds`. The default `text_scope="document"` covers component labels, Frame titles, Callout labels, Text annotations, internal Button and Tunnel labels, PLA titles and separate width captions. Runtime values, pin markings, PLA dimensions, unnamed tunnel placeholders, plugin graphics and interface artwork and text are excluded.
 
 | Mode | Source | When to use it |
 | --- | --- | --- |
@@ -1151,9 +1205,9 @@ Measured boxes round the ink minimum down and maximum up on each axis before add
 
 For each wire-label hit, `relation` is `self_width_caption` if the wire's net touches the owner's port and the text is a width caption, `self_label` for other text on that component, or `unrelated` otherwise. The sheet's `layout` reports `self_width_caption_collisions` and `unrelated_wire_label_collisions` in either label mode. Both modes share the same width caption anchor. A clear south edge keeps its original caption. South exits move the caption to a clear edge, above a label or beside a north port column.
 
-Choose `--text-scope static` or `text_scope:"static"` to include Splitter ranges (`branch_caption`), vertical branch markers (`branch_index`), subcircuit artwork including pin labels (`interface_text`) and clipped static plugin graphics (`plugin_text`). Frame titles become `frame_badge` items whose bounds include the pill. Width captions remain separate. Static mode excludes runtime values, symbol markings and dynamic plugin text. Check `included`, `excluded` and `incomplete_kinds` in `layout.labels` before comparing reports.
+Choose `--text-scope static` or `text_scope:"static"` to include Splitter ranges (`branch_caption`), vertical branch markers (`branch_index`), subcircuit artwork including pin labels (`interface_text`) and clipped static plugin graphics (`plugin_text`). Frame titles and Callout labels become `frame_badge` and `callout_badge` items with padded bounds. Static labels also include `slice_range`, `reduction_op`, `actual_caption`, `expected_caption` and `enable_caption`. Width captions remain separate. Static mode excludes runtime values, symbol markings and dynamic plugin text. Check `included`, `excluded` and `incomplete_kinds` in `layout.labels` before comparing reports.
 
-Each branch reports its world `anchor`, zero-based `branch_index` and electrical `port_index` (branch plus one). Only that port's net can produce a `self_branch_caption` hit. A different branch net is `unrelated`. Interface and plugin artwork has no electrical binding, so its hits on multiport devices are conservatively classified as `unrelated`. The layout also reports `self_branch_caption_collisions`. Estimated geometry uses core boxes and deterministic text estimates for the additional kinds. Measured static items report fractional `ink_bounds` after rotation and clipping, plus `badge_bounds` for Frames. Intersections use those fractional boxes before rounding results outward. Both scopes use text enclosures, so whitespace between glyphs can contribute to a hit.
+Each branch reports its world `anchor`, zero-based `branch_index` and electrical `port_index` (branch plus one). Only that port's net can produce a `self_branch_caption` hit. A different branch net is `unrelated`. Interface and plugin artwork has no electrical binding, so its hits on multiport devices are conservatively classified as `unrelated`. The layout also reports `self_branch_caption_collisions`. Estimated geometry uses core boxes and deterministic text estimates for the additional kinds. Measured static items report fractional `ink_bounds` after rotation and clipping, plus `badge_bounds` for Frames and Callouts. Intersections use those fractional boxes before rounding results outward. Both scopes use text enclosures, so whitespace between glyphs can contribute to a hit.
 
 ### Guide a wire
 
