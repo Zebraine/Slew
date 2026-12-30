@@ -430,17 +430,23 @@ impl State {
         if std::mem::take(&mut self.shell.reset_pointer) {
             tx.cancel_pointer();
         }
-        if let Some((list, offset)) = self.shell.library_scroll.take()
+        let library_scroll = self.shell.library_scroll.take();
+        if let Some((list, offset)) = library_scroll
             && matches!(self.panels.host, Some(HostDialog::Libraries(_)))
         {
             tx.scroll_to_instant(list, 0., offset);
         }
         if std::mem::take(&mut self.shell.library_focus)
-            && matches!(self.panels.host, Some(HostDialog::Libraries(_)))
+            && matches!(&self.panels.host, Some(HostDialog::Libraries(m)) if m.list_key().is_some() && m.busy.is_none())
             && self.edit.is_none()
-            && let Some((scope, key)) = self.panels.ring.target()
         {
-            tx.focus_in_and_reveal(scope, key, true);
+            if let Some((scope, key)) = self.panels.ring.target() {
+                tx.focus_in_and_reveal(scope, key, true);
+            } else if library_scroll.is_some() {
+                // A fast scan can complete before the replacement list registers
+                // its controls. Retry once after the scroll restoration frame.
+                self.shell.library_focus = true;
+            }
         }
         if let Some(id) = self.shell.initial_focus.take()
             && self.blocked()
@@ -480,7 +486,7 @@ impl State {
                 );
             }
         }
-        let mut redraw = self.refresh() || scanned;
+        let mut redraw = self.refresh() || scanned || self.shell.library_focus;
         if let Some(HostDialog::ExportPreview(v)) = &mut self.panels.host {
             v.follow(&self.m, self.revision);
         }
