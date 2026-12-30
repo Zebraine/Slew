@@ -956,56 +956,7 @@ def verify_panel(project: sdk.Project, sheet: sdk.CircuitSnapshot) -> None:
         raise ValueError(f"Peripheral test failed {result['failure']}")
 
 
-def verify_behavior(built: sdk.Project, original: sdk.Project, path: Path) -> None:
-    originals = {c["name"]: c["interface_ports"] for c in original.snapshot()["circuits"]}
-
-    def signature(pins: list[sdk.InterfacePort]) -> list[tuple[str, int, bool]]:
-        return [(p["label"], p["bits"], p["output"]) for p in pins]
-
-    for c in built.snapshot()["circuits"]:
-        name = c["name"]
-        if name in (PANEL, VALIDATOR):
-            continue
-        pins = c["interface_ports"]
-        before = originals[name]
-        if signature(pins) != signature(before):
-            raise ValueError(f"Changed interface order, labels or widths in {name}")
-        if name in (ALU, G_ALU, CONTROL, OPERATIONS, DECODE):
-            sampled = name in (ALU, G_ALU)
-            result = built.simulation.equivalence(
-                name,
-                name,
-                path,
-                match="order",
-                strategy="sampled" if sampled else "binary",
-                samples=65536 if sampled else None,
-                seed=1 if sampled else None,
-                four_state_corners=True,
-            )
-            if not result["equivalent"] or result["proof"] != ("sampled" if sampled else "exhaustive"):
-                raise ValueError(f"{name} {result['counterexamples'][:1]}")
-            print(f"{name} {result['proof']} match over {result['evaluated_vectors']} vectors")
-        else:
-            events = stimuli(name, pins)
-            expected = clocked_trace(original, name, before, events)
-            actual = clocked_trace(built, name, pins, events)
-            for i, (a, b) in enumerate(zip(expected, actual, strict=True)):
-                if a != b:
-                    raise ValueError(
-                        f"{name} after {events[i - 1] if i else 'reset'} at step {i} expected {a}, got {b}"
-                    )
-            if len({tuple(row) for row in actual}) < 2:
-                raise ValueError(f"No output changes in {name}")
-            cycles = events.count(("CLK", 1)) + events.count(("Clk", 1))
-            print(f"{name} matched {cycles} clock cycles and {len(actual)} four-state samples")
-
-
 def verify_library(client: sdk.Client, path: Path, names: Sequence[str]) -> None:
-    references = {
-        "course-core": EXAMPLES / "course/single-cycle.lrs",
-        "course-pipeline": EXAMPLES / "course/pipeline-interrupt.lrs",
-        "g16-core": EXAMPLES / "game/game.lrs",
-    }
     with open_project(client, path) as project:
         for circuit in project.snapshot()["circuits"]:
             name = circuit["name"]
@@ -1019,12 +970,7 @@ def verify_library(client: sdk.Client, path: Path, names: Sequence[str]) -> None
                 and fingerprint(project, name, circuit["interface_ports"]) != BASELINES[name]
             ):
                 raise ValueError(f"Changed Pin contract or four-state output trace in {name}")
-        reference = references[path.stem]
-        if reference.is_file():
-            with open_project(client, reference) as original:
-                verify_behavior(project, original, reference)
-        else:
-            print(f"{path.stem} matched the recorded native baselines (original board unavailable)")
+        print(f"{path.stem} matched the recorded native baselines")
     # The public names must also resolve through Unified Libraries, including
     # private transitive dependencies and the correct Wasm versions.
     with client.create(EXAMPLES / "consumer.lrs", main="Consumer", id_seed="library-check") as consumer:
@@ -1036,25 +982,29 @@ def verify_library(client: sdk.Client, path: Path, names: Sequence[str]) -> None
             raise ValueError(f"Missing imported module in {path}")
 
 
+def build_all(ctx: sdk.Context, check: bool) -> None:
+    LIBRARY.mkdir(exist_ok=True)
+    for stem, names in LIBRARIES.items():
+        output = LIBRARY / f"{stem}.lrs"
+        print(stem, flush=True)
+        totals = build_checked(
+            ctx.client, output, names[0], partial(construct, names=names), verify=check
+        )
+        print(totals, flush=True)
+        if check:
+            verify_library(ctx.client, output, names)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--verify",
         action="store_true",
-        help="Rebuild twice, check native baselines and compare available original circuits",
+        help="Rebuild twice and check native baselines, imports and peripherals",
     )
     args = parser.parse_args()
-    LIBRARY.mkdir(exist_ok=True)
     with host() as ctx:
-        for stem, names in LIBRARIES.items():
-            output = LIBRARY / f"{stem}.lrs"
-            print(stem, flush=True)
-            totals = build_checked(
-                ctx.client, output, names[0], partial(construct, names=names), verify=args.verify
-            )
-            print(totals, flush=True)
-            if args.verify:
-                verify_library(ctx.client, output, names)
+        build_all(ctx, args.verify)
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from functools import partial
 from pathlib import Path
 
@@ -10,7 +11,9 @@ from common import (
     ASSETS,
     EXAMPLES,
     LIBRARY,
+    Trace,
     build_checked,
+    golden_option,
     host,
     load_hex,
     open_project,
@@ -185,7 +188,40 @@ def build_board(project: sdk.Project, *, output: Path, image: Path, title: str, 
             sheet.connect(tunnel(sheet, name, (target_x - 40, 870), "east", bits), status[0])
 
 
-def verify_board(saved: sdk.Project, output: Path, image: Path) -> None:
+FINGERPRINTS = {
+    "game": "b69d6c11dc560fcde4641fd148d0fa8723c11b107077a1dfc8068abf24538505",
+    "ping-pong": "25d31613657cc3bad013a51eb562547a756d0797b10d7a602d03ef590b741784",
+}
+
+
+def verify_game(saved: sdk.Project, stem: str) -> None:
+    circuits = saved.snapshot()["circuits"]
+    parts = next(c["components"] for c in circuits if c["main"])
+    keyboard = next(c["id"] for c in parts if "plugin" in c and c["plugin"]["tool"] == "keyboard")
+    bus = next(c for c in parts if c.get("label") == IO)
+    if "circuit_id" not in bus:
+        raise ValueError("Expected the G16 memory and IO instance")
+    memory = next(c for c in circuits if c["id"] == bus["circuit_id"])
+    (ram,) = (c["id"] for c in memory["components"] if c["kind"] == "RAM")
+    trace = Trace(saved, [
+        {"kind": "Probe", "label": "PC"},
+        {"kind": "Probe", "label": "DEBUG"},
+        {"kind": "LED", "label": "HALTED"},
+        {"kind": "LED", "label": "FAULT"},
+    ])
+    trace.pulse("RESET", 2)
+    trace.advance(2048)
+    for key in ("Space", "ArrowUp"):
+        for pressed in (True, False):
+            argument = json.dumps({"type": "key", "key": key, "pressed": pressed})
+            result = trace.sim.plugin_action("key", argument, id=keyboard)
+            if result["fault"] or not result["settled"] or result["state"]["diagnostics"]:
+                raise ValueError(f"Failed input {key}")
+            trace.advance(64 if pressed else 1024)
+    trace.check(stem, FINGERPRINTS[stem], ram, [bus["id"]])
+
+
+def verify_board(saved: sdk.Project, output: Path, image: Path, golden: Path | None) -> None:
     # build_checked already checks electrical errors and layout across all definitions.
     check = saved.check(scope="hierarchy")
     if check["diagnostics"]:
@@ -194,16 +230,16 @@ def verify_board(saved: sdk.Project, output: Path, image: Path) -> None:
     for key in ("crossing_points", "label_overlaps", "unrelated_wire_label_collisions"):
         if issues := layout.get(key):
             raise ValueError(f"{output.name} {key} {issues}")
-    sources = saved.snapshot("main", fields=["plugin_sources", "dependencies"])
+    sources = saved.snapshot("main", fields=["plugin_sources", "libraries"])
     if sources["plugin_sources"] != [plugin_source(name, output) for name in ("input", "display")]:
         raise ValueError(sources["plugin_sources"])
     libraries = sources.get("circuit_libraries", [])
     if [lib["path"] for lib in libraries] != ["library/g16-core.lrs"]:
         raise ValueError(libraries)
-    for lib in saved.check_library_updates()["libraries"]:
-        if lib["status"] != "synced":
-            raise ValueError(lib)
-    verify_golden(saved, output.stem)
+    if golden is not None:
+        verify_golden(saved, output.stem, directory=golden)
+    else:
+        verify_game(saved, output.stem)
     # Read the whole image, including instructions the trace never executes.
     words = load_hex(image, capacity=1 << 16)
     for address in range(0, len(words), 4096):
@@ -213,34 +249,39 @@ def verify_board(saved: sdk.Project, output: Path, image: Path) -> None:
             raise ValueError(f"{output.name} program ROM differs from {image.name} at block {address}")
 
 
+def build_all(ctx: sdk.Context, check: bool, golden: Path | None) -> None:
+    for stem, image, title, controls in (
+        (
+            "game",
+            ASSETS / "snake.hex",
+            "Snake",
+            "Use the arrow keys to turn. Eat red food and avoid walls and your tail.",
+        ),
+        (
+            "ping-pong",
+            ASSETS / "ping-pong.hex",
+            "Ping-Pong",
+            "Use Up and Down for the left paddle, Z and X for the right. First to 7 wins.",
+        ),
+    ):
+        output = EXAMPLES / f"{stem}.lrs"
+        populate = partial(build_board, output=output, image=image, title=title, controls=controls)
+        totals = build_checked(ctx.client, output, "main", populate, verify=check)
+        print(stem, totals, flush=True)
+        if check:
+            with open_project(ctx.client, output) as saved:
+                verify_board(saved, output, image, golden)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--verify", action="store_true", help="Build twice and replay both golden traces"
+        "--verify", action="store_true", help="Build twice and simulate both games"
     )
+    golden_option(parser)
     args = parser.parse_args()
     with host() as ctx:
-        for stem, image, title, controls in (
-            (
-                "game",
-                ASSETS / "snake.hex",
-                "Snake",
-                "Use the arrow keys to turn. Eat red food and avoid walls and your tail.",
-            ),
-            (
-                "ping-pong",
-                ASSETS / "ping-pong.hex",
-                "Ping-Pong",
-                "Use Up and Down for the left paddle, Z and X for the right. First to 7 wins.",
-            ),
-        ):
-            output = EXAMPLES / f"{stem}.lrs"
-            populate = partial(build_board, output=output, image=image, title=title, controls=controls)
-            totals = build_checked(ctx.client, output, "main", populate, verify=args.verify)
-            print(stem, totals, flush=True)
-            if args.verify:
-                with open_project(ctx.client, output) as saved:
-                    verify_board(saved, output, image)
+        build_all(ctx, args.verify, args.golden_dir)
 
 
 if __name__ == "__main__":

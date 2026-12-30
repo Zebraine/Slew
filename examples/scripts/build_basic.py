@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+from functools import partial
 from itertools import pairwise
+from pathlib import Path
 
 from common import (
     EXAMPLES,
-    GOLDEN,
     build_checked,
+    golden_option,
     host,
     open_project,
     plugin_source,
@@ -180,9 +182,9 @@ def verify_counter(project: sdk.Project) -> None:
     print("Counter passed two full modulo-16 cycles")
 
 
-def verify_register_file(project: sdk.Project) -> None:
-    if (GOLDEN / "register-file.json").is_file():
-        verify_golden(project, "register-file")
+def verify_register_file(project: sdk.Project, *, golden: Path | None) -> None:
+    if golden is not None:
+        verify_golden(project, "register-file", directory=golden)
 
     # Reproduce slew-bench's width-prefixed, least-significant-bit-first FNV-1a
     # digest even in a release archive without the original golden recording.
@@ -212,6 +214,35 @@ def verify_register_file(project: sdk.Project) -> None:
     print(f"Register file passed 512 ticks ({digest:016x}) and dual readback")
 
 
+def build_all(ctx: sdk.Context, check: bool, golden: Path | None) -> None:
+    for stem, name, populate, test in [
+        ("adder", "Adder", adder, verify_adder),
+        ("counter", "Counter", counter, verify_counter),
+        ("register-file", "RegisterFile", register_file, partial(verify_register_file, golden=golden)),
+    ]:
+        output = EXAMPLES / f"{stem}.lrs"
+        totals = build_checked(
+            ctx.client, output, name, populate, verify=check
+        )
+        if totals["wire_crossings"]:
+            raise ValueError(f"Wire crossings in {output}")
+        print(
+            f"{output.name}: {totals['components']} components, {totals['wires']} wires"
+        )
+        if check:
+            with open_project(ctx.client, output) as saved:
+                expected = (
+                    [plugin_source("course", output)]
+                    if stem == "register-file"
+                    else []
+                )
+                if saved.snapshot()["plugin_sources"] != expected:
+                    raise ValueError(f"Unexpected dependencies in {output}")
+                if warnings := saved.check(scope="hierarchy")["diagnostics"]:
+                    raise ValueError(warnings)
+                test(saved)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -219,34 +250,10 @@ def main() -> None:
         action="store_true",
         help="rebuild twice and simulate the saved boards",
     )
+    golden_option(parser)
     args = parser.parse_args()
     with host() as ctx:
-        for stem, name, populate, test in [
-            ("adder", "Adder", adder, verify_adder),
-            ("counter", "Counter", counter, verify_counter),
-            ("register-file", "RegisterFile", register_file, verify_register_file),
-        ]:
-            output = EXAMPLES / f"{stem}.lrs"
-            totals = build_checked(
-                ctx.client, output, name, populate, verify=args.verify
-            )
-            if totals["wire_crossings"]:
-                raise ValueError(f"Wire crossings in {output}")
-            print(
-                f"{output.name}: {totals['components']} components, {totals['wires']} wires"
-            )
-            if args.verify:
-                with open_project(ctx.client, output) as saved:
-                    expected = (
-                        [plugin_source("course", output)]
-                        if stem == "register-file"
-                        else []
-                    )
-                    if saved.snapshot()["plugin_sources"] != expected:
-                        raise ValueError(f"Unexpected dependencies in {output}")
-                    if warnings := saved.check(scope="hierarchy")["diagnostics"]:
-                        raise ValueError(warnings)
-                    test(saved)
+        build_all(ctx, args.verify, args.golden_dir)
 
 
 if __name__ == "__main__":

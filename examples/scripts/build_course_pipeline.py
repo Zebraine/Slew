@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 from collections import defaultdict
 from collections.abc import Callable
@@ -15,9 +14,10 @@ from typing import cast
 from common import (
     ASSETS,
     EXAMPLES,
-    GOLDEN,
     LIBRARY,
+    Trace,
     build_checked,
+    golden_option,
     host,
     load_hex,
     open_project,
@@ -1408,37 +1408,14 @@ FINGERPRINTS = {
 
 
 def verify_fingerprint(project: sdk.Project, board: Board, targets: dict[Channel, sdk.SignalTarget]) -> None:
-    sim = project.simulation
-    start = sim.open()
-    if start["fault"] or start["diagnostics"] or not start["settled"]:
-        raise ValueError(f"Initial simulation failed in {board.stem}")
-    digest = hashlib.sha256()
     watch: list[sdk.SignalTarget] = []
     ports = {"RAM": 7, "Hex Digit Display": 2}
     for key, target in sorted(targets.items()):
         for port in range(ports.get(key[0], 1)):
             watch.append({**target, "port": port})
 
-    def advance(ticks: int) -> None:
-        while ticks:
-            count = min(ticks, 256)
-            result = sim.run(count, watch=watch, sample_every=1)
-            rows = result.get("trace", [])
-            if result["fault"] or result["diagnostics"] or len(rows) != count:
-                raise ValueError(f"Incomplete simulation in {board.stem}")
-            for row in rows:
-                if not row["settled"]:
-                    raise ValueError(f"Unsettled simulation in {board.stem}")
-                digest.update("".join(row["values"]).encode("ascii"))
-            ticks -= count
-
-    def pulse(label: str, ticks: int = 4) -> None:
-        for value in (1, 0):
-            result = sim.set_input(value, label=label, kind="Button")
-            if result["fault"] or not result["settled"]:
-                raise ValueError(f"Failed input {label}")
-            advance(ticks)
-
+    trace = Trace(project, watch)
+    advance, pulse = trace.advance, trace.pulse
     nested = board.stem == "pipeline-interrupt"
     if nested:
         advance(2048)
@@ -1453,18 +1430,10 @@ def verify_fingerprint(project: sdk.Project, board: Board, targets: dict[Channel
     ram = targets["RAM", "", 0].get("id")
     if ram is None:
         raise ValueError("Missing data RAM")
-    extent = sim.memory_read(id=ram)["nonzero"]
-    blocks = []
-    first, end = extent["start"], extent["end_exclusive"]
-    if first is not None and end is not None:
-        blocks.append([first, sim.memory_read(first, end - first, id=ram)["words"]])
-    digest.update(json.dumps([extent, blocks], sort_keys=True).encode("ascii"))
-    if digest.hexdigest() != FINGERPRINTS[board.stem]:
-        raise ValueError(f"Changed trace or RAM in {board.stem}")
-    print(f"{board.stem} matched the {len(watch)}-signal fingerprint and RAM")
+    trace.check(board.stem, FINGERPRINTS[board.stem], ram)
 
 
-def verify(project: sdk.Project, board: Board, output: Path) -> None:
+def verify(project: sdk.Project, board: Board, output: Path, golden: Path | None) -> None:
     snapshot = project.snapshot()
     if snapshot["plugin_sources"] != [plugin_source("course", output)]:
         raise ValueError(f"Unexpected plugin source in {output}")
@@ -1472,33 +1441,38 @@ def verify(project: sdk.Project, board: Board, output: Path) -> None:
     if {lib["path"] for lib in libraries} != {f"library/{name}" for name in LIBRARIES}:
         raise ValueError(f"Unexpected library sources in {output}")
     targets = trace_targets(snapshot, board)
-    path = GOLDEN / f"{board.stem}.json"
-    if path.is_file():
+    if golden is not None:
+        path = golden / f"{board.stem}.json"
         trace = json.loads(path.read_text(encoding="utf-8"))
         mapped = {s["id"]: targets[s["kind"], s["label"], s["index"]] for s in trace["signals"]}
-        verify_golden(project, board.stem, targets=mapped)
+        verify_golden(project, board.stem, targets=mapped, directory=golden)
     else:
         verify_fingerprint(project, board, targets)
+
+
+def build_all(ctx: sdk.Context, check: bool, golden: Path | None) -> None:
+    for board in BOARDS:
+        output = EXAMPLES / f"{board.stem}.lrs"
+        totals = build_checked(
+            ctx.client,
+            output,
+            board.main,
+            partial(populate, board=board, output=output),
+            verify=check,
+        )
+        print(f"{output.name} {totals}", flush=True)
+        if check:
+            with open_project(ctx.client, output) as saved:
+                verify(saved, board, output, golden)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify", action="store_true", help="Build twice and replay the course traces")
+    golden_option(parser)
     args = parser.parse_args()
     with host() as ctx:
-        for board in BOARDS:
-            output = EXAMPLES / f"{board.stem}.lrs"
-            totals = build_checked(
-                ctx.client,
-                output,
-                board.main,
-                partial(populate, board=board, output=output),
-                verify=args.verify,
-            )
-            print(f"{output.name} {totals}", flush=True)
-            if args.verify:
-                with open_project(ctx.client, output) as saved:
-                    verify(saved, board, output)
+        build_all(ctx, args.verify, args.golden_dir)
 
 
 if __name__ == "__main__":

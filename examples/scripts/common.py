@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -51,6 +52,13 @@ else:
             import slew as sdk  # pyright: ignore[reportMissingImports]
         finally:
             sys.path.pop(0)
+
+
+def golden_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--golden-dir", type=Path, default=GOLDEN if GOLDEN.is_dir() else None,
+        help=f"Replay reference traces (automatically used when {GOLDEN} exists)",
+    )
 
 
 def plugin_path(name: str) -> Path:
@@ -146,6 +154,18 @@ def build_checked(
             raise ValueError(f"Non-deterministic rebuild of {output}")
         first = data
     with open_project(client, output) as saved:
+        if verify:
+            sources = saved.snapshot(fields=["libraries", "plugin_sources"])
+            for plugin in sources["plugin_sources"]:
+                name = plugin["plugin"].removeprefix("org.slew.")
+                if plugin != plugin_source(name, output):
+                    raise ValueError(f"Unexpected module hint in {output} {plugin}")
+            for library in sources.get("circuit_libraries", []):
+                if library["fallback"] or library["path"] != f"library/{library['id']}.lrs":
+                    raise ValueError(f"Non-portable circuit library in {output} {library}")
+            for item in saved.check_library_updates()["libraries"]:
+                if item["status"] != "synced" or item.get("tier") != "project":
+                    raise ValueError(f"Could not resolve {item['id']} relative to {output}")
         return check_project(saved)
 
 
@@ -198,7 +218,7 @@ def verify_golden(
     *,
     targets: Mapping[int, sdk.SignalTarget] | None = None,
     kinds: AbstractSet[str] | None = None,
-    directory: Path = GOLDEN,
+    directory: Path,
 ) -> None:
     """Replay a baseline on a freshly opened project. Keys in targets are original IDs.
 
@@ -273,3 +293,46 @@ def verify_golden(
             if sim.memory_read(address, len(words), id=key, path=path)["words"] != words:
                 raise ValueError(f"Changed RAM at {address} in {stem}")
     print(f"{stem} matched {elapsed} ticks × {len(columns)} signals")
+
+
+class Trace:
+    """Check the original four-state output rows and final RAM without external recordings."""
+
+    def __init__(self, project: sdk.Project, watch: list[sdk.SignalTarget]):
+        self.sim = project.simulation
+        self.watch = watch
+        self.digest = hashlib.sha256()
+        start = self.sim.open()
+        if start["ticks"] or start["fault"] or start["diagnostics"] or not start["settled"]:
+            raise ValueError("Initial simulation failed")
+
+    def advance(self, ticks: int) -> None:
+        while ticks:
+            count = min(ticks, 256)
+            result = self.sim.run(count, watch=self.watch, sample_every=1)
+            rows = result.get("trace", [])
+            if result["fault"] or result["diagnostics"] or len(rows) != count:
+                raise ValueError("Incomplete simulation trace")
+            for row in rows:
+                if not row["settled"]:
+                    raise ValueError("Unsettled simulation")
+                self.digest.update("".join(row["values"]).encode("ascii"))
+            ticks -= count
+
+    def pulse(self, label: str, ticks: int = 4) -> None:
+        for value in (1, 0):
+            result = self.sim.set_input(value, label=label, kind="Button")
+            if result["fault"] or not result["settled"] or result["state"]["diagnostics"]:
+                raise ValueError(f"Failed input {label}")
+            self.advance(ticks)
+
+    def check(self, stem: str, expected: str, ram: int, path: list[int] | None = None) -> None:
+        extent = self.sim.memory_read(id=ram, path=path)["nonzero"]
+        blocks = []
+        first, end = extent["start"], extent["end_exclusive"]
+        if first is not None and end is not None:
+            blocks.append([first, self.sim.memory_read(first, end - first, id=ram, path=path)["words"]])
+        self.digest.update(json.dumps([extent, blocks], sort_keys=True).encode("ascii"))
+        if self.digest.hexdigest() != expected:
+            raise ValueError(f"Changed trace or RAM in {stem}")
+        print(f"{stem} matched the {len(self.watch)}-signal fingerprint and RAM")

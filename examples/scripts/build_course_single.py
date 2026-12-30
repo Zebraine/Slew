@@ -1,7 +1,7 @@
 """Build four single-cycle RISC-V course boards with the Slew Python SDK.
 
-Run with --verify to rebuild twice, replay the Stage 0 traces and check the
-single-cycle benchmark. Only the verifier needs the external golden traces.
+Run with --verify to rebuild twice, replay the course workloads and check the
+single-cycle benchmark. External traces enable detailed signal comparisons.
 """
 
 from __future__ import annotations
@@ -975,37 +975,66 @@ def targets(project: sdk.Project, stem: str) -> dict[int, sdk.SignalTarget]:
     return mapping
 
 
-def verify(client: sdk.Client, output: Path) -> None:
+FINGERPRINTS = {
+    "single-cycle": "8943c748d60b0cf79563ab1dfbcac623d411b7639981cbc104583321ef0038fc",
+    "instruction-coverage": "90e52cbfda177f4e6b3f95ee34e0fd29a1871aef1c81ef6f6138ffce3aed7297",
+    "single-interrupt": "bf5385a671a0ad7dda585353b25686414b0dafdb95bbf9cddeba5adbc80dc58d",
+    "nested-interrupt": "dfd027b1027c0535a0362317ed14102c9161d6ed8667a337c862aeca08a1147c",
+}
+
+
+def verify_fingerprint(project: sdk.Project, stem: str) -> None:
+    pins = [*OUTPUTS, "IR1", "IR2", "IR3"]
+    trace = common.Trace(project, [{"kind": "Pin", "label": name} for name in pins])
+    trace.pulse("复位", 0)
+    trace.advance(1024)
+    if stem in PANELS:
+        trace.pulse("继续运行")
+        for button in ("1", "2", "3"):
+            trace.pulse(button)
+            trace.advance(140)
+        trace.advance(1024)
+    main = next(c for c in project.snapshot()["circuits"] if c["main"])
+    (ram,) = (c["id"] for c in main["components"] if c["kind"] == "RAM")
+    trace.check(stem, FINGERPRINTS[stem], ram)
+
+
+def verify(client: sdk.Client, output: Path, golden: Path | None) -> None:
     with common.open_project(client, output) as project:
         sources = project.snapshot(fields=["libraries", "plugin_sources"])
         if sources["plugin_sources"] != [common.plugin_source("course", output)]:
             raise ValueError(f"Unexpected course module path in {output}")
         if [s["path"] for s in sources.get("circuit_libraries", [])] != ["library/course-core.lrs"]:
             raise ValueError(f"Unexpected circuit library in {output}")
-        for item in project.check_library_updates()["libraries"]:
-            if item["status"] != "synced" or item.get("tier") != "project":
-                raise ValueError(f"Could not resolve {item['id']} relative to {output}")
-        common.verify_golden(project, output.stem, targets=targets(project, output.stem))
+        if golden is not None:
+            common.verify_golden(project, output.stem, targets=targets(project, output.stem), directory=golden)
+        else:
+            verify_fingerprint(project, output.stem)
     if output.stem == "single-cycle":
         with common.open_project(client, output) as project:
             benchmark(project)
 
 
+def build_all(ctx: sdk.Context, check: bool, golden: Path | None) -> None:
+    for stem, title in BOARDS.items():
+        output = common.EXAMPLES / f"{stem}.lrs"
+        totals = common.build_checked(
+            ctx.client, output, title, partial(populate, output=output), verify=check
+        )
+        print(f"{output.name}  {totals['circuits']} circuits, {totals['components']} components")
+        if check:
+            verify(ctx.client, output, golden)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--verify", action="store_true", help=f"Compare two builds and replay {common.GOLDEN}"
+        "--verify", action="store_true", help="Compare two builds and replay the course workloads"
     )
+    common.golden_option(parser)
     args = parser.parse_args()
     with common.host() as ctx:
-        for stem, title in BOARDS.items():
-            output = common.EXAMPLES / f"{stem}.lrs"
-            totals = common.build_checked(
-                ctx.client, output, title, partial(populate, output=output), verify=args.verify
-            )
-            print(f"{output.name}  {totals['circuits']} circuits, {totals['components']} components")
-            if args.verify:
-                verify(ctx.client, output)
+        build_all(ctx, args.verify, args.golden_dir)
 
 
 if __name__ == "__main__":
