@@ -1,4 +1,4 @@
-"""Build the four-bit adder, modulo-16 counter and dual-read register file."""
+"""Build the three starter boards and a native instrument panel."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from common import (
     host,
     open_project,
     plugin_source,
+    samples,
     sdk,
     verify_golden,
 )
@@ -71,6 +72,59 @@ def counter(project: sdk.Project) -> None:
         wire(c, (120, 160), (250, 160))
         wire(c, (120, 110), (170, 110), (170, 150), (250, 150))
         wire(c, (120, 210), (170, 210), (170, 170), (250, 170))
+
+
+def instruments(project: sdk.Project) -> None:
+    with project.edit() as batch:
+        c = batch.circuit(1)
+        for x, y, w, h, title, color in (
+            (40, 60, 510, 310, "16-bit counter", "#2865AF"),
+            (570, 60, 340, 310, "Low byte", "#097C75"),
+            (40, 400, 870, 130, "Power-on reset", "#87499B"),
+        ):
+            c.add_frame(
+                (x, y),
+                width=w,
+                height=h,
+                label=title,
+                color=color,
+                fill_alpha=14,
+                font={"size": 17, "bold": True},
+            )
+
+        c.add("Clock", (130, 330), label="Clock", props={"high_ticks": 1, "low_ticks": 1})
+        c.add("Counter", (280, 230), bits=16, props={"trigger": "rising", "counter_max": 65535})
+        c.add("Power", (210, 130))
+        c.add("Ground", (310, 130), facing="north")
+        wire(c, (210, 130), (210, 180), (260, 180), (260, 210))
+        wire(c, (310, 130), (310, 180), (270, 180), (270, 210))
+        wire(c, (130, 330), (260, 330), (260, 250))
+        for y, bits, dy in [(170, 1, -10), (230, 16, 0), (290, 1, 10)]:
+            c.add("Constant", (130, y), bits=bits, value=0)
+            if dy:
+                wire(c, (130, y), (180, y), (180, 230 + dy), (250, 230 + dy))
+            else:
+                wire(c, (130, y), (250, y))
+
+        c.add_hex_display((370, 180), digits=4, show_dp=False)
+        c.add_bit_slice((660, 230), input_bits=16, bits=8, lsb=0)
+        c.add_led_bar((770, 230), bits=8, bit_order="msb_first", on_color=(28, 189, 148, 255))
+        c.add_reduction_gate((790, 310), bits=8, op="nor")
+        c.add("LED", (840, 310), label="Zero", props={"on_color": [28, 189, 148, 255]})
+        wire(c, (280, 230), (370, 230), (620, 230))
+        wire(c, (370, 230), (370, 180))
+        wire(c, (660, 230), (710, 230), (770, 230))
+        wire(c, (710, 230), (710, 310), (750, 310))
+        wire(c, (790, 310), (840, 310))
+        c.add_callout((730, 140), dx=-90, dy=70, elbow="hv", label="Take bits 7 to 0", color="#097C75")
+
+        c.add_reset_pulse((130, 470), ticks=2, label="Boot", label_facing="north")
+        c.add_breakpoint(
+            (430, 470), active_high=False, label="Ready", label_facing="north", message="Reset released"
+        )
+        wire(c, (130, 470), (270, 470), (430, 470))
+        wire(c, (270, 470), (270, 250))
+        c.add_callout((650, 470), dx=-180, label="Pause on release at tick 2", color="#87499B")
 
 
 def register_file(project: sdk.Project) -> None:
@@ -182,6 +236,49 @@ def verify_counter(project: sdk.Project) -> None:
     print("Counter passed two full modulo-16 cycles")
 
 
+def verify_instruments(project: sdk.Project) -> None:
+    (sheet,) = project.snapshot()["circuits"]
+    ids = {part["kind"]: part["id"] for part in sheet["components"]}
+    watch: list[sdk.SignalTarget] = [
+        {"id": ids["Hex Digit Display"], "port": "value"},
+        {"id": ids["LED Bar"], "port": "in"},
+        {"label": "Zero"},
+    ]
+    sim = project.simulation
+    sim.open()
+    for hit_count in (1, 2):
+        result = sim.run(20, watch=watch)
+        (hit,) = result["breakpoint_hits"]
+        if (
+            result["stop_reason"] != "breakpoint"
+            or result["ticks_advanced"] != 2
+            or result["fault"]
+            or result["diagnostics"]
+            or hit["hit_count"] != hit_count
+            or hit["label"] != "Ready"
+            or hit["message"] != "Reset released"
+            or result["active_breakpoints"] != [hit["component"]]
+            or [value["number"] for value in result["watch"]] != [0, 0, 1]
+        ):
+            raise ValueError(f"Unexpected release {result}")
+        # A held trigger must let the next 256 rising edges through, including byte wrap.
+        for tick, row in enumerate(samples(sim, watch, 512), 1):
+            count = (tick + 1) // 2
+            byte = count & 255
+            if row["values"] != [f"{count:016b}", f"{byte:08b}", str(int(byte == 0))]:
+                raise ValueError(f"Unexpected instruments at {row}")
+        if hit_count == 1:
+            pulse = sim.trigger_reset_pulse("Boot")
+            if (
+                not pulse["settled"]
+                or pulse["fault"]
+                or pulse["state"]["active_breakpoints"]
+                or pulse["state"]["reset_pulse_remaining"][str(ids["Reset Pulse"])] != 2
+            ):
+                raise ValueError(f"Reset did not re-arm the breakpoint {pulse}")
+    print("Instruments paused twice on reset release and counted through both low-byte wraps")
+
+
 def verify_register_file(project: sdk.Project, *, golden: Path | None) -> None:
     if golden is not None:
         verify_golden(project, "register-file", directory=golden)
@@ -218,6 +315,7 @@ def build_all(ctx: sdk.Context, check: bool, golden: Path | None) -> None:
     for stem, name, populate, test in [
         ("adder", "Adder", adder, verify_adder),
         ("counter", "Counter", counter, verify_counter),
+        ("instruments", "Instruments", instruments, verify_instruments),
         ("register-file", "RegisterFile", register_file, partial(verify_register_file, golden=golden)),
     ]:
         output = EXAMPLES / f"{stem}.lrs"
@@ -225,8 +323,8 @@ def build_all(ctx: sdk.Context, check: bool, golden: Path | None) -> None:
             ctx.client, output, name, populate, verify=check,
             modules=("course",) if stem == "register-file" else (),
         )
-        if totals["wire_crossings"]:
-            raise ValueError(f"Wire crossings in {output}")
+        if totals["wire_crossings"] or totals.get("wire_label_collisions"):
+            raise ValueError(f"Obstructed wiring in {output}")
         print(
             f"{output.name}: {totals['components']} components, {totals['wires']} wires"
         )

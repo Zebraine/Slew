@@ -206,6 +206,11 @@ class Sheet:
             self.tap(bend, target, side, net, bits, abs(end - bend))
 
     def split(self, src: Net, bits: int, *fields: tuple[str, int, int]) -> None:
+        if len(fields) == 1:
+            ((name, first, width),) = fields
+            self.patch.add_bit_slice(self.place(40, 30), input_bits=bits, lsb=first, bits=width, owner=self.circuit)
+            self.connections.append(("LR", [src, name]))
+            return
         mapping: list[int | None] = [None] * bits
         for i, (_, first, width) in enumerate(fields):
             mapping[first : first + width] = [i] * width
@@ -266,6 +271,10 @@ class Sheet:
         gt: str | None = None,
         signed: bool = False,
     ) -> None:
+        if b == 0 and not signed and lt is None and (eq is None) != (gt is None):
+            self.patch.add_reduction_gate(self.place(), bits=bits, op="nor" if eq else "or", owner=self.circuit)
+            self.connections.append(("LR", [a, eq or gt]))
+            return
         self.part("Comparator", self.place(), "RLLRR", [eq, a, b, gt, lt], bits=bits, signed=signed)
 
     def mux(self, dst: str, select: Net, values: Sequence[Net], bits: int = 32) -> None:
@@ -791,34 +800,33 @@ BLOCKS = {
 }
 
 
-def panel(c: Sheet, x: int, y: int, width: int, bus: str) -> None:
-    """Eight digits or lamps, MSB on the left. Keep the decimal points dark."""
-    pitch = 60
-    c.part(
-        "Splitter",
-        (x, y),
-        input_bits=width * 8,
-        fanout=8,
-        mapping=[7 - i // width for i in range(8 * width)],
+def panel(c: Sheet, color: str) -> None:
+    """Show full bus values and preserve the HEX, LED and HALT watch selectors."""
+    c.frame(1840, 1290, 820, 580, "Status  /  System outputs", color)
+    c.patch.add_hex_display(
+        (2230, 1450), digits=8, show_dp=False, owner=c.circuit,
+        background=(23, 39, 56, 255), on_color=(64, 240, 190, 255), off_color=(49, 73, 86, 255),
     )
-    c.tap(x, y, "L", bus, width * 8)
-    for i in range(8):
-        pin = y - (i + 1) * 10
-        lamp = x + 80 + (7 - i) * pitch
-        top = y - 140
-        if width == 4:
-            c.part(
-                "Hex Digit Display",
-                (lamp, top),
-                on_color=[16, 135, 117, 255],
-                off_color=[220, 233, 234, 255],
-            )
-            # The adjacent data lead runs straight down. Take DP to the right.
-            c.wire((lamp + 10, top), (lamp + 10, top + 30), (lamp + 30, top + 30))
-            c.part("Ground", (lamp + 30, top + 30), facing="east")
-        else:
-            c.part("LED", (lamp, top), facing="south", on_color=[28, 189, 148, 255])
-        c.wire((x + 20, pin), (lamp, pin), (lamp, top))
+    c.connections.append(("", ()))
+    c.patch.add_led_bar(
+        (2230, 1620), bits=8, bit_order="msb_first", on_color=(28, 189, 148, 255), owner=c.circuit
+    )
+    c.connections.append(("", ()))
+    for y, label, net, bits in [(1500, "HEX", "HexBus", 32), (1620, "LED", "LedBus", 8)]:
+        c.tap(1990, y, "L", net, bits, 40)
+        c.wire((1990, y), (2050, y), (2230, y))
+        c.wire((2050, y), (2050, y - 60), (2090, y - 60))
+        c.part("Probe", (2090, y - 60), label=label, facing="west", radix="hex")
+    c.wire((2230, 1500), (2230, 1450))
+    c.patch.add_breakpoint(
+        (2230, 1730), label="HALT", message="LumenOS halted", label_facing="north", owner=c.circuit
+    )
+    c.connections.append(("", ()))
+    c.tap(2230, 1730, "L", "Stopped", 1, 280)
+    c.patch.add_callout((2450, 1730), dx=-180, label="Pause on halt", color=color, owner=c.circuit)
+    c.connections.append(("", ()))
+    c.part("Probe", (2230, 1820), label="PC address", facing="west", label_facing="east", radix="hex")
+    c.tap(2230, 1820, "L", "P", 32, 280)
 
 
 TITLES = {
@@ -883,12 +891,15 @@ def board(
     c.x, c.y = 250, 130
     c.register(None, "NextPC", "Run", label="PC")
     # Fetch the aligned 32-bit instruction at PC[17:2].
-    c.part("Splitter", (470, 240), input_bits=32, fanout=1, mapping=[None] * 2 + [0] * 16 + [None] * 14)
+    c.patch.add_bit_slice((510, 240), input_bits=32, bits=16, lsb=2, owner=c.circuit)
+    c.connections.append(("", ()))
+    c.patch.add_callout((490, 140), dx=0, dy=80, label="Word address", color=cpu, owner=c.circuit)
+    c.connections.append(("", ()))
     c.wire((250, 240), (300, 240), (370, 240), (470, 240))
     c.wire((370, 240), (370, 310))
     c.tap(370, 310, "R", "P", 32)
-    c.wire((490, 230), (570, 230))
-    rom("Instruction", 710, 230, "IR", None)
+    c.wire((510, 240), (570, 240))
+    rom("Instruction", 710, 240, "IR", None)
     block("ControlUnit", 170, 410, rs1=None, rs2=None, rd=None)
     block("RegFile", 590, 410, rs1=None, rs2=None, rd=None, WD="WB", WE="RegWE")
     for y in (450, 490, 530):
@@ -964,15 +975,7 @@ def board(
 
     c.text(2370, 1130, "Draw a sunset with py /demo/art.py")
 
-    c.frame(1840, 1290, 820, 580, "Status  /  System outputs", display)
-    panel(c, 2040, 1550, 4, "HexBus")
-    panel(c, 2040, 1770, 1, "LedBus")
-    for y, label, net, bits in [(1410, "HEX", "HexBus", 32), (1630, "LED", "LedBus", 8)]:
-        c.part("Probe", (1980, y), label=label, facing="west", radix="hex")
-        c.tap(1980, y, "L", net, bits)
-    c.part("Probe", (2220, 1820), label="PC address", facing="west", label_facing="east", radix="hex")
-    c.tap(2220, 1820, "L", "P", 32)
-    c.part("LED", (2540, 1820), "L", ["Stopped"], label="HALT", label_facing="east")
+    panel(c, display)
 
 
 def construct(project: sdk.Project, firmware: Path, source: sdk.PluginSourceInfo) -> None:
@@ -1000,7 +1003,7 @@ def build(client: sdk.Client, firmware: Path, output: Path, *, verify: bool = Fa
     source = plugin_source(client, "lumen-io", output)
     populate = partial(construct, firmware=firmware, source=source)
     totals = build_checked(
-        client, output, "LumenSoC", populate, verify=verify, modules=("lumen-io",), display=(2920, 8)
+        client, output, "LumenSoC", populate, verify=verify, modules=("lumen-io",), display="HEX"
     )
     print(
         f"{output.name}: {totals['circuits']} circuits, {totals['components']} components, "

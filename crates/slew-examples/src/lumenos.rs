@@ -113,24 +113,52 @@ fn lumenos_terminal_sunset_and_tone() {
     sim.synchronize(&bringup, bringup.main);
     sim.settle().unwrap();
     advance(&mut sim, 40_000);
-    for (label, expected) in [("HEX", 0x4c554d31), ("LED", 0xff), ("HALT", 1)] {
-        let part = bringup
-            .main_circuit()
-            .circuit
-            .components
-            .iter()
-            .find(|part| part.label == label)
-            .unwrap();
+    let components = &project.main_circuit().circuit.components;
+    let display = components
+        .iter()
+        .find(|c| c.kind == Kind::HexDisplay)
+        .unwrap();
+    let bar = components.iter().find(|c| c.kind == Kind::LedBar).unwrap();
+    let stop = components
+        .iter()
+        .find(|c| c.kind == Kind::Breakpoint)
+        .unwrap();
+    assert_eq!(display.io.hex_digits, 8);
+    assert!(!display.io.hex_show_dp);
+    let panel = |sim: &ProjectSimulator, word, leds, halted| {
+        let view = sim.view(&[]).unwrap();
+        let read = |id| view.port_value(id, 0).unwrap().number().unwrap();
+        let probe = |name| read(components.iter().find(|p| p.label == name).unwrap().id);
+        assert_eq!(probe("HEX"), word);
+        assert_eq!(probe("LED"), leds);
+        assert_eq!(read(display.id), word);
+        assert_eq!(read(bar.id), leds);
+        let digits = view.hex_indicators(display.id).unwrap();
+        assert_eq!(digits.len(), 8);
+        assert!(digits.iter().all(|digit| !digit[7]));
         assert_eq!(
-            sim.view(&[])
-                .unwrap()
-                .port_value(part.id, 0)
-                .unwrap()
-                .number(),
-            Some(expected),
-            "{label}"
+            view.led_bar_lights(bar.id).unwrap(),
+            (0..8)
+                .rev()
+                .map(|i| leds & (1 << i) != 0)
+                .collect::<Vec<_>>()
         );
-    }
+        assert_eq!(read(stop.id), u32::from(halted));
+        assert_eq!(view.is_breakpoint_active(stop.id), halted);
+        assert_eq!(probe("Running"), u32::from(!halted));
+        probe("PC address")
+    };
+    let check_hit = |sim: &mut ProjectSimulator| {
+        let hits = sim.take_breakpoint_hits();
+        assert_eq!(hits.len(), 1);
+        let hit = &hits[0];
+        assert_eq!(hit.component, stop.id);
+        assert_eq!(hit.label, "HALT");
+        assert_eq!(hit.message, "LumenOS halted");
+        assert_eq!(hit.hit_count, 1);
+    };
+    panel(&sim, 0x4c554d31, 0xff, true);
+    check_hit(&mut sim);
     let mut sim = ProjectSimulator::default();
     sim.set_plugins(plugins);
     sim.synchronize(&project, project.main);
@@ -142,6 +170,8 @@ fn lumenos_terminal_sunset_and_tone() {
         )
     };
     advance(&mut sim, 12_000);
+    panel(&sim, 0x4c4f5331, 0x7f, false);
+    assert!(sim.take_breakpoint_hits().is_empty());
     let note = |seq, freq_hz, duration_ms, waveform| PluginAudioEvent {
         path: vec![],
         component: device("ext_buzzer").id,
@@ -185,6 +215,8 @@ fn lumenos_terminal_sunset_and_tone() {
     assert!(shell.contains("1:hello v070 1 2 11 /note.txt"), "{shell}");
     type_text(&mut sim, "py /demo/art.py\npy /demo/fib.py\nhalt\n");
     advance(&mut sim, 160_000);
+    let halted_pc = panel(&sim, 0x48414c54, 0xff, true);
+    check_hit(&mut sim);
     assert_eq!(sim.drain_audio(), [note(4, 880, 120, Waveform::Square)]);
     let output = terminal(&sim);
     assert!(output.contains("0 1 1 2 3 5 8 13 21 34"), "{output}");
@@ -204,6 +236,9 @@ fn lumenos_terminal_sunset_and_tone() {
     // HALT stops instruction commits. The board clock keeps draining the boot
     // melody, then the queued LumenPy square wave must become the active tone.
     advance(&mut sim, 500_000);
+    assert_eq!(panel(&sim, 0x48414c54, 0xff, true), halted_pc);
+    assert!(sim.take_breakpoint_hits().is_empty());
+    assert_eq!(terminal(&sim), output);
     assert!(sim.drain_audio().is_empty());
     let graphics = sim
         .view(&[])

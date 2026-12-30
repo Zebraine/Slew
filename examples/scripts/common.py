@@ -56,8 +56,9 @@ else:
 
 def golden_option(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
-        "--golden-dir", type=Path, default=GOLDEN if GOLDEN.is_dir() else None,
-        help=f"Replay reference traces (automatically used when {GOLDEN} exists)",
+        "--golden-dir", type=Path,
+        default=GOLDEN if (ROOT / "Cargo.toml").is_file() and GOLDEN.is_dir() else None,
+        help=f"Replay reference traces (source checkouts also use {GOLDEN} when present)",
     )
 
 
@@ -189,92 +190,63 @@ def check_sources(
             raise ValueError(f"Could not resolve {item['id']} relative to {output}")
 
 
-def check_display(project: sdk.Project, main: sdk.CircuitMetrics, budget: tuple[int, int]) -> None:
-    """Follow real digit inputs left to right, including mirrored branch order."""
-    (sheet,) = project.snapshot(main["id"], kinds=["Splitter", "Hex Digit Display"])["circuits"]
-    digits = sorted(
-        (c for c in sheet["components"] if c["kind"] == "Hex Digit Display"),
-        key=lambda c: c["position"][0],
+def check_display(project: sdk.Project, main: sdk.CircuitMetrics, source: str) -> None:
+    """Require one dot-free eight-digit display directly on the named 32-bit net."""
+    (sheet,) = project.snapshot(main["id"], kinds=["Hex Digit Display"])["circuits"]
+    (display,) = sheet["components"]
+    (port,) = display["ports"]
+    if display.get("digits") != 8 or display.get("show_dp") or port["name"] != "value":
+        raise ValueError(f"Unexpected display in {main['name']}")
+    (board,) = project.netlist(main["id"])["circuits"]
+    (net,) = (
+        n for n in board["nets"] if any(e["component_id"] == display["id"] for e in n["endpoints"])
     )
-    (split,) = (c for c in sheet["components"] if c.get("fanout") == 8 and c["bits"] == 32)
-    layout = main["layout"]
-    for hit in layout["wire_label_collisions"]:
-        if hit["owner"]["id"] == split["id"]:
-            raise ValueError(f"Display caption hit {hit}")
-    for pair in layout["label_overlaps"]:
-        if split["id"] in (pair["a"]["id"], pair["b"]["id"]):
-            raise ValueError(f"Display caption overlap {pair}")
-    (board,) = project.netlist(main["id"], include_wires=True)["circuits"]
-    inputs = {
-        e["component_id"]: net
-        for net in board["nets"]
-        for e in net["endpoints"]
-        if e["kind"] == "Hex Digit Display" and e["port_index"] == 0
-    }
-    metrics = {n["id"]: n for n in main["nets"]}
-    length = bends = 0
-    for digit, nibble in zip(digits, reversed(range(8)), strict=True):
-        net = inputs[digit["id"]]
-        lane = metrics[net["net_id"]]
-        length += lane["wire_length"]
-        bends += lane["bends"]
-        (port,) = (e["port_index"] for e in net["endpoints"] if e["component_id"] == split["id"])
-        bits = [i for i, branch in enumerate(split["mapping"]) if branch == port - 1]
-        top = digit["bounds"][0][1]
-        if (
-            bits != list(range(4 * nibble, 4 * nibble + 4))
-            or net["tunnels"]
-            or lane["crossings"]
-            or any(min(w["from"][1], w["to"][1]) < top for w in net["wires"])
-        ):
-            raise ValueError(f"Invalid display lane {nibble} in {main['name']}")
-    if length > budget[0] or bends > budget[1]:
-        raise ValueError(f"Display leads in {main['name']} use {length} units and {bends} bends")
+    lane = next(n for n in main["nets"] if n["id"] == net["net_id"])
+    if (
+        net["bits"] != 32
+        or lane["crossings"]
+        or lane["wire_length"] > 1100
+        or lane["bends"] > 5
+        or not any(e["label"] == source for e in net["endpoints"])
+    ):
+        raise ValueError(f"Expected a clear {source} bus in {main['name']}: {lane}")
 
 
 def check_course_digits(project: sdk.Project) -> None:
-    """Compare the visible nibbles and undriven decimal points after either replay."""
     main = next(c for c in project.snapshot(kinds=["Hex Digit Display"])["circuits"] if c["main"])
-    digits = sorted(main["components"], key=lambda c: c["position"][0])
-    watch: list[sdk.SignalTarget] = [{"kind": "Pin", "label": "LedData"}]
-    for port in (0, 1):
-        watch.extend({"id": c["id"], "port": port} for c in digits)
-    state = project.simulation.state(watch=watch)
-    word, *values = [item["binary"] for item in state["watch"]]
-    if state["fault"] or state["diagnostics"] or "".join(values) != word + "X" * 8:
-        raise ValueError(f"Display disagrees with LedData or decimal points changed in {main['name']}")
+    (display,) = main["components"]
+    state = project.simulation.state(
+        watch=[{"kind": "Pin", "label": "LedData"}, {"id": display["id"], "port": "value"}]
+    )
+    word, shown = [item["binary"] for item in state["watch"]]
+    if state["fault"] or state["diagnostics"] or shown != word:
+        raise ValueError(f"Display disagrees with LedData in {main['name']}")
 
 
 def check_warnings(project: sdk.Project, result: sdk.CheckResult) -> None:
-    """Allow just the open course decimal points and the ideal pipeline's tri-state bus."""
+    """Allow only the ideal pipeline's unpulled tri-state bus."""
     if not result["diagnostics"]:
         return
     main = next(
-        c for c in project.snapshot(kinds=["Hex Digit Display", "Controlled Buffer"])["circuits"] if c["main"]
+        c for c in project.snapshot(kinds=["Controlled Buffer"])["circuits"] if c["main"]
     )
     devices = {c["id"]: c["kind"] for c in main["components"]}
     for issue in result["diagnostics"]:
         if len(issue["components"]) != 1:
             raise ValueError(issue)
         part = issue["components"][0]
-        if issue["circuit_id"] == main["id"]:
-            if (
-                issue["code"] == "floating_input"
-                and devices.get(part) == "Hex Digit Display"
-                and issue.get("port") == 1
-            ):
-                continue
-            if (
-                issue["code"] == "unpulled_tri_state"
-                and main["name"] == "◇理想流水线"
-                and devices.get(part) == "Controlled Buffer"
-            ):
-                continue
+        if (
+            issue["circuit_id"] == main["id"]
+            and issue["code"] == "unpulled_tri_state"
+            and main["name"] == "◇理想流水线"
+            and devices.get(part) == "Controlled Buffer"
+        ):
+            continue
         raise ValueError(f"Unexpected circuit warning {issue}")
 
 
 def check_project(
-    project: sdk.Project, *, measured: bool = True, display: tuple[int, int] | None = None
+    project: sdk.Project, *, measured: bool = True, display: str | None = None
 ) -> sdk.MetricsTotals:
     """Check every definition and the hierarchy reachable from main."""
     for result in (project.check(), project.check(scope="hierarchy")):
@@ -293,6 +265,8 @@ def check_project(
             if display and sheet["is_main"]:
                 check_display(project, sheet, display)
             layout = sheet["layout"]
+            if layout["label_overlaps"]:
+                raise ValueError(f"Overlapping static labels in {sheet['name']}: {layout['label_overlaps']}")
             if missing := layout["labels"].get("incomplete_kinds"):
                 raise ValueError(f"Incomplete labels in {sheet['name']} {missing}")
             for hit in layout["wire_label_collisions"]:
@@ -311,7 +285,7 @@ def build_checked(
     seed: str | None = None,
     modules: Sequence[str] = (),
     libraries: Sequence[str] = (),
-    display: tuple[int, int] | None = None,
+    display: str | None = None,
 ) -> sdk.MetricsTotals:
     """Check fresh candidates before publishing once under the original destination guard."""
     output = output.resolve()
@@ -435,6 +409,18 @@ def verify_golden(
         raise ValueError(f"Changed top-level Pins in {stem}")
     signals = trace["signals"]
     columns = [i for i, s in enumerate(signals) if kinds is None or s["kind"] in kinds]
+    # Combine the eight historical inputs left to right. Retain the original
+    # column indices for RAM and stimuli, skipping the retired decimal points.
+    panel = [i for i in columns if signals[i]["kind"] == "Hex Digit Display"]
+    if panel:
+        digits = sorted((i for i in panel if signals[i]["port"] == 0), key=lambda i: signals[i]["position"][0])
+        if len(digits) != 8 or len({signals[i]["position"][0] for i in digits}) != 8:
+            raise ValueError(f"Expected eight recorded nibbles for {stem}")
+        first = digits[0]
+        columns = [i for i in columns if i not in panel or i == first]
+        signals[first] = {**signals[first], "index": 0, "port": "value"}
+        for row in trace["rows"]:
+            row[first] = "".join(row[i] for i in digits)
     if not columns:
         raise ValueError("No signals selected")
     selected = {s["id"] for s in trace["steps"] if "id" in s}

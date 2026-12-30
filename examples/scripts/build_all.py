@@ -1,4 +1,4 @@
-"""Rebuild all shared libraries, then the sixteen runnable Slew examples."""
+"""Rebuild all shared libraries, then the seventeen runnable Slew examples."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from common import EXAMPLES, LIBRARY, golden_option, host, open_project, sdk
 
 def verify_corpus(client: sdk.Client) -> None:
     """Count every saved definition, including repeated library snapshots on each board."""
-    boards = ["adder", "counter", "register-file", "game", "ping-pong", *build_course_single.BOARDS]
+    boards = ["adder", "counter", "instruments", "register-file", "game", "ping-pong", *build_course_single.BOARDS]
     pipelines = {board.stem: board for board in build_course_pipeline.BOARDS}
     files = [LIBRARY / f"{name}.lrs" for name in build_libraries.LIBRARIES]
     files.extend(EXAMPLES / f"{name}.lrs" for name in [*boards, *pipelines])
@@ -48,8 +48,8 @@ def verify_corpus(client: sdk.Client) -> None:
         f"{detours} high-detour pairs, {hits} document hits"
     )
     if (
-        mains > 770
-        or crossings > 13548
+        mains > 700
+        or crossings > 12944
         or tunnels > 3343
         or boundary > 274
         or forward >= 268

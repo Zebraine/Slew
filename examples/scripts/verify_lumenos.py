@@ -57,8 +57,8 @@ def boot(project: sdk.Project, bringup: bool = False) -> None:
     sim = project.simulation
     start(sim)
     expected = [0x4C554D31, 0xFF, 1] if bringup else [0x4C4F5331, 0x7F, 0]
-    until: sdk.Condition = (
-        equal("HALT", 1) if bringup else {"all": [equal("HEX", expected[0]), equal("LED", expected[1])]}
+    until: sdk.Condition | None = (
+        None if bringup else {"all": [equal("HEX", expected[0]), equal("LED", expected[1])]}
     )
     begin = perf_counter()
     state = sim.run(
@@ -69,7 +69,9 @@ def boot(project: sdk.Project, bringup: bool = False) -> None:
     seconds = perf_counter() - begin
     healthy(state)
     values = [s["number"] for s in state.get("watch", [])]
-    if state["stop_reason"] != "condition_matched" or values[:3] != expected:
+    if bringup:
+        check_stop(state)
+    if values[:3] != expected or (not bringup and state["stop_reason"] != "condition_matched"):
         raise ValueError(f"Unexpected boot result: {state}")
     if values[4] is None or values[4] != values[5] or values[6] != 1 - expected[2]:
         raise ValueError(f"Unexpected PC or run indicator: {values}")
@@ -82,21 +84,54 @@ def boot(project: sdk.Project, bringup: bool = False) -> None:
 
 
 def check_panel(project: sdk.Project, word: int, leds: int) -> None:
-    """Read each digit and lamp in display order, independently of the bus probes."""
-    top = next(c for c in project.snapshot()["circuits"] if c["main"])
-    targets: list[sdk.SignalTarget] = []
-    for kind in ("Hex Digit Display", "LED"):
-        parts = [p for p in top["components"] if p["kind"] == kind and not p.get("label")]
-        if len(parts) != 8:
-            raise ValueError(f"Expected a row of eight {kind} components")
-        for part in sorted(parts, key=lambda p: p["position"][0]):
-            targets.append({"id": part["id"], "port": 0})
-    state = project.simulation.state(watch=targets)
+    """Read both native panel inputs independently of the named bus probes."""
+    sheets = project.snapshot(kinds=["Hex Digit Display", "LED Bar"])["circuits"]
+    parts = next(c["components"] for c in sheets if c["main"])
+    (display,) = (p for p in parts if p["kind"] == "Hex Digit Display")
+    (bar,) = (p for p in parts if p["kind"] == "LED Bar")
+    if bar["bits"] != 8 or bar.get("bit_order") != "msb_first":
+        raise ValueError("Expected a most-significant-bit-first LED bar")
+    state = project.simulation.state(
+        watch=[{"id": display["id"], "port": "value"}, {"id": bar["id"], "port": "in"}]
+    )
     healthy(state)
-    digits = [int(d, 16) for d in f"{word:08x}"]
-    lamps = [int(bit) for bit in f"{leds:08b}"]
-    if [s["number"] for s in state.get("watch", [])] != digits + lamps:
+    if [s["number"] for s in state.get("watch", [])] != [word, leds]:
         raise ValueError("Panel wiring disagrees with the HEX and LED probes")
+
+
+def check_stop(state: sdk.SimRunResult) -> None:
+    healthy(state)
+    (hit,) = state["breakpoint_hits"]
+    if (
+        state["stop_reason"] != "breakpoint" or state["active_breakpoints"] != [hit["component"]]
+        or hit["message"] != "LumenOS halted" or hit["label"] != "HALT" or hit["hit_count"] != 1
+    ):
+        raise ValueError(f"Expected a single HALT stop: {state}")
+
+
+def halt(project: sdk.Project, keyboard: int) -> None:
+    sim = project.simulation
+    event = json.dumps({"type": "text", "text": "\nhalt\n"})
+    healthy(sim.plugin_action("input", event, id=keyboard)["state"])
+    watch = PANEL + ["PC", "PC address", "Running", CYCLES]
+    stopped = sim.run(200000, watch=watch)
+    check_stop(stopped)
+    values = [s["number"] for s in stopped["watch"]]
+    pc, cycles = values[3], values[6]
+    if pc is None or cycles is None or values[:6] != [0x48414C54, 0xFF, 1, pc, pc, 0]:
+        raise ValueError(f"Invalid halt state: {values}")
+    check_panel(project, 0x48414C54, 0xFF)
+    # Resume the held level. Board clocks must advance while commits stay frozen.
+    held = sim.run(500000, watch=watch)
+    healthy(held)
+    if (
+        held["stop_reason"] != "tick_limit" or held["ticks_advanced"] != 500000
+        or held["breakpoint_hits"] or held["active_breakpoints"] != stopped["active_breakpoints"]
+        or [s["number"] for s in held["watch"]] != [*values[:6], cycles + 250000]
+    ):
+        raise ValueError(f"HALT did not hold: {held}")
+    check_panel(project, 0x48414C54, 0xFF)
+    print(f"HALT breakpoint at tick {stopped['ticks']}, PC={pc:#010x} held for 500000 ticks")
 
 
 def inspect(project: sdk.Project, path: Path) -> int:
@@ -200,6 +235,7 @@ def verify(ctx: sdk.Context, jobs: int, compare: bool, path: Path = PROJECT) -> 
             or parent["watch"][2]["number"] != 0
         ):
             raise ValueError("The parent advanced during batch execution")
+        halt(project, keyboard)
 
 
 def main() -> None:

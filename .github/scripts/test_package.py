@@ -164,7 +164,13 @@ def check_examples(root, package, binary):
                 or state["limited"] or not state["settled"]
                 or {p["id"] for p in loaded} != plugins or any(p["status"] != "loaded" for p in loaded)):
             raise ValueError(f"Packaged simulation failed for {rel}")
-    print(f"Verified {len(LIBRARIES)} libraries and {len(BOARDS)} runnable boards")
+        if project.stem == "instruments":
+            stopped = cli("sim", "run", project, "--ticks", "20")
+            if (plugins or stopped["stop_reason"] != "breakpoint" or stopped["ticks_advanced"] != 2
+                    or stopped["fault"] or stopped["diagnostics"]):
+                raise ValueError(f"Unexpected instrument panel stop {stopped}")
+    print(f"Verified {len(LIBRARIES)} libraries and {len(BOARDS)} runnable boards, "
+          f"{len(projects)} byte-identical rebuilds")
 
 
 def check_archive(archive, plugin_check=None, locked=None):

@@ -503,7 +503,7 @@ fn quality_ranking_keeps_complete_counts_and_stable_ties() {
 }
 
 #[test]
-fn saved_hex_caption_findings_match_unit_scene_and_specific_branch_nets() {
+fn splitter_caption_findings_match_unit_scene_and_specific_branch_nets() {
     use slew_editor::{
         Camera, PointF, RectF, Settings, Vec2F,
         bounds::pos,
@@ -520,12 +520,22 @@ fn saved_hex_caption_findings_match_unit_scene_and_specific_branch_nets() {
         rect: RectF::from_min_size(PointF::ZERO, Vec2F::splat(10000.)),
     };
     let painter = sink.painter(view.rect, &Settings::default());
-    for name in ["pipeline-interrupt", "single-cycle"] {
-        let mut service = crate::Service::default();
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("../../examples/{name}.lrs"));
-        let session = crate::tests::open(&mut service, &path);
-        let project = service.sessions[&session].project.clone();
+    for crossing in [false, true] {
+        let mut board = splitter_board();
+        if crossing {
+            // Cross the inline ranges of the east-facing splitter at the origin.
+            board
+                .patch(
+                    json!([
+                        {"op":"add_raw_wire","circuit":1,"from":[40,-110],"to":[40,110]}
+                    ]),
+                    false,
+                )
+                .unwrap();
+        }
+        let session = board.session.as_str().unwrap();
+        let service = &mut board.service;
+        let project = service.sessions[session].project.clone();
         let circuit = &project.main_circuit().circuit;
         let connectivity = circuit.connectivity();
         let request = |mode| {
@@ -536,11 +546,14 @@ fn saved_hex_caption_findings_match_unit_scene_and_specific_branch_nets() {
         let measured = service.call(request("measured")).unwrap();
         let layout = &measured["circuits"][0]["layout"];
         let estimated = &estimated["circuits"][0]["layout"];
-        let mut seen = false;
-        for c in circuit.components.iter().filter(|c| {
-            c.kind == slew_core::Kind::Splitter && c.bits == 32 && c.splitter.fanout == 8
-        }) {
-            seen = true;
+        assert_eq!(
+            !layout["wire_label_collisions"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            crossing
+        );
+        for c in &circuit.components {
             drawing::component(&painter, &view, c, false, false, None, None);
             let ops = sink.take();
             let texts = ops
@@ -554,7 +567,12 @@ fn saved_hex_caption_findings_match_unit_scene_and_specific_branch_nets() {
             let mut boxes = vec![];
             for (i, kind) in (0..8).map(|i| (i, "branch_caption")).chain(
                 (0..8)
-                    .filter(|_| c.facing == slew_core::Facing::North)
+                    .filter(|_| {
+                        matches!(
+                            c.facing,
+                            slew_core::Facing::North | slew_core::Facing::South
+                        )
+                    })
                     .map(|i| (i, "branch_index")),
             ) {
                 let find = |l: &Value| {
@@ -645,17 +663,7 @@ fn saved_hex_caption_findings_match_unit_scene_and_specific_branch_nets() {
                 .count();
             assert_eq!(count, overlaps);
             assert_eq!(overlaps, 0);
-            if c.facing == slew_core::Facing::North {
-                assert!(actual.is_empty(), "{actual:?}");
-            }
-            eprintln!(
-                "{name} splitter {} {:?} scene hits {} overlaps {overlaps}",
-                c.id,
-                c.facing,
-                actual.len()
-            );
         }
-        assert!(seen);
     }
 }
 
@@ -721,8 +729,7 @@ fn static_interface_pin_text_does_not_inherit_every_port_net() {
     }
 }
 
-#[test]
-fn splitter_straight_escape_lanes_clear_inline_and_external_ranges() {
+fn splitter_board() -> Board {
     use slew_core::{Component, Facing, Kind, Point, SplitAppearance};
     let mut board = Board::new();
     let mut ops = vec![];
@@ -745,6 +752,12 @@ fn splitter_straight_escape_lanes_clear_inline_and_external_ranges() {
         }
     }
     board.patch(ops.into(), false).unwrap();
+    board
+}
+
+#[test]
+fn splitter_straight_escape_lanes_clear_inline_and_external_ranges() {
+    let mut board = splitter_board();
     for mode in ["estimated", "measured"] {
         let metrics = board
             .call(

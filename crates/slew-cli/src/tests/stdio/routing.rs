@@ -401,7 +401,7 @@ fn routed_examples_have_no_overlaps_collisions_or_dangling_ends() {
 fn project_metrics_match_between_inspect_and_serve_on_both_pipeline_projects() {
     let mut peer = Client::start(&["serve"]);
     for relative in ["pipeline-interrupt.lrs", "pipeline-interrupt-benchmark.lrs"] {
-        let (components, nets, tunnels, crossings) = (133, 169, 189, 114);
+        let (components, nets, tunnels, crossings) = (127, 161, 190, 109);
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples")
             .join(relative)

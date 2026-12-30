@@ -115,6 +115,9 @@ class Logic:
         return result
 
     def eq(self, result: str, src: str, other: int | str, bits: int = 32) -> str:
+        if other in (0, (1 << bits) - 1):
+            self.bind(self.c.add_reduction_gate((0, 0), bits=bits, op="nor" if other == 0 else "and"), src, result)
+            return result
         rhs = self.const(other, bits) if isinstance(other, int) else other
         self.part("Comparator", result, src, rhs, bits=bits, signed=False)
         return result
@@ -163,7 +166,7 @@ class Logic:
     def slice(
         self, bus: str, name: str, start: int, width: int, bits: int = 32, *, at: sdk.Point = (0, 0)
     ) -> None:
-        self.split(bus, ("", start), (name, width), ("", bits - start - width), at=at)
+        self.bind(self.c.add_bit_slice(at, input_bits=bits, bits=width, lsb=start), bus, name)
 
     def extend(self, result: str, src: str, bits: int) -> None:
         self.part("Bit Extender", result, src, in_width=bits, out_width=32, type="sign")
@@ -190,7 +193,7 @@ class Logic:
                 height = max(height, (row + 1) * 40)
         self.c.set_appearance(width=width, height=height, title=title, pin_labels=True, ports=ports)
 
-    def route(self, *, fixed: bool = False) -> None:
+    def route(self, *, fixed: bool = False, row_gap: int = 80, quality: sdk.RouteQuality = "legacy") -> None:
         requests = []
         for net, ports in self.nets.items():
             if len(ports) < 2:
@@ -214,7 +217,7 @@ class Logic:
                 requests,
                 config=sdk.LayoutConfig(
                     column_gap=160,
-                    row_gap=80,
+                    row_gap=row_gap,
                     avoid_labels="estimated",
                     connectivity="explicit",
                     single_fanout="nearby_or_flow",
@@ -225,7 +228,9 @@ class Logic:
             if "facing" in move:
                 self.c.update(target, {"facing": move["facing"]})
             self.c.move(target, move["position"])
-        self.c.route_nets(requests, order="optimized", avoid_labels="estimated", keepouts=self.clearance)
+        self.c.route_nets(
+            requests, order="optimized", avoid_labels="estimated", keepouts=self.clearance, quality=quality
+        )
 
 
 def fields(s: Logic) -> None:
@@ -267,7 +272,12 @@ def issue(s: Logic, board: Board) -> None:
         "Imm:32 BImm:32 JImm:32 RD:5 ALUop:4 Ctrl:10 RegWrite MemWrite MemToReg ALUsrc RA1:5 RA2:5",
     )
     s.split("IR", ("op", 7), ("RD", 5), ("funct", 3), ("", 17))
-    s.slice("IR", "low", 0, 2)
+    # On IRQ boards the full IR also feeds ECALL. Take the validity bits
+    # from the decoded opcode there to keep that extra branch clear.
+    if board.irq:
+        s.slice("op", "low", 0, 2, 7)
+    else:
+        s.slice("IR", "low", 0, 2)
     s.eq("valid", "low", 3, 2)
     call = s.eq("ECALL", "IR", 0x73) if board.irq else "System"
     sources(s, "RA", call)
@@ -379,8 +389,6 @@ def commit(s: Logic, board: Board) -> None:
         "RegWrite MemWrite LED:32 Paused Run Halt Live",
     )
     s.slice("Ctrl", "ecall", 4, 1, 10)
-    # Keep the ECALL branch from turning up through the bit-4 caption.
-    s.clearance.append(((320, 40), (330, 40)))
     s.eq("print", "A7", 34)
     s.gate("NOT", "Run", "Paused")
     s.gate("AND", "Halt", "ecall", "print", "Run", mask=2)
@@ -563,6 +571,31 @@ def stack(s: Logic) -> None:
     s.reg("Depth", "depthNext", "shift", 2)
 
 
+def priority(s: Logic) -> None:
+    """Choose the highest pending request above Active and decode its return acknowledgement."""
+    s.symbol(
+        "IRQ priority",
+        "Active:2 Return P1 P2 P3",
+        "Ack1 Ack2 Ack3 Pending Selected:2 Handler:32",
+    )
+    for i in (1, 2, 3):
+        current, allow = f"active{i}", f"below{i}"
+        if i == 3:
+            # Every other two-bit value is below the highest priority.
+            s.eq(current, "Active", i, 2)
+        else:
+            s.bind(
+                s.c.add("Comparator", (0, 0), bits=2, props={"signed": False}),
+                a="Active", b=s.const(i, 2), eq=current, lt=allow,
+            )
+        s.gate("AND", f"Ack{i}", current, "Return")
+        s.gate("AND", f"eligible{i}", current if i == 3 else allow, f"P{i}", mask=int(i == 3))
+    s.gate("OR", "Pending", "eligible1", "eligible2", "eligible3")
+    for name, bits, values in (("Selected", 2, (1, 2, 3)), ("Handler", 32, (12460, 12632, 12804))):
+        a, b, c = [s.const(v, bits) for v in values]
+        s.mux(name, "eligible3", s.mux(name + "12", "eligible2", a, b, bits), c, bits)
+
+
 def interrupts(s: Logic) -> None:
     s.symbol(
         "Nested interrupts",
@@ -570,26 +603,19 @@ def interrupts(s: Logic) -> None:
         "W1 W2 W3 IE Active:2 Depth:2 EPC:32 Drain Accept Return Flow Vector:32",
     )
     for i in (1, 2, 3):
-        current = s.eq(f"active{i}", "Active", i, 2)
-        ack = s.gate("AND", f"ack{i}", current, "Return")
         s.bind(
             s.c.add_subcircuit(s.ids["IRQ request"], (0, 0), label=f"IRQ{i}"),
             f"IR{i}",
-            ack,
+            f"ack{i}",
             "CLK",
             "RST",
             f"W{i}",
             f"pending{i}",
         )
-        allow = f"below{i}"
-        s.bind(
-            s.c.add("Comparator", (0, 0), bits=2, props={"signed": False}),
-            a="Active",
-            b=s.const(i, 2),
-            lt=allow,
-        )
-        s.gate("AND", f"eligible{i}", allow, f"pending{i}")
-    s.gate("OR", "pending", "eligible1", "eligible2", "eligible3")
+    s.unit(
+        "IRQ priority", (0, 0), "Active", "Return", "pending1", "pending2", "pending3",
+        "ack1", "ack2", "ack3", "pending", "id", "handler",
+    )
     s.eq("uret", "WB", 0x00200073)
     s.eq("open", "WB", 0x0040E073)
     s.eq("close", "WB", 0x0040F073)
@@ -602,9 +628,6 @@ def interrupts(s: Logic) -> None:
     empty = [s.eq("clear" + stage, stage, 0) for stage in STAGES[1:]]
     s.gate("AND", "Accept", "Drain", *empty)
     s.gate("OR", "Flow", "Accept", "Return")
-    for name, bits, values in (("id", 2, (1, 2, 3)), ("handler", 32, (12460, 12632, 12804))):
-        a, b, c = [s.const(v, bits) for v in values]
-        s.mux(name, "eligible3", s.mux(name + "12", "eligible2", a, b, bits), c, bits)
     s.unit("Return stack", (0, 0), "PC", "id", "Accept", "Return", "CLK", "RST", "Active", "EPC", "Depth")
     s.mux("Vector", "Accept", "EPC", "handler")
 
@@ -718,7 +741,7 @@ def readouts(s: Logic, batch: sdk.EditBatch, monitors: list[int]) -> None:
         pin(s, "M.PC" if stage == "MEM" else pc, (start + 100, 200), net=pc)
         for i, bits in enumerate((12, 20)):
             net = f"{stage}.low{bits}"
-            s.slice(pc, net, 0, bits, at=(start + 250, 160 + i * 100))
+            s.slice(pc, net, 0, bits, at=(start + 290, 160 + i * 100))
             probe(
                 s,
                 pc if not i else stage + ".Hex",
@@ -745,7 +768,7 @@ def fetch(s: Logic, board: Board) -> None:
         select_high=True,
     )
     s.part("Pull Resistor", "IF.PC", at=(340, 600), pull="0")
-    s.slice("IF.PC", "Iaddr", 2, 20, at=(390, 700))
+    s.slice("IF.PC", "Iaddr", 2, 20, at=(430, 690))
     rom = s.part(
         "ROM",
         "IF.IR",
@@ -1054,28 +1077,18 @@ def controls(s: Logic, batch: sdk.EditBatch, board: Board) -> None:
 
 
 def display(s: Logic, batch: sdk.EditBatch) -> None:
-    frame(batch, 5720, 1560, 920, 740, "ECALL   /   a7 = 34")
-    digits = [(6420 - 70 * i, 1790) for i in range(8)]
-    # Center the eight north-facing contacts (x - 10 through x - 80).
-    center = (digits[0][0] + digits[-1][0]) // 2
-    x, y = center + 45, digits[0][1] + 160
-    # The combined bus goes around both the leads and the external range key.
-    s.clearance.append(((digits[-1][0] - 20, y - 140), (digits[0][0] + 20, y - 40)))
-    s.clearance.append(((x + 10, y - 30), (x + 60, y + 70)))
-    split = s.c.split_bus((x, y), width=32, slices=[(4 * i, 4) for i in range(8)], facing="north")
-    s.nets["LedData"].append(split.combined)
-    # Decimal points have no driver on the course display.
-    for i, at in enumerate(digits):
-        digit = s.part(
-            "Hex Digit Display",
-            at=at,
-            background=[23, 39, 56, 255],
-            on_color=[64, 240, 190, 255],
-            off_color=[49, 73, 86, 255],
-        )
-        # Nest the outermost pair of leads closest to the Splitter.
-        lane = at[1] + 110 - 20 * min(i, 7 - i)
-        s.c.connect(split.branches[i], digit["in"], style="wire", trunk=sdk.via_y(lane))
+    frame(batch, 5720, 1560, 920, 400, "ECALL   /   a7 = 34")
+    panel = s.c.add_hex_display(
+        (6230, 1750), digits=8, show_dp=False, background=(23, 39, 56, 255),
+        on_color=(64, 240, 190, 255), off_color=(49, 73, 86, 255),
+    )
+    s.nets["LedData"].append(panel["value"])
+    # Approach the bus below the ideal pipeline's Run feedback.
+    s.c.add_callout(
+        (5910, 1870), dx=280, dy=-110, elbow="hv", label="LedData  /  32 bits",
+        color="#516783", font={"size": 17},
+    )
+    s.c.add_callout((6390, 1860), dx=0, dy=-90, label="Latched a0", color="#097C75", font={"size": 17})
 
 
 def statistics(s: Logic, batch: sdk.EditBatch, board: Board) -> None:
@@ -1247,7 +1260,7 @@ def units(board: Board) -> dict[str, Callable[[Logic], None]]:
             }
         )
     if board.irq:
-        blocks.update({"IRQ request": request, "Return stack": stack, IRQ: interrupts})
+        blocks.update({"IRQ request": request, "Return stack": stack, "IRQ priority": priority, IRQ: interrupts})
     return blocks
 
 
@@ -1272,7 +1285,11 @@ def populate(project: sdk.Project, board: Board, output: Path) -> None:
         with project.edit(policy=local_policy()) as edit:
             logic = Logic(edit.circuit(ids[name]), ids)
             build(logic)
-            logic.route()
+            # Keep the IRQ pause feedback clear of the register caption.
+            logic.route(
+                row_gap=70 if board.irq and name == "Commit" else 80,
+                quality="tidy" if name == "IRQ priority" else "legacy",
+            )
             if board.irq and name == "Issue":
                 store = logic.pins["StoreEn"]
                 logic.c.update(store.component, {"label_facing": "west"})
@@ -1320,12 +1337,11 @@ def populate(project: sdk.Project, board: Board, output: Path) -> None:
 
 
 # Unlabelled instruments appear in different orders in the first two course
-# boards. Follow each physical lane, including the decimal point of every digit.
+# boards. Use the same physical probe and stage order as the recordings.
 @dataclass(frozen=True)
 class Instruments:
     probes: tuple[str, ...]
     stages: tuple[str, ...]
-    digits: tuple[int, ...]
 
 
 IDEAL = Instruments(
@@ -1346,7 +1362,6 @@ IDEAL = Instruments(
         "IF.Hex",
     ),
     ("EX", "MEM", "ID", "IF", "WB"),
-    (3, 1, 0, 2, 4, 6, 7, 5),
 )
 BUBBLE = Instruments(
     (
@@ -1366,7 +1381,6 @@ BUBBLE = Instruments(
         "MEM.Hex",
     ),
     ("IF", "EX", "MEM", "WB", "ID"),
-    (5, 1, 2, 7, 6, 0, 4, 3),
 )
 REDIRECT = Instruments(
     (
@@ -1386,7 +1400,6 @@ REDIRECT = Instruments(
         "Limit",
     ),
     ("MEM", "IF", "ID", "EX", "WB"),
-    (0, 5, 2, 4, 1, 6, 7, 3),
 )
 IRQ_REGS = [f"IRQ{i}.{name}" for i in (1, 2, 3) for name in ("AckPulse", "Capture", "Pending")] + [
     "Disabled",
@@ -1464,31 +1477,30 @@ def trace_targets(snapshot: sdk.ProjectSnapshot, board: Board) -> dict[Channel, 
         targets["Probe", name, 0] = {"id": probes[name]}
     for i, stage in enumerate(order.stages):
         targets["Plugin component", "", i] = {"id": parts["Plugin component"][STAGES.index(stage)]}
-    for i, digit in enumerate(order.digits):
-        targets["Hex Digit Display", "", i] = {"id": parts["Hex Digit Display"][digit]}
+    (display,) = parts["Hex Digit Display"]
+    targets["Hex Digit Display", "", 0] = {"id": display}
     for i, led in enumerate(parts["LED"]):
         targets["LED", "", i] = {"id": led}
     return targets
 
 
 # SHA-256 of the original four-state rows in (kind, label, occurrence, port)
-# order followed by the nonzero RAM extent and its words, including holes.
+# order, with one MSB-first display word, then RAM extent and words including holes.
 # This keeps --verify useful in a release without the large reference traces.
 FINGERPRINTS = {
-    "ideal-pipeline": "9c62f130c5cea725ce2df2570f2f618d4e2795053e98e1aafd78293f9b90c3a7",
-    "bubble-pipeline": "c1b743c31462dd9836d97bfb81abf63b379cd7e385d7788c641beb34f3bcecff",
-    "redirect-pipeline": "f01e7dcb4d964088265bdd3d024cc16d88e6f82d9793ad830fdac5969bea919a",
-    "dynamic-branch-prediction": "c31f102d62c63175592aeb53ccee0335b82e690235b55301c747e8f7d66aafba",
-    "pipeline-interrupt": "48dad4cf8a5db48fd4c503ef35ded640fca477161769ad1ce248cd3c4bb023f9",
-    "pipeline-interrupt-benchmark": "29a6c32942ae14780ae7d05cc30335290ac03de82b9da5ed1d10fc38c88dd3bd",
+    "ideal-pipeline": "3770e8afc71ad9308e365296f66de5fcd0963206de5d122d51448e6eb9440eec",
+    "bubble-pipeline": "5e301136692d342e7d2973707f4de2e9d9d248c49a7bc3ae40756e0917dd1a91",
+    "redirect-pipeline": "de54545ccc7b07d6b69f35efae5165927273ba040b039c6c52ff6547e829749b",
+    "dynamic-branch-prediction": "3af8a436854c1f7aa5a4a97965338c60996424c0e8f092d6b04e82854ddb92fa",
+    "pipeline-interrupt": "2008bd35c996ca838d11a1287025e8df4573b57203373010ecf530c863375fa3",
+    "pipeline-interrupt-benchmark": "49915fd5c20dff8e7b377a2df85d93aa16a3d8aee0bf23cee91209e9f0143a9f",
 }
 
 
 def verify_fingerprint(project: sdk.Project, board: Board, targets: dict[Channel, sdk.SignalTarget]) -> None:
     watch: list[sdk.SignalTarget] = []
-    ports = {"RAM": 7, "Hex Digit Display": 2}
     for key, target in sorted(targets.items()):
-        for port in range(ports.get(key[0], 1)):
+        for port in range(7 if key[0] == "RAM" else 1):
             watch.append({**target, "port": port})
 
     trace = Trace(project, watch)
@@ -1556,7 +1568,10 @@ def verify(project: sdk.Project, board: Board, golden: Path | None) -> None:
     if golden is not None:
         path = golden / f"{board.stem}.json"
         trace = json.loads(path.read_text(encoding="utf-8"))
-        mapped = {s["id"]: targets[s["kind"], s["label"], s["index"]] for s in trace["signals"]}
+        mapped = {
+            s["id"]: targets[s["kind"], s["label"], s["index"]]
+            for s in trace["signals"] if s["kind"] != "Hex Digit Display"
+        }
         verify_golden(project, board.stem, targets=mapped, directory=golden)
     else:
         verify_fingerprint(project, board, targets)
@@ -1574,7 +1589,7 @@ def build_all(ctx: sdk.Context, check: bool, golden: Path | None) -> None:
             verify=check,
             modules=("course",),
             libraries=LIBRARIES,
-            display=(2080, 16),
+            display="LedData",
         )
         print(f"{output.name} {totals}", flush=True)
         if check:

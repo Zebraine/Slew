@@ -94,7 +94,11 @@ class Logic:
         self.part("Adder", {"out": out, "a": a, "b": b, "cin": self.const(0)}, bits=bits)
 
     def field(self, out: str, *indices: int, bus: str = "IR") -> None:
-        # The splitter packs selected bits in increasing order.
+        if indices == tuple(range(indices[0], indices[-1] + 1)):
+            part = self.c.add_bit_slice((0, 0), input_bits=32, bits=len(indices), lsb=indices[0])
+            self.bind(part, **{"in": bus, "out": out})
+            return
+        # Discontiguous fields still need a splitter to pack bits in increasing order.
         self.part(
             "Splitter",
             {"combined": bus, "split0": out},
@@ -299,8 +303,8 @@ def mask_control(edit: sdk.EditBatch, nested: bool) -> Logic:
     if nested:
         s.compare("open", "IR", 0x0040E073, 32)
         s.compare("close", "IR", 0x0040F073, 32)
-        s.compare("busy", "Depth", 0, 2, "gt")
-        s.compare("space", "Depth", 3, 2, "lt")
+        s.bind(s.c.add_reduction_gate((0, 0), bits=2, op="or"), **{"in": "Depth", "out": "busy"})
+        s.bind(s.c.add_reduction_gate((0, 0), bits=2, op="nand"), **{"in": "Depth", "out": "space"})
         s.gate("AND", "Accept", "Ready", "IE", "Run", "space", "Pop", "close", mask=0b110000)
         s.gate("OR", "mask", "Disabled", "Accept", "close")
         s.gate("AND", "nextMask", "mask", "Pop", "open", mask=0b110)
@@ -350,9 +354,10 @@ class Board:
         self.c = sheet or edit.circuit(1)
         self.ids = ids
         self.wires: list[sdk.NetSpec] = []
+        self.clearance: list[sdk.KeepoutRect] = []
 
     def route(self) -> None:
-        self.c.route_nets(self.wires, order="optimized", avoid_labels="estimated")
+        self.c.route_nets(self.wires, order="optimized", avoid_labels="estimated", keepouts=self.clearance)
 
     def frame(self, x: int, y: int, w: int, h: int, name: str, color: str) -> None:
         self.edit.patch.add_frame(
@@ -412,18 +417,9 @@ class Board:
 
     def address(self, x: int, y: int, bus: str) -> sdk.PortRef:
         # 1K words, addressed by byte address bits 11..2.
-        part = self.c.add(
-            "Splitter",
-            (x, y),
-            facing="east",
-            props={
-                "input_bits": 32,
-                "fanout": 1,
-                "mapping": [None] * 2 + [0] * 10 + [None] * 20,
-            },
-        )
-        self.wire(self.bus(bus, x - 50, y), part["combined"])
-        return part["split0"]
+        part = self.c.add_bit_slice((x + 20, y), input_bits=32, bits=10, lsb=2)
+        self.wire(self.bus(bus, x - 50, y), part["in"])
+        return part["out"]
 
 
 def panel(
@@ -580,6 +576,7 @@ def fetch(b: Board, rom_path: Path, probe: sdk.ComponentRef) -> None:
     b.wire(b.address(170, 420, "PC"), rom["addr"])
     b.wire(b.const(290, 510, 1, facing="north"), rom["sel"])
     b.send(rom["data"], "IR", 370, 520, b.pull(370, 570), probe["instruction"])
+    b.c.add_callout((120, 350), dx=50, dy=50, label="Word address", color="#2865AF")
     b.note(250, 730, "Clock and run controls")
     for y, label, name in ((800, "", "CLK"), (890, "复位", "Reset"), (980, "继续运行", "Go")):
         control = b.c.add(
@@ -707,6 +704,8 @@ def counters(b: Board) -> None:
     b.frame(40, 1090, 660, 540, "Execution counters", "#2865AF")
     add = b.c.add("Adder", (240, 1240), bits=16)
     cycles = b.register(440, 1240, "执行周期", "Run", add["out"], 16)
+    # Let the preset wire turn outside the cycle register caption.
+    b.clearance.append(((390, 1190), (460, 1210)))
     b.wire(b.const(220, 1180, 0, facing="south"), add["cin"])
     b.wire(b.const(160, 1250, 1, 16), add["b"])
     total = b.c.add("Probe", (550, 1240), facing="west", label="Cycles", props={"radix": "unsigned"})
@@ -750,7 +749,7 @@ def display(b: Board, interrupts: bool) -> None:
     # Service 34 displays a0. Other calls hold the PC until Continue.
     service = b.c.add("Comparator", (x + 180, 1240), bits=32, props={"signed": False})
     b.wire(b.bus("R1", x + 80, 1220), service["a"])
-    b.wire(b.const(x + 80, 1260, 34, 32), service["b"])
+    b.wire(b.const(x + 80, 1280, 34, 32), service["b"])
     show = b.c.add("AND Gate", (x + 360, 1240), props={"inputs": 2, "size": "Narrow"})
     run = b.c.add("OR Gate", (x + 360, 1470), props={"inputs": 3, "size": "Narrow", "negation_mask": 2})
     b.wire(service["eq"], show["in0"], run["in0"])
@@ -762,13 +761,9 @@ def display(b: Board, interrupts: bool) -> None:
 
     reg = b.register(2690, 1240, "LED锁存", "Show", b.bus("MDin", 2590, 1240))
     b.send(reg["q"], "LedData", 2790, 1240, b.pull(2730, 1290))
-    split = b.c.split_bus((2740, 1560), width=32, slices=[(4 * i, 4) for i in range(8)], facing="north")
-    b.wire(b.bus("LedData", 2670, 1590), split.combined)
-    # Keep the unused decimal points open to preserve their four-state X.
-    for digit in range(8):
-        x = 2860 - digit * 50
-        part = b.c.add("Hex Digit Display", (x, 1460))
-        b.wire(split.branches[digit], part["in"])
+    display = b.c.add_hex_display((2600, 1450), digits=8, show_dp=False)
+    b.wire(b.bus("LedData", 2600, 1500, "north"), display["value"])
+    b.c.add_callout((2760, 1570), dx=0, dy=-80, label="Latched a0", color="#097C75")
 
 
 def requests(b: Board, interrupts: bool) -> None:
@@ -895,27 +890,19 @@ def benchmark(project: sdk.Project) -> None:
     print(f"single-cycle matched 128-tick benchmark {digest:016x}")
 
 
-# Original anonymous display IDs in order of increasing nibble, request line,
-# and probe role (limit, cycles). Resolve the new IDs only after reopening.
-BASE_PANEL = ((365, 368, 103, 273, 251, 138, 169, 296), (313, 386, 352), (60, 100))
+# Original request lamps and probes (limit, cycles). Resolve IDs after reopening.
+BASE_PANEL = ((313, 386, 352), (60, 100))
 PANELS = {
-    "single-interrupt": ((9, 36, 73, 12, 37, 42, 38, 22), (29, 60, 69), (16, 24)),
-    "nested-interrupt": ((75, 1, 72, 32, 57, 16, 76, 21), (48, 22, 53), (61, 18)),
+    "single-interrupt": ((29, 60, 69), (16, 24)),
+    "nested-interrupt": ((48, 22, 53), (61, 18)),
 }
 
 
 def targets(project: sdk.Project, stem: str) -> dict[int, sdk.SignalTarget]:
     circuits = project.snapshot()["circuits"]
     main = next(c for c in circuits if c["main"])
-    digits, leds, probes = PANELS.get(stem, BASE_PANEL)
+    leds, probes = PANELS.get(stem, BASE_PANEL)
     mapping: dict[int, sdk.SignalTarget] = {}
-    displays = sorted(
-        (c for c in main["components"] if c["kind"] == "Hex Digit Display"),
-        key=lambda c: c["position"][0],
-        reverse=True,
-    )
-    for old, display in zip(digits, displays, strict=True):
-        mapping[old] = {"id": display["id"]}
 
     def find(sheet: sdk.CircuitSnapshot, kind: str, label: str) -> int:
         (part,) = (c for c in sheet["components"] if c["kind"] == kind and c.get("label") == label)
@@ -968,16 +955,28 @@ def targets(project: sdk.Project, stem: str) -> dict[int, sdk.SignalTarget]:
 
 
 FINGERPRINTS = {
-    "single-cycle": "8943c748d60b0cf79563ab1dfbcac623d411b7639981cbc104583321ef0038fc",
-    "instruction-coverage": "90e52cbfda177f4e6b3f95ee34e0fd29a1871aef1c81ef6f6138ffce3aed7297",
-    "single-interrupt": "bf5385a671a0ad7dda585353b25686414b0dafdb95bbf9cddeba5adbc80dc58d",
-    "nested-interrupt": "dfd027b1027c0535a0362317ed14102c9161d6ed8667a337c862aeca08a1147c",
+    "single-cycle": "6c3dd4a9c150adff230561bbd002342296cbbec159a5c809b086a8a3d7093127",
+    "instruction-coverage": "6ef6a9cf1e4f401d2c43b931eab7d531b5e81c314dc8782d8c6426da16195bbb",
+    "single-interrupt": "1e3eaf19339d1ef5952a22dbfdc95e01228e90c3e064c9149263707a99b2a770",
+    "nested-interrupt": "cfdcfefc16b8d0c734e90c76465fd4d53a759cd20eda3c15c4c3d21017a365ce",
 }
 
 
 def verify_fingerprint(project: sdk.Project, stem: str) -> None:
-    pins = [*OUTPUTS, "IR1", "IR2", "IR3"]
-    trace = common.Trace(project, [{"kind": "Pin", "label": name} for name in pins])
+    # Match the full recording: sorted main channels, then the anonymous
+    # lamps, probes and controller registers in their original ID order.
+    main = next(c for c in project.snapshot()["circuits"] if c["main"])
+    anonymous = targets(project, stem)
+    mapped = {t["id"] for t in anonymous.values() if not t.get("path")}
+    kinds = {
+        "Button", "Clock", "Counter", "Hex Digit Display", "Pin", "Plugin component", "Probe", "RAM", "Register"
+    }
+    watch: list[sdk.SignalTarget] = []
+    for c in sorted(main["components"], key=lambda p: (p["kind"], p.get("label", ""))):
+        if c["kind"] in kinds and c["id"] not in mapped:
+            watch.extend({"id": c["id"], "port": i} for i in range(7 if c["kind"] == "RAM" else 1))
+    watch.extend({**target, "port": 0} for _, target in sorted(anonymous.items()))
+    trace = common.Trace(project, watch)
     trace.pulse("复位", 0)
     trace.advance(1024)
     if stem in PANELS:
@@ -986,7 +985,6 @@ def verify_fingerprint(project: sdk.Project, stem: str) -> None:
             trace.pulse(button)
             trace.advance(140)
         trace.advance(1024)
-    main = next(c for c in project.snapshot()["circuits"] if c["main"])
     (ram,) = (c["id"] for c in main["components"] if c["kind"] == "RAM")
     trace.check(stem, FINGERPRINTS[stem], ram)
 
@@ -1014,7 +1012,7 @@ def build_all(ctx: sdk.Context, check: bool, golden: Path | None) -> None:
             verify=check,
             modules=("course",),
             libraries=(CORE.name,),
-            display=(1280, 16),
+            display="LedData",
         )
         print(f"{output.name}  {totals['circuits']} circuits, {totals['components']} components")
         if check:

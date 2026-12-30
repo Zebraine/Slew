@@ -272,7 +272,7 @@ fn legacy_course_identity_survives_native_conversion_and_explicit_xml_export() {
 fn native_examples_round_trip_exactly_and_use_portable_dependencies() {
     let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
     for (base, count, prefix) in [
-        (&examples, 16, ".."),
+        (&examples, 17, ".."),
         (&examples.join("library"), 3, "../.."),
     ] {
         let mut seen = 0;
@@ -283,6 +283,25 @@ fn native_examples_round_trip_exactly_and_use_portable_dependencies() {
             }
             seen += 1;
             let bytes = std::fs::read(&path).unwrap();
+            let version = match path.file_stem().unwrap().to_str().unwrap() {
+                "adder" | "counter" | "register-file" => 1,
+                "course-core" | "g16-core" => 2,
+                "game" | "ping-pong" | "course-pipeline" => 3,
+                "instruments"
+                | "lumen_soc"
+                | "single-cycle"
+                | "instruction-coverage"
+                | "single-interrupt"
+                | "nested-interrupt"
+                | "ideal-pipeline"
+                | "bubble-pipeline"
+                | "redirect-pipeline"
+                | "dynamic-branch-prediction"
+                | "pipeline-interrupt"
+                | "pipeline-interrupt-benchmark" => 4,
+                other => panic!("Unexpected example {other}"),
+            };
+            assert_eq!(&bytes[..6], &[b'L', b'R', b'S', 0, 0, version], "{path:?}");
             let project = parse_native(&bytes).unwrap();
             assert!(serialize_native(&project).unwrap() == bytes, "{path:?}");
             assert!(

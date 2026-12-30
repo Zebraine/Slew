@@ -32,7 +32,7 @@ PIPELINES = (
     "pipeline-interrupt", "pipeline-interrupt-benchmark",
 )
 GAMES = ("game", "ping-pong")
-BOARDS = ("adder", "counter", "register-file", "lumen_soc", *GAMES, *SINGLE_CYCLE, *PIPELINES)
+BOARDS = ("adder", "counter", "instruments", "register-file", "lumen_soc", *GAMES, *SINGLE_CYCLE, *PIPELINES)
 LIBRARIES = ("course-core", "course-pipeline", "g16-core")
 
 
