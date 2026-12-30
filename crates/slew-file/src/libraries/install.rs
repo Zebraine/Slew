@@ -104,48 +104,7 @@ pub fn install_wasm_bytes(
     fs::create_dir_all(user_dir)?;
     let _writer = super::StoreWriter::acquire(user_dir).map_err(InstallError::Store)?;
     let path = user_dir.join(filename);
-    // Cover the same two subdirectory levels as discovery. A writer must
-    // refuse an incomplete scan rather than silently missing an identity.
-    let mut dirs = vec![(user_dir.to_owned(), 0)];
-    let mut entries = 0;
-    let mut modules = 0;
-    while let Some((dir, depth)) = dirs.pop() {
-        for item in fs::read_dir(dir)? {
-            check_cancelled(&cancelled)?;
-            entries += 1;
-            if entries > super::MAX_ENTRIES {
-                return Err(InstallError::Invalid(
-                    "Library store scan limit exceeded.".into(),
-                ));
-            }
-            let other = item?.path();
-            if other == path {
-                continue;
-            }
-            if depth == 0
-                && other
-                    .file_name()
-                    .is_some_and(|n| n.eq_ignore_ascii_case(filename))
-            {
-                return Err(InstallError::Conflict(other));
-            }
-            let meta = other.symlink_metadata()?;
-            if super::store::link(&meta) {
-                continue;
-            }
-            if meta.is_dir() && depth < 2 {
-                dirs.push((other, depth + 1));
-            } else if meta.is_file() && extension(&other, "wasm") {
-                modules += 1;
-                if modules >= super::MAX_LIBRARY_FILES {
-                    return Err(InstallError::Invalid("Too many installed modules.".into()));
-                }
-                if meta.len() <= MAX_WASM as u64 && same_identity(&read(&other, MAX_WASM)?) {
-                    return Err(InstallError::Conflict(other));
-                }
-            }
-        }
-    }
+    check_conflicts(user_dir, filename, &[], &mut same_identity, &cancelled)?;
     publish(user_dir, path, bytes, false, cancelled)
 }
 
@@ -156,7 +115,7 @@ fn check_cancelled(cancelled: impl Fn() -> bool) -> Result<(), InstallError> {
     Ok(())
 }
 
-fn publish(
+pub(super) fn publish(
     user_dir: &Path,
     path: PathBuf,
     bytes: &[u8],
@@ -215,4 +174,58 @@ fn publish(
     })();
     let _ = fs::remove_file(temp);
     published
+}
+
+pub(super) fn check_conflicts(
+    user_dir: &Path,
+    filename: &str,
+    deleted: &[super::StoreEntry],
+    mut same_identity: impl FnMut(&[u8]) -> bool,
+    cancelled: impl Fn() -> bool,
+) -> Result<(), InstallError> {
+    const MAX_WASM: usize = 4 * 1024 * 1024;
+    let path = user_dir.join(filename);
+    // Cover the same two subdirectory levels as discovery. A writer must
+    // refuse an incomplete scan rather than silently missing an identity.
+    let mut dirs = vec![(user_dir.to_owned(), 0)];
+    let mut entries = 0;
+    let mut modules = 0;
+    while let Some((dir, depth)) = dirs.pop() {
+        for item in fs::read_dir(dir)? {
+            check_cancelled(&cancelled)?;
+            entries += 1;
+            if entries > super::MAX_ENTRIES {
+                return Err(InstallError::Invalid(
+                    "Library store scan limit exceeded.".into(),
+                ));
+            }
+            let other = item?.path();
+            if other == path || deleted.iter().any(|e| e.path() == other) {
+                continue;
+            }
+            if depth == 0
+                && other
+                    .file_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(filename))
+            {
+                return Err(InstallError::Conflict(other));
+            }
+            let meta = other.symlink_metadata()?;
+            if super::store::link(&meta) {
+                continue;
+            }
+            if meta.is_dir() && depth < 2 {
+                dirs.push((other, depth + 1));
+            } else if meta.is_file() && extension(&other, "wasm") {
+                modules += 1;
+                if modules >= super::MAX_LIBRARY_FILES {
+                    return Err(InstallError::Invalid("Too many installed modules.".into()));
+                }
+                if meta.len() <= MAX_WASM as u64 && same_identity(&read(&other, MAX_WASM)?) {
+                    return Err(InstallError::Conflict(other));
+                }
+            }
+        }
+    }
+    Ok(())
 }

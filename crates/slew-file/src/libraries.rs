@@ -2,7 +2,9 @@
 mod digest;
 mod install;
 pub(crate) mod store;
-pub use store::{Deletion, ManagedStore, StoreEntry, StoreError, StoreWriter};
+pub use store::{
+    Deletion, ManagedStore, StoreBatch, StoreEntry, StoreError, StorePublication, StoreWriter,
+};
 #[cfg(test)]
 mod tests;
 

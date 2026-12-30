@@ -234,6 +234,49 @@ mod managed {
     }
 
     #[test]
+    fn store_batch_rechecks_authority_and_rolls_back_a_dropped_or_interrupted_publication() {
+        let (_temp, paths, root) = setup();
+        let store = paths.managed_store([]).unwrap();
+        let a = root.join("a.lrs");
+        let b = root.join("b.lrs");
+        let c = root.join("c.lrs");
+        fs::write(&a, library(1)).unwrap();
+        fs::write(&b, library(2)).unwrap();
+        let mut batch = StoreBatch::default();
+        batch.writes.insert(a.clone(), library(3).into());
+        batch.writes.insert(c.clone(), library(4).into());
+        assert!(matches!(
+            store.check_batch(&batch, |_| None),
+            Err(InstallError::Conflict(_))
+        ));
+        for name in ["a.lrs", "b.lrs"] {
+            batch
+                .deletions
+                .push(store.inspect(Path::new(name), |_| false).unwrap());
+        }
+        store.check_batch(&batch, |_| None).unwrap();
+        assert!(!root.join(".slew-store.lock").exists());
+        let publication = store.publish_batch(&batch, |_| None, || false).unwrap();
+        assert!(matches!(StoreWriter::acquire(&root), Err(StoreError::Busy)));
+        assert_eq!(fs::read(&a).unwrap(), library(3));
+        assert!(!b.exists() && c.exists());
+        drop(publication);
+        let interrupted = store.publish_batch(&batch, |_| None, || a.exists() && !b.exists());
+        assert!(interrupted.is_err());
+        assert_eq!(fs::read(&a).unwrap(), library(1));
+        assert_eq!(fs::read(&b).unwrap(), library(2));
+        assert!(!c.exists());
+        store
+            .publish_batch(&batch, |_| None, || false)
+            .unwrap()
+            .commit();
+        assert_eq!(fs::read(&a).unwrap(), library(3));
+        assert!(!b.exists());
+        assert_eq!(fs::read(&c).unwrap(), library(4));
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
+    }
+
+    #[test]
     fn only_validated_direct_children_can_be_removed() {
         let (_temp, paths, root) = setup();
         let store = paths.managed_store([]).unwrap();

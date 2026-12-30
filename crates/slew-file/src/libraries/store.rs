@@ -1,6 +1,8 @@
 //! Cooperative serialization for every store writer. The sidecar must survive
 //! release so a third process cannot acquire a different inode.
+mod batch;
 use super::{LibrarySearchPaths, MAX_BYTES, extension, parse_native, sha256};
+pub use batch::{StoreBatch, StorePublication};
 use std::{
     fs,
     io::{self, Read},
