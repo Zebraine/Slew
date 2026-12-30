@@ -878,3 +878,157 @@ fn managed_store_deletion_guards_both_tabs_and_permanent_confirmation() {
         w.close();
     }
 }
+
+#[test]
+fn repository_fetch_search_and_install_keep_the_manager_open() {
+    use slew_app::{
+        dialogs::libraries::{Page, RepositoryStatus},
+        test_support::repository::Server,
+    };
+    use slew_editor::UiScale;
+    let module = slew_plugin_fixtures::keyboard();
+    for language in Language::ALL {
+        let root = Temp::new();
+        let mut m = slew_app::WorkspaceState::default();
+        let prefs = slew_app::Preferences::at(Some(root.path("preferences.json")), &mut m);
+        m.settings.language = language;
+        m.settings.reduce_motion = true;
+        m.host
+            .libraries
+            .repositories
+            .push("maker/modules@v2".into());
+        let host = crate::window::Host::new(prefs.initial_window(&m), &[], false);
+        let mut w = TestWindow::with_state(State::start(None, None, m, prefs, host));
+        let server = Server::new(module);
+        w.until(|s| !s.session.loading());
+        w.rt.state.session.allow_loopback_repositories();
+        w.act(A::File(F::ManageLibraries));
+        w.until(|s| !s.session.loading());
+        w.click("repositories");
+        w.until(|s| !s.session.loading());
+        w.dialog_shell(&[]);
+        w.click("repositorySource0");
+        assert!(
+            matches!(&w.rt.state.panels.host,Some(H::Libraries(m)) if m.reference()=="maker/modules@v2")
+        );
+        w.click("repositorySource1");
+        assert!(
+            matches!(&w.rt.state.panels.host,Some(H::Libraries(m)) if m.reference()=="Zebraine/slew-plugins")
+        );
+        let url = server.url("slew-plugins.json");
+        w.replace("repositoryRef", &url);
+        assert!(matches!(&w.rt.state.panels.host, Some(H::Libraries(m)) if m.reference() == url));
+        assert!(w.rt.state.edit == Some(Edit::Panel(Input::RepositoryRef)));
+        assert_eq!(server.requests(), 0);
+        server.pause(true);
+        w.key(Key::Enter, Mods::NONE);
+        w.until(|s| !s.session.loading() || server.requests() == 1);
+        assert_eq!(server.requests(), 1);
+        w.compact_dialog_action("cancelRepository");
+        assert!(
+            w.rt.a11y_json()
+                .contains(language.translate("Fetching manifest…"))
+        );
+        w.click("cancelRepository");
+        assert!(!w.rt.state.session.loading());
+        server.pause(false);
+        w.click("fetch");
+        w.until(|s| !s.session.loading());
+        assert_eq!(server.requests(), 2);
+        assert!(matches!(&w.rt.state.panels.host,Some(H::Libraries(m)) if m.total()==3));
+        w.key(
+            Key::Command('f'),
+            Mods {
+                cmd: true,
+                ctrl: true,
+                ..Mods::NONE
+            },
+        );
+        assert!(w.rt.state.edit == Some(Edit::Panel(Input::LibraryQuery)));
+        w.key(Key::Text("future".into()), Mods::NONE);
+        let text = w.rt.a11y_json();
+        for term in [language.translate("Incompatible"), "ABI 6", "999.0.0"] {
+            assert!(text.contains(term), "{term}");
+        }
+        assert!(w.rt.presented("download").is_none());
+        w.replace("librarySearch", "交互输入 org.slew.input");
+        let name = if language == Language::English {
+            "Interactive Input"
+        } else {
+            "交互输入"
+        };
+        assert!(w.rt.a11y_json().contains(name));
+        for (viewport, scale) in [
+            ((1280., 800.), UiScale::P100),
+            ((1600., 1000.), UiScale::P80),
+            ((720., 480.), UiScale::P150),
+        ] {
+            w.rt.update(|s, _| {
+                let mut settings = s.m.settings.clone();
+                settings.ui_scale = scale;
+                s.m.apply_settings(settings)
+            });
+            w.rt.set_viewport(viewport, 1.);
+            w.frame(None);
+            w.dialog_shell(&[]);
+            for key in [
+                "repositories",
+                "fetch",
+                "download",
+                "repositorySource0",
+                "repositorySource1",
+            ] {
+                w.compact_dialog_action(key);
+            }
+            let [x, y, width, height] = w.rt.presented("dialog").unwrap().0;
+            for key in ["librarySearch", "repositoryRef", "fetch", "repositoryList"] {
+                let [left, top, wide, tall] = w.rt.presented(key).unwrap().0;
+                assert!(
+                    left >= x
+                        && top >= y
+                        && left + wide <= x + width + 0.5
+                        && top + tall <= y + height + 0.5
+                        && tall > 10.,
+                    "{key} {viewport:?} {language:?} {:?}",
+                    [left, top, wide, tall]
+                );
+            }
+            w.reveal("repositoryList", "download");
+            w.visible_in("repositoryList", "download");
+        }
+        assert_eq!(server.requests(), 2);
+        let before = w.rt.state.m.project().clone();
+        server.pause(true);
+        w.click("download");
+        w.until(|s| !s.session.loading() || server.requests() == 3);
+        assert_eq!(server.requests(), 3);
+        assert!(
+            w.rt.a11y_json()
+                .contains(language.translate("Downloading…"))
+        );
+        server.pause(false);
+        w.until(|s| !s.session.loading());
+        w.dialog_shell(&[]);
+        assert!(matches!(&w.rt.state.panels.host,Some(H::Libraries(m))
+            if matches!(&m.page,Page::Repositories(rows) if rows[1].status==RepositoryStatus::Installed)
+            && m.notice.as_ref().is_some_and(|notice| notice.contains(name) && notice.contains("1.0.0"))));
+        assert!(w.rt.presented("download").is_none());
+        assert!(w.rt.a11y_json().contains(language.translate("Installed")));
+        assert_eq!(w.rt.state.m.project(), &before);
+        assert!(!w.rt.state.m.editor.can_undo());
+        assert_eq!(fs::read(root.path("libraries/input.wasm")).unwrap(), module);
+        w.click("browse");
+        w.until(|s| !s.session.loading());
+        w.reveal("browseList", "add");
+        w.click("add");
+        w.until(|s| !s.session.loading());
+        assert_eq!(
+            w.rt.state.m.project().plugin_sources[0].plugin,
+            "org.slew.input"
+        );
+        assert!(w.rt.state.m.editor.can_undo());
+        assert_eq!(server.requests(), 3);
+        w.click("dismiss");
+        w.close();
+    }
+}

@@ -173,6 +173,7 @@ impl Dialog {
         match (self, view) {
             (Self::Libraries(current), HostDialog::Libraries(view)) => {
                 current.stamp == view.stamp
+                    && current.remote_serial == view.remote_serial
                     && current.busy == view.busy
                     && current.list_key() == view.list_key()
                     && current.deletion_row().map(|r| r.token)

@@ -1,4 +1,5 @@
 //! Shared fixtures for headless transaction and window integration tests.
+pub mod repository;
 mod simulation;
 pub use crate::{
     files::Files,

@@ -137,6 +137,7 @@ impl Fields {
 pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32) -> El {
     if let Edit::Panel(i) = edit
         && s.panels.trap_buttons()
+        && !matches!(&s.panels.host, Some(HostDialog::Libraries(m)) if i == Input::RepositoryRef && m.busy.is_some())
         && !matches!(&s.panels.host, Some(HostDialog::ExportPreview(v))
             if v.encoding())
     {
@@ -147,7 +148,9 @@ pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32)
     let placeholder = tr(match edit {
         Edit::Search | Edit::Catalogue => "Search",
         Edit::Panel(Input::LibraryQuery) => "Search libraries…",
-        Edit::Panel(Input::NewRepository) => "owner/repo[@tag] or https://…/slew-plugins.json",
+        Edit::Panel(Input::NewRepository | Input::RepositoryRef) => {
+            "owner/repo[@tag] or https://…/slew-plugins.json"
+        }
         Edit::Panel(Input::FramingZoom) => "Framing zoom",
         Edit::Panel(Input::Width) => "Width",
         Edit::Panel(Input::Height) => "Height",
@@ -226,6 +229,11 @@ pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32)
         .on_submit(|s: &mut State, tx| s.submit(tx));
     input = match edit {
         Edit::Search | Edit::Panel(Input::LibraryQuery) => input.max_len(256),
+        // Retain the first excess character so a long paste fails validation
+        // instead of silently becoming a different, valid URL.
+        Edit::Panel(Input::NewRepository | Input::RepositoryRef) => {
+            input.max_len(slew_preferences::repository::MAX_URL_BYTES + 1)
+        }
         Edit::Text(_, limit, _) => input.max_len(limit),
         _ => input,
     };
@@ -562,6 +570,9 @@ impl State {
                     return;
                 }
             }
+            Edit::Panel(Input::RepositoryRef) => self.answer(slew_app::dialogs::Response::Library(
+                slew_app::dialogs::libraries::Op::Fetch,
+            )),
             Edit::Panel(Input::NewRepository) => self.setting(settings::Op::AddRepository),
             Edit::Panel(Input::Location(i)) => self.act(
                 Action::Panel(Event::Respond(slew_app::dialogs::Response::CheckPlugin(i))),

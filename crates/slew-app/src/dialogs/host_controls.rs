@@ -157,6 +157,7 @@ impl Ring {
                                         | libraries::Op::Detach(_)
                                         | libraries::Op::Remove(_)
                                         | libraries::Op::ConfirmRemove(_)
+                                        | libraries::Op::Download(_)
                                         | libraries::Op::Delete(_)
                                         | libraries::Op::ConfirmDelete(_)
                                 )

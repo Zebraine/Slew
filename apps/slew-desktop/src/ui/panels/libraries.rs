@@ -1,6 +1,7 @@
 use super::*;
 use slew_app::dialogs::libraries::{
-    Busy, Manager, Op, Page, Removal, RowToken, StoreImpact, WINDOW, origin_label,
+    Busy, Manager, Op, Page, Removal, RepositoryRow, RepositoryStatus, RowToken, StoreImpact,
+    WINDOW, origin_label,
 };
 use slew_editor::{
     libraries::{LibraryPin, LibraryUpdatePreview},
@@ -51,8 +52,106 @@ fn badge(t: Theme, key: &str, caption: &str) -> El {
         .child(label(t, tr(caption)).color(t.accent_text))
 }
 
+fn repository_bar(s: &State, t: Theme, m: &Manager, width: f32) -> El {
+    let mut chips = line()
+        .key("repositorySources")
+        .scroll_x()
+        .scroll_x_wheel(true);
+    for (i, reference) in m.repositories.iter().enumerate() {
+        let mut chip = event(
+            s,
+            t,
+            &slew_app::dialogs::settings::middle(reference, 36),
+            &format!("repositorySource{i}"),
+            E::Respond(R::Library(Op::ChooseRepository(i))),
+        )
+        .help(reference.clone());
+        if m.reference() == reference {
+            chip = chip.fill(t.selected);
+        }
+        chips = chips.child(chip);
+    }
+    let (caption, key, op) = if m.busy == Some(Busy::Remote) {
+        ("Cancel", "cancelRepository", Op::CancelRemote)
+    } else {
+        ("Fetch", "fetch", Op::Fetch)
+    };
+    let button_width = rune::text::measure(tr(caption), &[], t.font(type_::LABEL), None)
+        .0
+        .ceil()
+        + 4. * t.gap;
+    let field = input(
+        s,
+        t,
+        I::RepositoryRef,
+        m.reference(),
+        "repositoryRef",
+        (width - button_width - 12.).max(0.),
+    )
+    .unavailable(t, m.busy.is_some());
+    stack().key("repositoryBar").child(chips).child(
+        line()
+            .key("source")
+            .child(field)
+            .child(el().grow(1.))
+            .child(action_row(t, [control(s, t, caption, key, op)]).key("actions")),
+    )
+}
+
+fn repository_item(s: &State, t: Theme, r: &RepositoryRow) -> El {
+    let size = match r.size {
+        n if n >= 1024 * 1024 => format!("{:.2} MiB", n as f64 / (1024. * 1024.)),
+        n if n >= 1024 => format!("{:.1} KiB", n as f64 / 1024.),
+        n => format!("{n} B"),
+    };
+    let mut card = stack()
+        .child(
+            line()
+                .key("title")
+                .flex_wrap()
+                .child(
+                    label(t, &r.name)
+                        .key("name")
+                        .grow(1.)
+                        .min_w(0.)
+                        .max_w_full()
+                        .shrink()
+                        .wrap(),
+                )
+                .child(badge(t, "status", r.status.label())),
+        )
+        .child(
+            label(
+                t,
+                format!("{} · {} · {} · {size}", r.id, r.version, r.filename),
+            )
+            .key("identity")
+            .color(t.text_secondary)
+            .wrap(),
+        );
+    if let RepositoryStatus::Incompatible(reason) = &r.status {
+        card = card.child(label(t, reason).key("reason").color(t.danger).wrap());
+    } else if r.status.installable() {
+        card = card.child(
+            action_row(
+                t,
+                [control(
+                    s,
+                    t,
+                    "Download & Install",
+                    "download",
+                    Op::Download(r.token),
+                )],
+            )
+            .key("actions"),
+        );
+    }
+    dialog::card(t, &r.token.widget_key(), card)
+}
+
 fn item(s: &State, t: Theme, m: &Manager, i: usize) -> El {
     let (token, kind, name, origin, path, status, error, circuits, actions) = match &m.page {
+        Page::Repositories(rows) => return repository_item(s, t, &rows[i]),
         Page::Project(rows) => {
             let r = &rows[i];
             let name = if r.name == r.id {
@@ -169,13 +268,27 @@ fn tabs(s: &State, t: Theme, m: &Manager) -> El {
             Op::Project,
             project,
         ),
-        ("browse", "Browse libraries", Op::Browse, !project),
+        (
+            "browse",
+            "Browse libraries",
+            Op::Browse,
+            matches!(m.page, Page::Browse(_)),
+        ),
+        (
+            "repositories",
+            "Repositories",
+            Op::Repositories,
+            matches!(m.page, Page::Repositories(_)),
+        ),
     ] {
         let mut tab = control(s, t, name, key, op);
         if on {
             tab = tab.fill(t.selected);
         }
         tabs = tabs.child(tab);
+    }
+    if matches!(m.page, Page::Repositories(_)) {
+        return tabs;
     }
     let tool = if project {
         control(s, t, "Check Updates", "checkUpdates", Op::Check)
@@ -189,6 +302,16 @@ fn feedback(t: Theme, m: &Manager) -> El {
     let mut notes = stack().key("libraryFeedback");
     if let Some(notice) = &m.notice {
         notes = notes.child(label(t, notice).key("notice").wrap().color(t.accent_text));
+    }
+    if matches!(m.page, Page::Repositories(_))
+        && let Some(error) = &m.repository_error
+    {
+        notes = notes.child(
+            label(t, error)
+                .key("repositoryError")
+                .wrap()
+                .color(t.danger),
+        );
     }
     if let Some(error) = &m.scan_error {
         notes = notes.child(
@@ -230,14 +353,15 @@ pub(super) fn manager(s: &State, t: Theme, m: &Manager, viewport: [f32; 2]) -> D
         );
     }
     let list = m.list_key().unwrap();
-    let tools = search(
-        s,
-        t,
-        m,
-        SizeClass::Libraries.layout(t, viewport).inner_width,
-    );
+    let width = SizeClass::Libraries.layout(t, viewport).inner_width;
+    let tools = search(s, t, m, width);
     let mut panes = stack().key("libraries").child(tabs(s, t, m));
+    let repositories = matches!(m.page, Page::Repositories(_));
+    if repositories {
+        panes = panes.child(repository_bar(s, t, m, width));
+    }
     let info = match m.busy {
+        Some(Busy::Remote) => tr(m.progress_label()).into(),
         Some(Busy::Scanning) => tr("Scanning libraries…").into(),
         Some(Busy::Installing) => tr("Installing library…").into(),
         Some(Busy::Preparing | Busy::Inspecting) => tr("Preparing library…").into(),
@@ -278,7 +402,10 @@ pub(super) fn manager(s: &State, t: Theme, m: &Manager, viewport: [f32; 2]) -> D
         ));
     }
     panes = panes.child(status);
-    if m.notice.is_some() || m.scan_error.is_some() {
+    if m.notice.is_some()
+        || m.scan_error.is_some()
+        || (repositories && m.repository_error.is_some())
+    {
         panes = panes.child(feedback(t, m));
     }
     let mut body = stack()
@@ -299,6 +426,8 @@ pub(super) fn manager(s: &State, t: Theme, m: &Manager, viewport: [f32; 2]) -> D
     if m.busy.is_none() && m.match_count() == 0 && (m.scan_error.is_none() || m.total() > 0) {
         let message = if m.total() > 0 {
             "No matching libraries."
+        } else if repositories {
+            "Choose a repository or enter a reference, then fetch its manifest."
         } else if matches!(m.page, Page::Project(_)) {
             "This project has no libraries."
         } else {

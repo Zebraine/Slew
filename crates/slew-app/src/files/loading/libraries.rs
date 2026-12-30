@@ -1,5 +1,6 @@
 mod deletion;
 mod index;
+pub(super) mod repository;
 use super::*;
 use crate::dialogs::libraries::{Busy, Kind, Manager, Op, Page, RowToken, Stamp, Status};
 use slew_core::CircuitLibrarySource;
@@ -34,13 +35,20 @@ fn bind_source(source: CircuitLibrarySource, path: &Path, base: &Path) -> Circui
     hints.circuit_libraries.pop().unwrap()
 }
 
+pub(in crate::files) enum List {
+    Project,
+    Browse,
+    Repositories,
+}
+
 impl Files {
     pub(in crate::files) fn scan_project(&mut self, w: &mut Workspace, sim: &mut impl Host) {
         self.loading.session_id += 1;
         self.dialog = Some(Dialog::Libraries(Box::new(Manager::new(
             self.loading.session_id,
+            &w.host.libraries.repositories,
         ))));
-        self.refresh_manager(false, None, w, sim);
+        self.refresh_manager(List::Project, None, w, sim);
     }
 
     fn manager_mut(&mut self) -> &mut Manager {
@@ -62,6 +70,7 @@ impl Files {
             m.scan_error = Some(error);
             m.show(match m.page {
                 Page::Browse(_) => Page::Browse(Default::default()),
+                Page::Repositories(_) => Page::Repositories(Default::default()),
                 _ => Page::Project(Default::default()),
             });
         } else {
@@ -70,17 +79,18 @@ impl Files {
     }
 
     pub(super) fn refresh_after_history(&mut self, w: &mut Workspace, sim: &mut impl Host) {
-        let browse = matches!(
-            self.manager_mut().page,
-            Page::Browse(_) | Page::Deletion { .. }
-        );
+        let list = match self.manager_mut().page {
+            Page::Repositories(_) => List::Repositories,
+            Page::Browse(_) | Page::Deletion { .. } => List::Browse,
+            _ => List::Project,
+        };
         let notice = tr("The project changed. The library list was refreshed.").into();
-        self.refresh_manager(browse, Some(notice), w, sim);
+        self.refresh_manager(list, Some(notice), w, sim);
     }
 
     pub(in crate::files) fn refresh_manager(
         &mut self,
-        browse: bool,
+        list: List,
         notice: Option<String>,
         w: &mut Workspace,
         sim: &mut impl Host,
@@ -94,11 +104,20 @@ impl Files {
         }
         m.scan_error = None;
         m.busy = Some(Busy::Scanning);
-        if browse && !matches!(m.page, Page::Browse(_)) {
-            m.show(Page::Browse(Default::default()));
-        } else if !browse && !matches!(m.page, Page::Project(_)) {
-            m.show(Page::Project(Default::default()));
+        match list {
+            List::Project if !matches!(m.page, Page::Project(_)) => {
+                m.show(Page::Project(Default::default()))
+            }
+            List::Browse if !matches!(m.page, Page::Browse(_)) => {
+                m.show(Page::Browse(Default::default()))
+            }
+            List::Repositories if !matches!(m.page, Page::Repositories(_)) => {
+                m.show(Page::Repositories(Default::default()))
+            }
+            _ => {}
         }
+        let manifest = m.manifest.clone();
+        let browse = !matches!(list, List::Project);
         let sync_plugins = self.active_epoch != self.store_epoch
             || self.active_sources != Dependencies::capture(w.project());
         let project = (!browse || sync_plugins).then(|| w.project().clone());
@@ -115,7 +134,19 @@ impl Files {
                     let store = sources
                         .paths
                         .managed_store(std::mem::take(&mut sources.protected));
-                    let mut browse_paths = sources.paths.clone();
+                    // Remote badges only describe modules in this user's store.
+                    let mut browse_paths = if matches!(list, List::Repositories) {
+                        LibrarySearchPaths {
+                            user_dir: sources
+                                .paths
+                                .user_dir
+                                .clone()
+                                .filter(|_| manifest.is_some()),
+                            ..Default::default()
+                        }
+                    } else {
+                        sources.paths.clone()
+                    };
                     browse_paths.legacy_fallback_dir = None;
                     let discovery = libraries::discover(&browse_paths);
                     let error = discovery
@@ -124,6 +155,9 @@ impl Files {
                     let mut rows = vec![];
                     for file in discovery.files {
                         cancel.check()?;
+                        if matches!(list, List::Repositories) && !Mode::Plugin.accepts(&file.path) {
+                            continue;
+                        }
                         rows.push(index::discover(
                             stamp,
                             file,
@@ -139,7 +173,11 @@ impl Files {
                         .map(|p| sources.resolve(&p, base, vec![], cancel).map(Box::new))
                         .transpose()?;
                     Outcome::Show {
-                        page: Page::Browse(rows.into()),
+                        page: if matches!(list, List::Repositories) {
+                            repository::page(stamp, manifest.as_deref(), &rows)
+                        } else {
+                            Page::Browse(rows.into())
+                        },
                         resolution,
                         available,
                         error,
@@ -227,6 +265,7 @@ impl Files {
                 Page::Browse(rows) => m
                     .unique(token, rows, |r| r.token)
                     .is_some_and(|row| row.actions().any(|a| a == op)),
+                Page::Repositories(_) => matches!(op, Op::Download(_)) && m.enabled(op),
                 Page::Deletion {
                     token: reviewed, ..
                 } => token == *reviewed && m.deletion_row().is_some() && m.enabled(op),
@@ -262,12 +301,40 @@ impl Files {
             m.show(Page::Project(rows.clone()));
         }
         match (&m.page, op) {
+            (_, Op::Repositories) => {
+                m.notice = None;
+                self.refresh_manager(List::Repositories, None, w, sim);
+            }
+            (Page::Repositories(_), Op::ChooseRepository(i)) => {
+                let reference = m.repositories.get(i).ok_or(CHANGED)?.clone();
+                m.set_reference(&reference);
+                m.select(op);
+            }
+            (Page::Repositories(_), Op::Fetch | Op::Download(_)) => {
+                self.start_repository(op, w)?;
+            }
+            (Page::Repositories(_), Op::CancelRemote) => {
+                m.remote_serial += 1;
+                m.busy = None;
+                m.progress = None;
+                m.notice = Some(tr("Cancelled").into());
+                self.loading.remote.cancel();
+            }
             (_, Op::Next | Op::Previous) => m.turn(op == Op::Next),
             (_, Op::Project | Op::Check | Op::Browse) => {
                 if op == Op::Check {
                     m.select(op);
                 }
-                self.refresh_manager(op == Op::Browse, None, w, sim)
+                self.refresh_manager(
+                    if op == Op::Browse {
+                        List::Browse
+                    } else {
+                        List::Project
+                    },
+                    None,
+                    w,
+                    sim,
+                )
             }
             (Page::Browse(_), Op::Delete(token))
             | (Page::Deletion { .. }, Op::ConfirmDelete(token)) => {
@@ -425,7 +492,7 @@ impl Files {
                 // checks the live graph again after finishing pending edits.
                 w.remove_project_library(impact)?;
                 let notice = tf!("Removed {} from this project.", row.name);
-                self.refresh_manager(false, Some(notice), w, sim);
+                self.refresh_manager(List::Project, Some(notice), w, sim);
             }
             (Page::Project(rows) | Page::Removal { rows, .. }, Op::Detach(token)) => {
                 let row = m.unique(token, rows, |r| r.token).ok_or(CHANGED)?;
@@ -436,7 +503,7 @@ impl Files {
                 }
                 w.editor.detach_library(&row.id)?;
                 let notice = tf!("Detached {}.", row.name);
-                self.refresh_manager(false, Some(notice), w, sim);
+                self.refresh_manager(List::Project, Some(notice), w, sim);
             }
             (Page::Project(rows), Op::Preview(token)) => {
                 let row = m.unique(token, rows, |r| r.token).ok_or(CHANGED)?;
@@ -512,19 +579,24 @@ impl Files {
             }
             Outcome::StoreChanged(notice) => {
                 self.store_epoch += 1;
-                self.refresh_manager(true, Some(notice), w, sim);
+                self.refresh_manager(List::Browse, Some(notice), w, sim);
             }
             Outcome::Import(source, project) => {
                 let id = source.id.clone();
                 let name = source.name.clone();
                 w.editor.import_circuit_library(source, &project, &[])?;
                 w.host.available_libraries.insert(id);
-                self.refresh_manager(true, Some(tf!("Added {} to project.", name)), w, sim);
+                self.refresh_manager(
+                    List::Browse,
+                    Some(tf!("Added {} to project.", name)),
+                    w,
+                    sim,
+                );
             }
             Outcome::Plugin(resolution, sources, name) => {
                 w.set_plugin_sources(sources);
                 self.activate_plugins(&resolution, w, sim);
-                self.refresh_manager(false, Some(tf!("Relinked {}.", name)), w, sim);
+                self.refresh_manager(List::Project, Some(tf!("Relinked {}.", name)), w, sim);
             }
             Outcome::Relink(source) => {
                 let before = w.editor.snapshot();
@@ -540,14 +612,19 @@ impl Files {
                 w.host.available_libraries.insert(source.id.clone());
                 *old = source;
                 w.editor.record(before);
-                self.refresh_manager(false, Some(tf!("Relinked {}.", name)), w, sim);
+                self.refresh_manager(List::Project, Some(tf!("Relinked {}.", name)), w, sim);
             }
             Outcome::Review(source, hit, apply) => {
                 if apply {
                     w.editor
                         .apply_library_update(&source.id, &hit.project, &hit.sha256, true)
                         .map_err(|e| e.to_string())?;
-                    self.refresh_manager(false, Some(tf!("Updated {}.", source.name)), w, sim);
+                    self.refresh_manager(
+                        List::Project,
+                        Some(tf!("Updated {}.", source.name)),
+                        w,
+                        sim,
+                    );
                 } else {
                     let diff =
                         w.editor

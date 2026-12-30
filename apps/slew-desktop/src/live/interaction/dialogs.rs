@@ -230,16 +230,32 @@ impl Live {
                 assert!(
                     matches!(&rt.state.panels.host, Some(HostDialog::Libraries(m)) if m.query().is_empty())
                 );
-                key(rt, Key::Escape);
+                click(rt, "repositories");
             }
             52 => {
+                if rt.state.session.loading() {
+                    return false;
+                }
+                present(rt, "repositoryList");
+                present(rt, "fetch");
+                click(rt, "repositorySource0");
+            }
+            53 => {
+                assert!(
+                    matches!(&rt.state.panels.host, Some(HostDialog::Libraries(m))
+                        if !m.reference().is_empty() && m.total() == 0 && m.busy.is_none())
+                );
+                present(rt, "repositoryRef");
+                key(rt, Key::Escape);
+            }
+            54 => {
                 assert!(rt.state.panels.host.is_none());
                 if !rt.state.doc.dirty {
                     return self.complete(rt);
                 }
                 act(rt, Action::Command(Command::Undo));
             }
-            53 => {
+            55 => {
                 if rt.state.session.loading() {
                     return false;
                 }
@@ -247,7 +263,7 @@ impl Live {
                 act(rt, Action::Command(Command::Undo));
                 eprintln!("library removal and undo complete");
             }
-            54 => {
+            56 => {
                 if rt.state.session.loading() {
                     return false;
                 }

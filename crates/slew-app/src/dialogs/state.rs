@@ -34,6 +34,7 @@ pub enum Input {
     Query,
     LibraryQuery,
     NewRepository,
+    RepositoryRef,
     FramingZoom,
     Width,
     Height,
@@ -114,6 +115,11 @@ impl DialogState {
     pub fn typing(&mut self, model: &mut WorkspaceState, field: Input, text: &str) {
         match field {
             Input::Query => self.settings.search(text),
+            Input::RepositoryRef => {
+                if let Some(HostDialog::Libraries(m)) = &mut self.host {
+                    m.set_reference(text);
+                }
+            }
             Input::NewRepository => {
                 self.settings.repository = text.into();
                 self.settings.repository_error = None;

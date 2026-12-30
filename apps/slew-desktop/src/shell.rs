@@ -166,11 +166,17 @@ impl State {
             self.shell.library_scroll = Some((list, m.scroll()));
             if self.edit.is_none() && m.busy.is_none() {
                 self.shell.initial_focus = None;
-                self.panels.ring.active = Some(match m.focus() {
+                let focus = m.focus();
+                self.panels.ring.active = Some(match focus {
                     Some(op) => Stop::Respond(Response::Library(op)),
                     None => Stop::Field(Input::LibraryQuery),
                 });
-                self.shell.library_focus = true;
+                // A source button stays mounted and already owns focus. A
+                // deferred reveal would steal the next click in the field.
+                self.shell.library_focus = !matches!(
+                    focus,
+                    Some(slew_app::dialogs::libraries::Op::ChooseRepository(_))
+                );
             }
         }
     }
@@ -469,6 +475,9 @@ impl State {
     }
     fn focus_field(&mut self, f: Input) {
         let val = match (f, &self.panels.host) {
+            (Input::RepositoryRef, Some(HostDialog::Libraries(m))) => {
+                return self.begin(Edit::Panel(f), m.reference().into());
+            }
             (Input::LibraryQuery, Some(HostDialog::Libraries(m))) => {
                 return self.begin(Edit::Panel(f), m.query().into());
             }

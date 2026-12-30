@@ -110,6 +110,7 @@ impl DesktopSession {
         let mut simulator = Worker::with_audio(wake(&callback), audio, model.settings.tick_hz);
         let mut files = Files::for_desktop(preferences.recovery_directory(), model);
         files.enable_loading(wake(&callback))?;
+        files.set_repository_wake(callback.clone());
         with_language(model.language(), || {
             files.startup(cli, model, &mut simulator)
         });
@@ -427,6 +428,9 @@ impl DesktopSession {
 
 #[cfg(any(test, feature = "test-support"))]
 impl DesktopSession {
+    pub fn allow_loopback_repositories(&mut self) {
+        self.files.allow_loopback_repositories();
+    }
     pub fn stop_simulation(&mut self) {
         self.simulator.stop();
     }

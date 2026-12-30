@@ -41,6 +41,11 @@ impl RowToken {
 pub enum Op {
     Project,
     Browse,
+    Repositories,
+    ChooseRepository(usize),
+    Fetch,
+    CancelRemote,
+    Download(RowToken),
     Check,
     Preview(RowToken),
     Apply,
@@ -67,6 +72,7 @@ impl Op {
             | Self::Relink(t)
             | Self::Delete(t)
             | Self::ConfirmDelete(t)
+            | Self::Download(t)
             | Self::Add(t) => Some(t),
             _ => None,
         }
@@ -177,6 +183,38 @@ impl Available {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RepositoryStatus {
+    Installed,
+    UpdateAvailable,
+    Incompatible(String),
+    Available,
+}
+impl RepositoryStatus {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Installed => "Installed",
+            Self::UpdateAvailable => "Update available",
+            Self::Incompatible(_) => "Incompatible",
+            Self::Available => "Available",
+        }
+    }
+    pub fn installable(&self) -> bool {
+        matches!(self, Self::Available | Self::UpdateAvailable)
+    }
+}
+
+pub struct RepositoryRow {
+    pub token: RowToken,
+    pub name: String,
+    pub id: String,
+    pub version: String,
+    pub filename: String,
+    pub size: usize,
+    pub status: RepositoryStatus,
+    pub(crate) index: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StoreImpact {
     Unreferenced,
     Circuit,
@@ -215,6 +253,7 @@ pub enum Page {
     },
     Project(Arc<[Dependency]>),
     Browse(Arc<[Available]>),
+    Repositories(Arc<[RepositoryRow]>),
     Preview {
         id: String,
         name: String,
@@ -230,6 +269,7 @@ pub enum Busy {
     Installing,
     Inspecting,
     Deleting,
+    Remote,
 }
 
 #[derive(Clone, Default)]
@@ -244,6 +284,7 @@ struct View {
     query: String,
     project: Anchor,
     browse: Anchor,
+    repositories: Anchor,
 }
 
 pub const WINDOW: usize = 24;
@@ -254,12 +295,28 @@ pub struct Manager {
     pub notice: Option<String>,
     pub scan_error: Option<String>,
     pub busy: Option<Busy>,
+    pub repositories: Arc<[String]>,
+    pub repository_error: Option<String>,
+    pub(crate) remote_serial: u64,
+    pub(crate) manifest: Option<Arc<slew_registry::Manifest>>,
+    pub(crate) progress: Option<slew_registry::Progress>,
+    reference: String,
     view: View,
     matches: Vec<usize>,
 }
 impl Manager {
-    pub(crate) fn new(session_id: u64) -> Self {
+    pub(crate) fn new(session_id: u64, saved: &[String]) -> Self {
+        let mut repositories = saved.to_vec();
+        if !super::settings::has_official_repository(saved) {
+            repositories.push(super::settings::OFFICIAL_REPOSITORY.to_owned());
+        }
         Self {
+            repositories: repositories.into(),
+            reference: String::new(),
+            manifest: None,
+            progress: None,
+            repository_error: None,
+            remote_serial: 0,
             stamp: Stamp {
                 session_id,
                 ..Default::default()
@@ -270,6 +327,33 @@ impl Manager {
             busy: None,
             view: View::default(),
             matches: vec![],
+        }
+    }
+    pub fn reference(&self) -> &str {
+        &self.reference
+    }
+    pub fn progress_label(&self) -> &'static str {
+        use slew_registry::Progress;
+        match self.progress {
+            Some(Progress::Manifest { .. }) => "Fetching manifest…",
+            Some(Progress::Module { .. }) => "Downloading…",
+            Some(Progress::Verifying) => "Verifying…",
+            Some(Progress::Publishing) => "Installing…",
+            None => "",
+        }
+    }
+    pub(crate) fn set_reference(&mut self, text: &str) {
+        if self.reference != text
+            && matches!(self.page, Page::Repositories(_))
+            && self.busy.is_none()
+        {
+            self.reference = text.to_owned();
+            self.manifest = None;
+            self.scan_error = None;
+            self.repository_error = None;
+            self.notice = None;
+            self.view.repositories = Anchor::default();
+            self.show(Page::Repositories(Default::default()));
         }
     }
     pub fn query(&self) -> &str {
@@ -288,12 +372,15 @@ impl Manager {
         match self.page {
             Page::Project(_) => Some("projectList"),
             Page::Browse(_) => Some("browseList"),
+            Page::Repositories(_) => Some("repositoryList"),
             Page::Preview { .. } | Page::Removal { .. } | Page::Deletion { .. } => None,
         }
     }
     fn anchor(&self) -> &Anchor {
         if matches!(self.page, Page::Browse(_) | Page::Deletion { .. }) {
             &self.view.browse
+        } else if matches!(self.page, Page::Repositories(_)) {
+            &self.view.repositories
         } else {
             &self.view.project
         }
@@ -301,6 +388,8 @@ impl Manager {
     fn anchor_mut(&mut self) -> &mut Anchor {
         if matches!(self.page, Page::Browse(_) | Page::Deletion { .. }) {
             &mut self.view.browse
+        } else if matches!(self.page, Page::Repositories(_)) {
+            &mut self.view.repositories
         } else {
             &mut self.view.project
         }
@@ -321,6 +410,7 @@ impl Manager {
         match &self.page {
             Page::Project(rows) | Page::Removal { rows, .. } => rows.len(),
             Page::Browse(rows) | Page::Deletion { rows, .. } => rows.len(),
+            Page::Repositories(rows) => rows.len(),
             Page::Preview { .. } => 0,
         }
     }
@@ -352,6 +442,9 @@ impl Manager {
     /// Merge only edits, including ones typed while the worker was running.
     pub fn retain_view(&mut self, edited: &Self) {
         if self.stamp.session_id == edited.stamp.session_id {
+            if self.remote_serial == edited.remote_serial {
+                self.set_reference(&edited.reference);
+            }
             self.view.clone_from(&edited.view);
             self.filter();
         }
@@ -368,6 +461,11 @@ impl Manager {
                     .filter_map(|(i, r)| accepts(&r.index).then_some(i)),
             ),
             Page::Browse(rows) | Page::Deletion { rows, .. } => self.matches.extend(
+                rows.iter()
+                    .enumerate()
+                    .filter_map(|(i, r)| accepts(&r.index).then_some(i)),
+            ),
+            Page::Repositories(rows) => self.matches.extend(
                 rows.iter()
                     .enumerate()
                     .filter_map(|(i, r)| accepts(&r.index).then_some(i)),
@@ -423,7 +521,16 @@ impl Manager {
                 if self.unique(token, rows, |r| r.token).is_some_and(|r| r.store_entry.is_some()))
             }
             Op::ClearSearch | Op::ClearMatches => true,
-            Op::Browse | Op::Project | Op::Check => {
+            Op::CancelRemote => self.busy == Some(Busy::Remote),
+            Op::Fetch | Op::ChooseRepository(_) => {
+                self.busy.is_none() && matches!(self.page, Page::Repositories(_))
+            }
+            Op::Download(token) => {
+                self.busy.is_none()
+                    && matches!(&self.page, Page::Repositories(rows)
+                if self.unique(token, rows, |r| r.token).is_some_and(|r| r.status.installable()))
+            }
+            Op::Browse | Op::Project | Op::Check | Op::Repositories => {
                 matches!(self.busy, None | Some(Busy::Scanning))
             }
             _ => self.busy.is_none(),
@@ -446,6 +553,12 @@ impl Manager {
                         .actions()
                         .find(|a| std::mem::discriminant(a) == std::mem::discriminant(&op))
                         .or_else(|| rows[i].actions().next());
+                }
+                Page::Repositories(rows) if rows[i].token.key == target.key => {
+                    return rows[i]
+                        .status
+                        .installable()
+                        .then_some(Op::Download(rows[i].token));
                 }
                 Page::Browse(rows) if rows[i].token.key == target.key => {
                     return rows[i]

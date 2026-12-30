@@ -11,6 +11,7 @@ use crate::{
     preferences::recent,
     recovery::Autosave,
 };
+pub(super) use libraries::List;
 use slew_core::{LibraryImport, Project, plugin::PluginSource};
 use slew_editor::i18n::with_language;
 use slew_file::libraries::LibrarySearchPaths;
@@ -21,6 +22,7 @@ pub(super) struct Loading {
     worker: Option<LatestWorker<Result<Prepared, String>>>,
     pending: Option<(u64, Resume)>,
     session_id: u64,
+    remote: libraries::repository::Jobs,
     // Exactly one of cancellation and the final rename may win this gate.
     delete_gate: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
@@ -184,13 +186,17 @@ impl Workspace {
 }
 
 impl Files {
+    pub(crate) fn set_repository_wake(&mut self, wake: std::sync::Arc<dyn Fn() + Send + Sync>) {
+        self.loading.remote.wake = Some(wake);
+    }
+
     pub fn enable_loading(&mut self, wake: impl Fn() + Send + 'static) -> std::io::Result<()> {
         self.loading.worker = Some(LatestWorker::new("slew-file-load", wake)?);
         Ok(())
     }
 
     pub fn loading(&self) -> bool {
-        self.loading.pending.is_some()
+        self.loading.pending.is_some() || self.loading.remote.active()
     }
 
     pub(super) fn refreshing_sources(&self) -> bool {
@@ -202,6 +208,7 @@ impl Files {
             .worker
             .as_ref()
             .is_some_and(LatestWorker::ready)
+            || self.loading.remote.ready()
     }
 
     // A publication may already have succeeded. Only scans can be replaced
@@ -237,6 +244,10 @@ impl Files {
         true
     }
     pub fn cancel_load(&mut self) {
+        if self.loading.remote.active() {
+            self.loading.remote.cancel();
+            self.dialog = None;
+        }
         if self.loading.delete_gate.is_some() && self.cancel_deletion() {
             self.dialog = None;
             return;
@@ -260,6 +271,7 @@ impl Files {
 
     pub fn shutdown_loading(&mut self) {
         self.cancel_load();
+        self.loading.remote = Default::default();
         self.loading.worker = None;
     }
 
@@ -307,6 +319,9 @@ impl Files {
     }
 
     pub fn receive_load(&mut self, workspace: &mut Workspace, sim: &mut impl Host) -> bool {
+        if self.receive_repository(workspace, sim) {
+            return true;
+        }
         if let Some((revision, Resume::Manager(_, Busy::Deleting | Busy::Inspecting))) =
             &self.loading.pending
             && *revision != workspace.document_revision()
@@ -434,7 +449,7 @@ impl Files {
                 sim.set_plugins(self.plugins.clone());
                 self.remember_parent(&path);
                 if let Some(notice) = reopen_notice {
-                    self.refresh_manager(true, Some(notice), workspace, sim);
+                    self.refresh_manager(List::Browse, Some(notice), workspace, sim);
                 }
             }
             Ok(Prepared::Refresh(resolution, available)) => {

@@ -498,7 +498,7 @@ impl Files {
                     {
                         self.dialog = Some(Dialog::Libraries(manager));
                         if self.cancel_deletion() {
-                            self.refresh_manager(true, None, workspace, sim);
+                            self.refresh_manager(loading::List::Browse, None, workspace, sim);
                         }
                     } else if self.mutation_pending() {
                         self.dialog = Some(Dialog::Libraries(manager));
@@ -507,8 +507,10 @@ impl Files {
                         crate::dialogs::libraries::Page::Removal { .. }
                     ) {
                         self.dialog = Some(Dialog::Libraries(manager));
-                        self.refresh_manager(false, None, workspace, sim);
+                        self.refresh_manager(loading::List::Project, None, workspace, sim);
                     } else {
+                        // Also retire remote requests. Their worker joins on
+                        // completion without blocking dismissal on socket I/O.
                         self.cancel_load();
                         // Dismissing a post-import scan must not leave newly
                         // required modules out of the simulation registry.

@@ -144,6 +144,7 @@ impl Harness {
         match &m.page {
             Page::Project(rows) => rows[i].token,
             Page::Browse(rows) => rows[i].token,
+            Page::Repositories(rows) => rows[i].token,
             _ => panic!(),
         }
     }
@@ -1461,5 +1462,290 @@ mod store {
         assert!(matches!(h.manager().page, Page::Browse(_)));
         h.files.shutdown_loading();
         assert!(h.files.loader_stopped());
+    }
+}
+
+mod repositories {
+    use super::*;
+    use crate::{
+        dialogs::{
+            DialogState, Input,
+            libraries::{Busy, RepositoryRow, RepositoryStatus},
+        },
+        test_support::{repository::Server, wait_until},
+    };
+    use slew_plugin_fixtures::keyboard;
+
+    impl Harness {
+        fn reference(&mut self, text: &str) {
+            let mut state = DialogState::default();
+            state.present_host(self.files.present_dialog(|| unreachable!()).unwrap());
+            state.typing(&mut self.ws, Input::RepositoryRef, text);
+            self.files
+                .dialog
+                .as_mut()
+                .unwrap()
+                .accept_edits(state.host.unwrap());
+        }
+
+        fn finish_repository(&mut self) {
+            wait_until(|| {
+                self.files.receive_load(&mut self.ws, &mut self.sim);
+                !self.files.loading()
+            });
+            assert_eq!(self.manager().busy, None);
+        }
+
+        fn fetch(&mut self, url: &str) {
+            self.reference(url);
+            self.library_op(Op::Fetch);
+            assert_eq!(self.manager().busy, Some(Busy::Remote));
+            assert_eq!(self.manager().progress_label(), "Fetching manifest…");
+            self.finish_repository();
+        }
+
+        fn remote_rows(&self) -> &[RepositoryRow] {
+            let Page::Repositories(rows) = &self.manager().page else {
+                panic!()
+            };
+            rows
+        }
+    }
+
+    #[test]
+    fn opening_and_resolution_stay_offline_until_explicit_fetch_and_verified_install() {
+        let mut h = Harness::default();
+        let server = Server::new(keyboard());
+        let url = server.url("slew-plugins.json");
+        h.files.allow_loopback_repositories();
+        // Inject a saved loopback URL only in this isolated fixture.
+        h.ws.host.libraries.repositories.push(url.clone());
+        let path = h.config_dir.path("using.lrs");
+        let mut project = Project::default();
+        project.main_circuit_mut().circuit.agent_ids.circuit = Some(100);
+        project
+            .plugin_sources
+            .push(slew_core::plugin::PluginSource {
+                plugin: "org.slew.input".into(),
+                version: "1.0.0".into(),
+                path: "input.wasm".into(),
+                fallback: String::new(),
+            });
+        fs::write(&path, slew_file::serialize_native(&project).unwrap()).unwrap();
+        assert!(h.files.load(&path, &mut h.ws, &mut h.sim));
+        assert!(matches!(h.files.dialog, Some(Dialog::Plugins(_))));
+        h.respond(Response::Cancel);
+        let before = h.ws.project().clone();
+        let revision = h.ws.document_revision();
+        h.file(FileAction::ManageLibraries);
+        assert_eq!(h.library_status(), Status::Missing);
+        h.library_op(Op::Check);
+        h.library_op(Op::Browse);
+        h.library_op(Op::Repositories);
+        h.library_op(Op::ChooseRepository(0));
+        assert_eq!(h.manager().reference(), url);
+        assert!(h.remote_rows().is_empty());
+        assert_eq!(server.requests(), 0);
+        h.fetch(&url);
+        assert_eq!(h.remote_rows().len(), 3);
+        let rows = h.remote_rows();
+        assert_eq!(
+            rows[0].status,
+            RepositoryStatus::Incompatible("Requires ABI 6.".into())
+        );
+        assert_eq!(
+            rows[2].status,
+            RepositoryStatus::Incompatible("Requires Slew 999.0.0 or later.".into())
+        );
+        assert_eq!(rows[1].status, RepositoryStatus::Available);
+        for i in [0, 2] {
+            let op = Op::Download(h.remote_rows()[i].token);
+            assert!(!h.manager().enabled(op));
+            h.library_op(op);
+        }
+        let token = h.remote_rows()[1].token;
+        assert_eq!(h.search("test.abi"), 1);
+        h.library_op(Op::Download(token));
+        assert!(!h.files.loading());
+        assert_eq!(
+            h.search("交互输入 interactive ORG.SLEW.Input 1.0.0 input.wasm"),
+            1
+        );
+        assert_eq!(h.manager().visible(), [1]);
+        assert_eq!(server.requests(), 1);
+        h.library_op(Op::Download(token));
+        assert_eq!(h.manager().progress_label(), "Downloading…");
+        h.finish_repository();
+        assert_eq!(h.files.store_epoch, 1);
+        assert_eq!(h.files.active_epoch, 1);
+        assert_eq!(
+            h.manager().notice.as_deref(),
+            Some("Installed Interactive Input (1.0.0).")
+        );
+        assert_eq!(h.remote_rows()[1].status, RepositoryStatus::Installed);
+        assert!(!h.manager().enabled(Op::Download(h.first_token())));
+        assert_eq!(
+            fs::read(h.ws.library_paths().user_dir.unwrap().join("input.wasm")).unwrap(),
+            keyboard()
+        );
+        assert!(h.ws.plugin_dependencies().next().unwrap().1);
+        h.search("");
+        h.library_op(Op::Browse);
+        assert!(
+            matches!(&h.manager().page,Page::Browse(rows) if rows.iter().any(|r|r.title.contains("org.slew.input")))
+        );
+        h.library_op(Op::Project);
+        assert_eq!(h.library_status(), Status::Synced);
+        h.library_op(Op::Repositories);
+        assert_eq!(h.remote_rows()[1].status, RepositoryStatus::Installed);
+        h.library_op(Op::Download(token));
+        assert_eq!(server.requests(), 2);
+        assert_eq!(&before, h.ws.project());
+        assert_eq!(h.ws.document_revision(), revision);
+        assert!(!h.ws.editor.can_undo() && !h.files.present(&h.ws).dirty);
+    }
+
+    #[test]
+    fn disallowed_manifests_and_unverified_assets_never_reach_the_store() {
+        let mut h = Harness::default();
+        let server = Server::new(keyboard());
+        h.file(FileAction::ManageLibraries);
+        h.library_op(Op::Repositories);
+        h.fetch(&server.url("slew-plugins.json"));
+        assert!(
+            h.manager()
+                .repository_error
+                .as_ref()
+                .unwrap()
+                .contains("HTTPS")
+        );
+        assert_eq!(server.requests(), 0);
+        h.files.allow_loopback_repositories();
+        h.fetch(&server.url("reserved"));
+        assert!(h.remote_rows().is_empty());
+        assert!(
+            h.manager()
+                .repository_error
+                .as_ref()
+                .unwrap()
+                .contains("circuit")
+        );
+        assert_eq!(server.requests(), 1);
+        let dir = h.ws.library_paths().user_dir.unwrap();
+        for (path, reason) in [("bad-digest", "SHA-256"), ("bad-id", "identity or version")] {
+            h.fetch(&server.url(path));
+            h.library_op(Op::Download(h.first_token()));
+            h.finish_repository();
+            assert!(
+                h.manager()
+                    .repository_error
+                    .as_ref()
+                    .unwrap()
+                    .contains(reason)
+            );
+            assert!(!dir.exists());
+        }
+        assert_eq!(server.requests(), 5);
+        assert_eq!(h.files.store_epoch, 0);
+    }
+
+    #[test]
+    fn available_update_never_clobbers_the_users_module_or_accepts_a_previous_token() {
+        let mut h = Harness::default();
+        let server = Server::new(keyboard());
+        h.files.allow_loopback_repositories();
+        let dir = h.ws.library_paths().user_dir.unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        let mut manifest = slew_plugin::Plugin::load(keyboard())
+            .unwrap()
+            .manifest()
+            .clone();
+        manifest.version = "0.9.0".into();
+        let previous = slew_plugin_fixtures::Fixture::new(manifest).wasm();
+        let path = dir.join("input.wasm");
+        fs::write(&path, &previous).unwrap();
+        h.file(FileAction::ManageLibraries);
+        h.library_op(Op::Repositories);
+        let url = server.url("slew-plugins.json");
+        h.fetch(&url);
+        let stale = h.remote_rows()[1].token;
+        h.fetch(&url);
+        h.library_op(Op::Download(stale));
+        assert!(!h.files.loading());
+        assert_eq!(server.requests(), 2);
+        assert_eq!(h.remote_rows()[1].status, RepositoryStatus::UpdateAvailable);
+        h.library_op(Op::Download(h.remote_rows()[1].token));
+        h.finish_repository();
+        assert!(
+            h.manager()
+                .repository_error
+                .as_ref()
+                .unwrap()
+                .contains("different library")
+        );
+        assert_eq!(fs::read(path).unwrap(), previous);
+        assert_eq!(h.files.store_epoch, 0);
+        assert_eq!(server.requests(), 3);
+    }
+
+    #[test]
+    fn cancellation_and_dismissal_discard_late_replies_and_join_workers() {
+        let mut h = Harness::default();
+        let slow = Server::new(keyboard());
+        let fast = Server::new(keyboard());
+        h.files.allow_loopback_repositories();
+        h.file(FileAction::ManageLibraries);
+        h.library_op(Op::Repositories);
+        slow.pause(true);
+        h.reference(&slow.url("other"));
+        h.library_op(Op::Fetch);
+        wait_until(|| slow.requests() == 1);
+        let serial = h.manager().remote_serial;
+        h.library_op(Op::CancelRemote);
+        assert!(!h.files.loading());
+        assert_eq!(h.manager().notice.as_deref(), Some("Cancelled"));
+        h.fetch(&fast.url("slew-plugins.json"));
+        assert!(h.manager().remote_serial > serial);
+        assert_eq!(h.remote_rows().len(), 3);
+        slow.pause(false);
+        wait_until(|| h.files.load_ready());
+        assert!(!h.files.receive_load(&mut h.ws, &mut h.sim));
+        assert_eq!(h.remote_rows().len(), 3);
+        let session = h.manager().stamp.session_id;
+        let old_token = h.remote_rows()[1].token;
+        fast.pause(true);
+        h.library_op(Op::Download(old_token));
+        wait_until(|| fast.requests() == 2);
+        let old_view = h.files.present_dialog(|| unreachable!()).unwrap();
+        h.respond(Response::Cancel);
+        assert!(!h.files.busy());
+        h.file(FileAction::ManageLibraries);
+        h.library_op(Op::Repositories);
+        h.fetch(&slow.url("slew-plugins.json"));
+        assert_ne!(h.manager().stamp.session_id, session);
+        h.files.answer(
+            (old_view, Response::Library(Op::CancelRemote)),
+            &mut h.ws,
+            &mut h.sim,
+            &mut h.preferences,
+        );
+        h.library_op(Op::Download(old_token));
+        fast.pause(false);
+        wait_until(|| h.files.load_ready());
+        assert!(!h.files.receive_load(&mut h.ws, &mut h.sim));
+        assert_eq!(h.remote_rows()[1].status, RepositoryStatus::Available);
+        assert!(h.manager().notice.is_none() && h.manager().repository_error.is_none());
+        assert_eq!(h.files.store_epoch, 0);
+        assert!(
+            !h.ws
+                .library_paths()
+                .user_dir
+                .unwrap()
+                .join("input.wasm")
+                .exists()
+        );
+        h.library_op(Op::Fetch);
+        h.files.shutdown_loading();
+        assert!(!h.files.loading() && !h.files.load_ready());
     }
 }
