@@ -3,8 +3,8 @@ mod index;
 pub(super) mod repository;
 use super::*;
 use crate::dialogs::libraries::{
-    Busy, Change, Downloads, Guard, Identity, Kind, Manager, Op, Page, PendingChanges, Remote,
-    RowToken, Stamp, Status,
+    Available, Busy, Change, Downloads, Guard, Identity, Kind, Manager, Op, Origin, Page,
+    PendingChanges, Remote, RowToken, Stamp, Status,
 };
 use slew_core::CircuitLibrarySource;
 use slew_editor::libraries::{LibraryStatus, preview_library_update};
@@ -36,6 +36,27 @@ pub(in crate::files) enum List {
     Project,
     Browse,
     Repositories,
+}
+
+impl Page {
+    pub(crate) fn browse(mut rows: Vec<Available>) -> Self {
+        rows.sort_by_cached_key(|row| {
+            let kind = match row.kind {
+                Kind::Circuit => 0,
+                Kind::Plugin => 1,
+            };
+            let origin = match row.authority.origin {
+                Origin::Project => 0,
+                Origin::UserStore => 1,
+                Origin::ConfiguredDirectory => 2,
+                Origin::Bundled => 3,
+                Origin::SavedFallback => 4,
+                Origin::LegacyFallback => 5,
+            };
+            (kind, origin, row.title.to_lowercase(), row.path.clone())
+        });
+        Self::Browse(rows.into())
+    }
 }
 
 impl Files {
@@ -178,7 +199,7 @@ impl Files {
                         page: if matches!(list, List::Repositories) {
                             repository::page(stamp, manifest.as_deref(), &rows)
                         } else {
-                            Page::Browse(rows.into())
+                            Page::browse(rows)
                         },
                         resolution,
                         available,

@@ -271,6 +271,12 @@ fn library_browser_windows_long_results_and_restores_each_tab_at_narrow_width() 
     assert!(
         matches!(&w.rt.state.panels.host, Some(H::Libraries(m)) if m.visible().len()==3 && m.first()==WINDOW && m.scroll()==0.)
     );
+    for key in [
+        "browseKindCircuit",
+        "browseGroup-Circuit-ConfiguredDirectory",
+    ] {
+        assert!(w.rt.presented(key).is_some(), "{key}");
+    }
     w.replace("librarySearch", "模块 kit00");
     w.frame(None);
     assert!(
@@ -762,6 +768,9 @@ fn managed_store_deletion_guards_both_tabs_and_permanent_confirmation() {
         }
         let wasm = slew_plugin_fixtures::keyboard();
         fs::write(&module, wasm).unwrap();
+        for dir in [&project, &configured, &bundled] {
+            fs::write(dir.join("invalid.wasm"), b"invalid").unwrap();
+        }
 
         let mut m = slew_app::WorkspaceState::default();
         let prefs = slew_app::Preferences::at(Some(root.join("preferences.json")), &mut m);
@@ -782,6 +791,30 @@ fn managed_store_deletion_guards_both_tabs_and_permanent_confirmation() {
         w.until(|s| !s.session.loading());
         w.click("browse");
         w.until(|s| !s.session.loading());
+        let nodes = w.rt.elements();
+        let headers = nodes
+            .iter()
+            .filter_map(|n| n.key.as_deref())
+            .filter(|key| key.starts_with("browseKind") || key.starts_with("browseGroup-"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            headers,
+            [
+                "browseKindCircuit",
+                "browseGroup-Circuit-Project",
+                "browseGroup-Circuit-UserStore",
+                "browseGroup-Circuit-ConfiguredDirectory",
+                "browseGroup-Circuit-Bundled",
+                "browseKindPlugin",
+                "browseGroup-Plugin-Project",
+                "browseGroup-Plugin-UserStore",
+                "browseGroup-Plugin-ConfiguredDirectory",
+                "browseGroup-Plugin-Bundled",
+            ]
+        );
+        for heading in ["Circuit libraries", "Wasm plugins"] {
+            assert!(w.rt.a11y_json().contains(language.translate(heading)));
+        }
         for (query, origin) in [
             ("configured.lrs", "Configured directory"),
             ("neighbor.lrs", "Project"),
@@ -798,6 +831,9 @@ fn managed_store_deletion_guards_both_tabs_and_permanent_confirmation() {
             assert!(w.rt.presented("deleteFromStore").is_none(), "{query}");
         }
         w.replace("librarySearch", "tools.wasm");
+        assert!(w.rt.presented("browseKindCircuit").is_none());
+        assert!(w.rt.presented("browseGroup-Plugin-Project").is_none());
+        assert!(w.rt.presented("browseGroup-Plugin-UserStore").is_some());
         w.compact_dialog_action("add");
         w.compact_dialog_action("deleteFromStore");
         w.click("add");

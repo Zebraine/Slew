@@ -1,6 +1,7 @@
 use super::*;
 use slew_app::dialogs::libraries::{
-    Busy, Guard, Manager, Op, Page, RepositoryRow, RepositoryStatus, RowToken, WINDOW, origin_label,
+    Busy, Guard, Kind, Manager, Op, Page, RepositoryRow, RepositoryStatus, RowToken, WINDOW,
+    origin_label,
 };
 use slew_editor::{
     libraries::{LibraryPin, LibraryUpdatePreview},
@@ -501,7 +502,33 @@ pub(super) fn manager(s: &State, t: Theme, m: &Manager, viewport: [f32; 2]) -> D
             body = body.child(dialog::card(t, &format!("install{i}"), pending));
         }
     }
+    let mut group = None;
     for &i in m.visible() {
+        if let Page::Browse(rows) = &m.page {
+            let kind = rows[i].kind;
+            let origin = rows[i].authority.origin;
+            if group.map(|(k, _)| k) != Some(kind) {
+                let title = match kind {
+                    Kind::Circuit => "Circuit libraries",
+                    Kind::Plugin => "Wasm plugins",
+                };
+                body = body.child(
+                    label(t, tr(title))
+                        .key(format!("browseKind{kind:?}"))
+                        .font(t.font(type_::TITLE))
+                        .mt(6.),
+                );
+            }
+            if group != Some((kind, origin)) {
+                body = body.child(
+                    label(t, tr(origin_label(origin)))
+                        .key(format!("browseGroup-{kind:?}-{origin:?}"))
+                        .font(t.font(type_::SECTION))
+                        .color(t.accent_text),
+                );
+                group = Some((kind, origin));
+            }
+        }
         body = body.child(item(s, t, m, i));
     }
     let mut secondary = vec![];

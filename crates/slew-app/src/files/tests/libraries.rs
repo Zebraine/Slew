@@ -158,6 +158,59 @@ impl Harness {
 }
 
 #[test]
+fn browse_groups_by_kind_then_origin_and_orders_titles_before_paths() {
+    use crate::dialogs::libraries::{Authority, Available, Kind, Origin, RowToken, Stamp};
+    let origins = [
+        Origin::Project,
+        Origin::UserStore,
+        Origin::ConfiguredDirectory,
+        Origin::Bundled,
+        Origin::SavedFallback,
+        Origin::LegacyFallback,
+    ];
+    let mut rows = Vec::new();
+    for kind in [Kind::Plugin, Kind::Circuit] {
+        for origin in origins.into_iter().rev() {
+            for (title, path) in [("Zebra", "a"), ("alpha", "c"), ("Alpha", "b")] {
+                rows.push(Available {
+                    token: RowToken::new(Stamp::default(), (kind, origin, path)),
+                    authority: Authority {
+                        origin,
+                        root: PathBuf::new(),
+                    },
+                    kind,
+                    path: path.into(),
+                    title: title.into(),
+                    circuits: vec![],
+                    error: None,
+                    store_entry: None,
+                    identity: None,
+                    store_error: None,
+                    digest: String::new(),
+                    index: title.to_lowercase(),
+                });
+            }
+        }
+    }
+    let Page::Browse(sorted) = Page::browse(rows) else {
+        panic!()
+    };
+    let mut rows = sorted.iter();
+    for kind in [Kind::Circuit, Kind::Plugin] {
+        for origin in origins {
+            for path in ["b", "c", "a"] {
+                let row = rows.next().unwrap();
+                assert_eq!(
+                    (row.kind, row.authority.origin, row.path.as_path()),
+                    (kind, origin, Path::new(path))
+                );
+            }
+        }
+    }
+    assert!(rows.next().is_none());
+}
+
+#[test]
 fn browse_install_add_relink_and_detach_are_explicit() {
     let mut h = Harness::default();
     let source = h.config_dir.path("Blocks.lrs");
