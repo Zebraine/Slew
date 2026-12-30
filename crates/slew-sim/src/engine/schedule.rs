@@ -1,5 +1,6 @@
 //! Deterministic driver batches and component scheduling. Preserve gather-before-mutate order.
 use crate::execution::Entry;
+use crate::stable::StateChanges;
 use crate::{
     Bit, Simulator, Value, arithmetic, bus, gates, network, parity, pla, plexers, transistors,
 };
@@ -129,8 +130,8 @@ impl Simulator {
     pub(crate) fn schedule_storage(
         &mut self,
         changed: Option<&crate::work::WorkSet>,
-    ) -> (usize, bool) {
-        let mut repeat = false;
+    ) -> (usize, StateChanges) {
+        let mut changes = StateChanges::default();
         let mut sampled = 0;
         let mut scratch = [Value::filled(0, Bit::Unknown); 9];
         // All reads use the unchanged resolved snapshot. Scheduling writes
@@ -152,14 +153,12 @@ impl Simulator {
             };
             // A masked level output (or a narrow random output) can conceal
             // another transition even if no resolved net changes.
-            let output = if entry.per_batch {
-                let before = (state.value, state.random);
-                let output = state.evaluate(c, ports);
-                repeat |= before != (state.value, state.random);
-                output
-            } else {
-                state.evaluate(c, ports)
-            };
+            // Edge history alone is periodic, and clocks advance in tick_clocks.
+            let before = (state.value, state.random);
+            let output = state.evaluate(c, ports);
+            let mutated = before != (state.value, state.random);
+            changes.mutated |= mutated;
+            changes.needs_pass |= entry.per_batch && mutated;
             let secondary = match c.kind {
                 Kind::Counter => Some((5, state.carry(c, ports))),
                 Kind::FlipFlop(_) | Kind::Latch(_) => {
@@ -179,7 +178,7 @@ impl Simulator {
                 }
             }
         }
-        (sampled, repeat)
+        (sampled, changes)
     }
     /// Resolve a driver batch without evaluating any component or sampling state.
     pub(crate) fn commit_pending(&mut self) -> bool {

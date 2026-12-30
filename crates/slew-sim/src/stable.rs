@@ -48,6 +48,14 @@ impl fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
+/// A committed state change can be invisible to the electrical network.
+/// Only the scheduler's original repeat conditions require another pass.
+#[derive(Default)]
+pub(crate) struct StateChanges {
+    pub mutated: bool,
+    pub needs_pass: bool,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Report {
     pub instances: usize,
@@ -447,34 +455,42 @@ impl Simulator {
         self.progress.record_batch(false);
     }
 
-    pub(crate) fn stable_sample_state(&mut self) -> (usize, bool) {
+    pub(crate) fn stable_sample_state(&mut self) -> (usize, StateChanges) {
         let plan = self.stable_plan.as_mut().unwrap().as_mut().unwrap();
         if !plan.sample_all && !plan.repeat_levels && plan.state_changes.items.is_empty() {
-            return (0, false);
+            return (0, StateChanges::default());
         }
         let mut changes = std::mem::take(&mut plan.state_changes);
         let all = std::mem::replace(&mut plan.sample_all, false);
         let dirty = (!all).then_some(&changes);
-        let (mut sampled, repeat) = self.schedule_storage(dirty);
-        let (memories, mut changed) = self.stable_sample_memories(dirty);
+        let (mut sampled, mut state) = self.schedule_storage(dirty);
+        let repeat = state.needs_pass;
+        let (memories, written) = self.stable_sample_memories(dirty);
         sampled += memories;
+        state.mutated |= written;
+        state.needs_pass |= written;
         if !self.plan.terminals.is_empty() {
-            let (terminals, popped) = self.schedule_terminals(dirty);
+            let (terminals, terminal) = self.schedule_terminals(dirty);
             sampled += terminals;
-            changed |= popped;
+            state.mutated |= terminal.mutated;
+            state.needs_pass |= terminal.needs_pass;
         }
         if !self.plan.matrices.is_empty() {
-            sampled += self.update_displays(dirty);
+            let (displays, changed) = self.update_displays(dirty);
+            sampled += displays;
+            state.mutated |= changed;
         }
         if !self.plan.decoders.is_empty() {
-            sampled += self.schedule_decoders(false, dirty);
+            let (decoders, changed) = self.schedule_decoders(false, dirty);
+            sampled += decoders;
+            state.mutated |= changed;
         }
         changes.clear();
         let plan = self.stable_plan.as_mut().unwrap().as_mut().unwrap();
         plan.state_changes = changes;
         plan.repeat_levels = repeat;
         // Both coordinators also test the drive queue before declaring convergence.
-        (sampled, changed || repeat)
+        (sampled, state)
     }
 
     pub(crate) fn stable_limit(&mut self) {
@@ -509,11 +525,11 @@ impl Simulator {
                         .stage_stable_plugins()
                         .inspect_err(|_| sim.discard_stable_plugin_samples())?;
                     report.sampled_plugins += sampled;
-                    let (builtins, state_changed) = sim.stable_sample_state();
+                    let (builtins, state) = sim.stable_sample_state();
                     report.sampled_components += sampled + builtins;
                     report.state_samples += 1;
-                    let changed = sim.commit_stable_plugins();
-                    if sim.pending_count() == 0 && !changed && !state_changed {
+                    let plugins = sim.commit_stable_plugins();
+                    if sim.pending_count() == 0 && !plugins.needs_pass && !state.needs_pass {
                         sim.observe_breakpoints(&[]);
                         return Ok(report);
                     }

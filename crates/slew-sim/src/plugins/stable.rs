@@ -3,7 +3,7 @@
 mod tests;
 use super::*;
 use crate::combinational::Port;
-use crate::stable::Failure;
+use crate::stable::{Failure, StateChanges};
 use slew_plugin::StableInstance;
 #[cfg(feature = "plugin-metrics")]
 use slew_plugin::metrics;
@@ -174,6 +174,32 @@ impl Inputs {
 }
 
 impl Simulator {
+    /// Mirror deferred drawing dependencies without invoking a guest or
+    /// refreshing the visual cache. State-only inputs need no presentation.
+    pub(crate) fn hash_plugin_outputs(&self, hash: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        for entry in &self.plan.plugins {
+            let id = self.circuit.components[entry.component].id;
+            let state = &self.plugin_states[&id];
+            state.error.is_some().hash(hash);
+            for signal in &state.outputs {
+                (signal.width, signal.value, signal.unknown, signal.error).hash(hash);
+            }
+            if let Some(vm) = &state.instance {
+                let contract = vm.contract();
+                for &port in contract
+                    .outputs
+                    .iter()
+                    .flat_map(|o| &o.inputs)
+                    .chain(&contract.graphics_inputs)
+                {
+                    crate::packed::Packed::from(entry.port(usize::from(port), &self.values))
+                        .hash(hash);
+                }
+            }
+        }
+    }
+
     pub(super) fn invalidate_plugin_outputs(&mut self) {
         if let Some(Ok(plan)) = &mut self.stable_plan {
             for phase in plan.plugins.values_mut() {
@@ -413,13 +439,14 @@ impl Simulator {
             }
         }
     }
-    pub(crate) fn commit_stable_plugins(&mut self) -> bool {
+    pub(crate) fn commit_stable_plugins(&mut self) -> StateChanges {
         #[cfg(feature = "plugin-metrics")]
         let _span = metrics::timer("commit_schedule");
         let plan = self.stable_plan.as_mut().unwrap().as_mut().unwrap();
-        let mut changed = false;
+        let mut changes = StateChanges::default();
         for (&id, phase) in &mut plan.plugins {
             if let Some((next, audio)) = phase.next_state.take() {
+                changes.mutated = true;
                 #[cfg(feature = "plugin-metrics")]
                 metrics::count("state_commits");
                 let state = self.plugin_states.get_mut(&id).unwrap();
@@ -433,9 +460,9 @@ impl Simulator {
                     phase.sample_inputs.valid = false;
                 }
                 // A history-only fixed point needs no additional pass.
-                changed |= next.outputs_changed || !next.fixed_point;
+                changes.needs_pass |= next.outputs_changed || !next.fixed_point;
             }
         }
-        changed
+        changes
     }
 }

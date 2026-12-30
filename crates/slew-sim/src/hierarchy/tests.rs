@@ -494,6 +494,57 @@ fn parent_diagnostics_resolve_hidden_drives_without_building_child_views() {
 }
 
 #[test]
+fn quiescence_ignores_child_clock_bridges_but_observes_inlined_probes() {
+    for probe in [false, true] {
+        let mut p = Project::default();
+        let (child, _, output) = inverter(&mut p, "inverter", 1);
+        if probe {
+            p.circuit_mut(child)
+                .unwrap()
+                .circuit
+                .add_component(Component::new(Kind::Probe, Point::new(180, 100)));
+        }
+        let part = p.instance(child, Point::new(200, 100)).unwrap();
+        let root = &mut p.main_circuit_mut().circuit;
+        let instance = root.add_component(part);
+        root.add_component(Component::new(Kind::Clock, Point::new(170, 100)));
+        let mut sim = ProjectSimulator::default();
+        sim.synchronize(&p, p.main);
+        assert_eq!(sim.settle().unwrap().inlined_instances, 1);
+        let before = sim.visible_output_fingerprint();
+        assert_eq!(sim.views.cached().count(), usize::from(probe));
+        let read = |s: &ProjectSimulator| s.view(&[instance]).unwrap().port_value(output, 0);
+        let old = read(&sim);
+        assert!(sim.tick());
+        sim.settle().unwrap();
+        assert!(!sim.take_state_mutated());
+        assert_eq!(sim.visible_output_fingerprint() != before, probe);
+        assert_ne!(old, read(&sim));
+    }
+}
+
+#[test]
+fn quiescence_bounds_the_combined_period_across_active_instances_only() {
+    let mut p = Project::default();
+    let child = p.add("slow".into()).unwrap();
+    let mut slow = Component::new(Kind::Clock, Point::ZERO);
+    slow.sequential.low_ticks = 4095;
+    p.circuit_mut(child).unwrap().circuit.add_component(slow);
+    let instance = p.instance(child, Point::new(200, 100)).unwrap();
+    p.main_circuit_mut().circuit.add_component(instance);
+    let mut sim = ProjectSimulator::default();
+    sim.synchronize(&p, p.main);
+    assert_eq!(sim.quiescence_period(), Some(4096));
+    let mut fast = Component::new(Kind::Clock, Point::ZERO);
+    fast.sequential.high_ticks = 2;
+    p.main_circuit_mut().circuit.add_component(fast);
+    sim.synchronize(&p, p.main);
+    assert_eq!(sim.quiescence_period(), None);
+    sim.synchronize(&p, child);
+    assert_eq!(sim.quiescence_period(), Some(4096));
+}
+
+#[test]
 fn lazy_children_are_cached_per_pass_and_checkpointed_without_prior_reads() {
     let mut p = Project::default();
     let (child, _, output) = inverter(&mut p, "child", 1);

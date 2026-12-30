@@ -13,6 +13,8 @@ pub(crate) struct Plan {
     pub memories: Vec<Entry>,
     pub plugins: Vec<Entry>,
     pub matrices: Vec<Entry>,
+    pub indicators: Vec<Entry>,
+    pub output_pins: Vec<Entry>,
     pub decoders: Vec<Entry>,
     pub terminals: Vec<Entry>,
     pub breakpoints: Vec<Entry>,
@@ -129,6 +131,13 @@ impl Plan {
                 Kind::Plugin => &mut plan.plugins,
                 Kind::Breakpoint => &mut plan.breakpoints,
                 Kind::DotMatrix => &mut plan.matrices,
+                Kind::Led
+                | Kind::RgbLed
+                | Kind::SevenSegment
+                | Kind::HexDisplay
+                | Kind::LedBar
+                | Kind::Probe => &mut plan.indicators,
+                Kind::Pin if c.output => &mut plan.output_pins,
                 kind if kind.is_sequential() => &mut plan.storage,
                 kind if kind.is_memory() => &mut plan.memories,
                 kind if kind.is_terminal() => &mut plan.terminals,

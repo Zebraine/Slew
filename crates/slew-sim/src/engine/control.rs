@@ -104,10 +104,10 @@ impl Simulator {
         self.tick_clocks();
         self.has_clocks()
     }
-    pub(crate) fn tick_clocks(&mut self) {
-        self.tick_pulses();
+    pub(crate) fn tick_clocks(&mut self) -> bool {
+        let pulses = self.tick_pulses();
         self.display_ticks = self.display_ticks.saturating_add(1);
-        self.update_displays(None);
+        let (_, displays) = self.update_displays(None);
         for i in 0..self.plan.clocks.len() {
             let index = self.plan.clocks[i];
             let c = &self.circuit.components[self.plan.storage[index].component];
@@ -125,6 +125,7 @@ impl Simulator {
                 self.drive_port((c.id, 0), value);
             }
         }
+        pulses || displays
     }
     pub fn poke_clock(&mut self, id: Id) {
         if self

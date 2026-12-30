@@ -166,22 +166,26 @@ impl ProjectSimulator {
             }
             // None of these calls commits outputs. Tree traversal order cannot
             // make a later register observe an earlier register's next state.
-            let mut state_changed = false;
+            let mut needs_pass = false;
             for active in &schedule.active {
                 let path = &active.path;
                 let instance = self.states.get_mut(path).unwrap();
-                let (sampled, changed) = instance.sim.stable_sample_state();
+                let (sampled, state) = instance.sim.stable_sample_state();
                 report.sampled_components += sampled;
-                state_changed |= changed;
+                self.state_mutated |= state.mutated;
+                needs_pass |= state.needs_pass;
                 if !instance.sim.plugin_states.is_empty() {
-                    state_changed |= instance.sim.commit_stable_plugins();
+                    let plugins = instance.sim.commit_stable_plugins();
+                    self.state_mutated |= plugins.mutated;
+                    needs_pass |= plugins.needs_pass;
                 }
             }
             report.state_samples += 1;
-            if self.pending_drives() == 0 && !state_changed {
+            if self.pending_drives() == 0 && !needs_pass {
                 for &owner in &schedule.observers {
                     let path = &schedule.active[owner].path;
-                    self.states
+                    self.state_mutated |= self
+                        .states
                         .get_mut(path)
                         .unwrap()
                         .sim

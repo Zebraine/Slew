@@ -1,5 +1,5 @@
 //! Instance-local character buffers and clocked terminal screens.
-use crate::{Bit, Simulator, Value};
+use crate::{Bit, Simulator, Value, stable::StateChanges};
 use slew_core::{Circuit, Component, Id, Kind, Trigger};
 use std::collections::VecDeque;
 
@@ -19,10 +19,14 @@ impl TtyScreen {
             columns: usize::from(c.terminal.columns.clamp(1, 120)),
         }
     }
-    fn clear(&mut self) {
+    fn clear(&mut self) -> bool {
+        if self.row == 0 && self.column == 0 {
+            return false;
+        }
         self.lines.iter_mut().for_each(Vec::clear);
         self.row = 0;
         self.column = 0;
+        true
     }
     fn resize(&mut self, c: &Component) {
         let rows = usize::from(c.terminal.rows.clamp(1, 48));
@@ -47,17 +51,18 @@ impl TtyScreen {
         }
         self.lines[self.row].clear();
     }
-    fn write(&mut self, value: u16) {
+    fn write(&mut self, value: u16) -> bool {
         match value {
             8 => {
-                if self.column > 0 {
-                    self.column -= 1;
-                    self.lines[self.row].truncate(self.column);
+                if self.column == 0 {
+                    return false;
                 }
+                self.column -= 1;
+                self.lines[self.row].truncate(self.column);
             }
             10 | 13 => self.newline(),
-            12 => self.clear(),
-            0..=31 | 127..=159 => {}
+            12 => return self.clear(),
+            0..=31 | 127..=159 => return false,
             _ => {
                 if self.column == self.columns {
                     self.newline();
@@ -66,6 +71,7 @@ impl TtyScreen {
                 self.column += 1;
             }
         }
+        true
     }
 }
 #[derive(Clone)]
@@ -155,7 +161,7 @@ impl Simulator {
     pub(crate) fn schedule_terminals(
         &mut self,
         changed: Option<&crate::work::WorkSet>,
-    ) -> (usize, bool) {
+    ) -> (usize, StateChanges) {
         // Sample all input nets before changing any runtime state or queuing outputs.
         let samples: Vec<_> = self
             .plan
@@ -179,6 +185,7 @@ impl Simulator {
             .collect();
         let sampled = samples.len();
         let mut popped = false;
+        let mut written = false;
         let mut outputs = vec![];
         for (id, bits, trigger, data, clock, enable, clear) in samples {
             let s = self.terminals.get_mut(&id).expect("terminal state");
@@ -190,12 +197,13 @@ impl Simulator {
             if clear == Bit::One {
                 popped |= !s.buffer.is_empty();
                 s.buffer.clear();
-                s.screen.clear();
+                written |= s.screen.clear();
             } else if edge && enable != Bit::Zero {
                 if s.kind == Kind::Keyboard {
                     popped |= s.buffer.pop_front().is_some();
                 } else {
-                    s.screen
+                    written |= s
+                        .screen
                         .write(data.number().map_or(u16::from(b'?'), |v| v as u16));
                 }
             }
@@ -210,6 +218,12 @@ impl Simulator {
         for (port, value) in outputs {
             self.drive_port(port, value);
         }
-        (sampled, popped)
+        (
+            sampled,
+            StateChanges {
+                mutated: popped || written,
+                needs_pass: popped,
+            },
+        )
     }
 }

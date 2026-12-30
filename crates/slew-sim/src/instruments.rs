@@ -75,6 +75,13 @@ impl Instruments {
         !self.pulses.entries().is_empty()
     }
 
+    pub fn has_active_pulses(&self) -> bool {
+        self.pulses
+            .entries()
+            .iter()
+            .any(|(_, p)| p.remaining_ticks > 0)
+    }
+
     pub fn adapt(&mut self, circuit: &Circuit) {
         let mut previous = self.pulses.take();
         let mut observers = self.observers.take();
@@ -132,11 +139,13 @@ impl Simulator {
         );
     }
 
-    pub(crate) fn tick_pulses(&mut self) {
+    pub(crate) fn tick_pulses(&mut self) -> bool {
+        let mut mutated = false;
         for i in 0..self.instruments.pulses.entries().len() {
             let id = self.instruments.pulses.entries()[i].0;
             let pulse = self.instruments.pulses.by_slot_mut(i);
             if pulse.remaining_ticks > 0 {
+                mutated = true;
                 pulse.remaining_ticks -= 1;
                 if pulse.remaining_ticks == 0 {
                     let drive = pulse.drive();
@@ -144,6 +153,7 @@ impl Simulator {
                 }
             }
         }
+        mutated
     }
 
     /// Unconsumed hits at settled boundaries for this circuit configuration.
@@ -163,7 +173,8 @@ impl Simulator {
             .is_some_and(|s| s.active_now)
     }
 
-    pub(crate) fn observe_breakpoints(&mut self, path: &[Id]) {
+    pub(crate) fn observe_breakpoints(&mut self, path: &[Id]) -> bool {
+        let mut mutated = false;
         for entry in &self.plan.breakpoints {
             let c = &self.circuit.components[entry.component];
             let options = &c.breakpoint;
@@ -185,8 +196,11 @@ impl Simulator {
                     (expected, enabled && actual != expected)
                 }
             };
-            state.active_now = options.enabled && condition;
+            let active = options.enabled && condition;
+            mutated |= state.active_now != active;
+            state.active_now = active;
             if state.active_now && state.armed {
+                mutated = true;
                 state.hit_count = state.hit_count.saturating_add(1);
                 self.instruments.hits.push(BreakpointHit {
                     instance_path: path.to_vec(),
@@ -201,5 +215,6 @@ impl Simulator {
             }
             state.armed = !state.active_now;
         }
+        mutated
     }
 }

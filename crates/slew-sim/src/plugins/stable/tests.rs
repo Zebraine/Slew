@@ -915,6 +915,8 @@ fn history_only_audio_is_path_scoped_and_cleared_on_restore_and_root_switch() {
     sim.set_plugins(registry);
     sim.synchronize(&project, project.main);
     sim.settle().unwrap();
+    assert!(sim.take_state_mutated());
+    assert!(!sim.take_state_mutated());
     let events = sim.drain_audio();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].path, vec![path]);
@@ -924,6 +926,7 @@ fn history_only_audio_is_path_scoped_and_cleared_on_restore_and_root_switch() {
     sim.reset();
     sim.settle().unwrap();
     sim.restore(&checkpoint).unwrap();
+    assert!(!sim.take_state_mutated());
     assert!(sim.drain_audio().is_empty());
     sim.reset();
     sim.settle().unwrap();

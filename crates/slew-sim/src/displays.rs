@@ -12,6 +12,10 @@ impl MatrixState {
     pub(crate) fn buffer_bytes(&self) -> usize {
         self.until.capacity() * size_of::<u64>()
     }
+
+    pub(crate) fn persistence(&self, ticks: u64) -> impl Iterator<Item = bool> {
+        self.until.iter().map(move |&until| until > ticks)
+    }
 }
 fn layout(c: &Component) -> (u8, u8, MatrixInput) {
     (
@@ -57,8 +61,9 @@ impl Simulator {
         &mut self,
         initializing: bool,
         changed: Option<&crate::work::WorkSet>,
-    ) -> usize {
+    ) -> (usize, bool) {
         let mut sampled = 0;
+        let mut mutated = false;
         for i in 0..self.plan.decoders.len() {
             let entry = &self.plan.decoders[i];
             let c = &self.circuit.components[entry.component];
@@ -75,15 +80,24 @@ impl Simulator {
                 .entry(id)
                 .or_insert([Value::filled(1, Bit::Unknown); 7]);
             for (port, value) in outputs {
+                mutated |= held[port] != value;
                 held[port] = value;
             }
             for (port, value) in (*held).into_iter().enumerate() {
                 self.drive_port((id, port), value);
             }
         }
-        sampled
+        (sampled, mutated)
     }
-    pub(crate) fn update_displays(&mut self, changed: Option<&crate::work::WorkSet>) -> usize {
+    pub(crate) fn has_active_persistence(&self) -> bool {
+        self.matrices
+            .values()
+            .any(|s| s.persistence(self.display_ticks).any(|active| active))
+    }
+    pub(crate) fn update_displays(
+        &mut self,
+        changed: Option<&crate::work::WorkSet>,
+    ) -> (usize, bool) {
         let samples: Vec<_> = self
             .plan
             .matrices
@@ -99,17 +113,20 @@ impl Simulator {
             })
             .collect();
         let sampled = samples.len();
+        let mut mutated = false;
         for (id, persistence, bits) in samples {
             let state = self.matrices.get_mut(&id).expect("compiled matrix state");
             for (until, bit) in state.until.iter_mut().zip(bits) {
+                let previous = *until;
                 if persistence == 0 {
                     *until = 0;
                 } else if bit == Bit::One {
                     *until = self.display_ticks.saturating_add(u64::from(persistence));
                 }
+                mutated |= previous != *until;
             }
         }
-        sampled
+        (sampled, mutated)
     }
     fn display_ports(&self, c: &Component) -> Vec<Value> {
         (0..c.ports().len())

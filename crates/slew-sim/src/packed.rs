@@ -4,7 +4,7 @@ use crate::{Bit, Value};
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(crate) struct Packed {
     pub val: u32,
     pub unk: u32,

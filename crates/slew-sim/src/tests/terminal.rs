@@ -235,6 +235,35 @@ fn state_survives_edits_but_not_reset_or_kind_replacement() {
     assert!(s.keyboard_buffer(id).is_none());
 }
 #[test]
+fn terminal_mutations_exclude_edges_and_repeated_clears() {
+    for kind in [Kind::Tty, Kind::Keyboard] {
+        let (circuit, id, ports, _) = fixture(kind, Trigger::Rising, 7);
+        let mut project = Project::default();
+        project.main_circuit_mut().circuit = circuit;
+        let mut sim = ProjectSimulator::default();
+        sim.synchronize(&project, project.main);
+        let [clock, enable, clear] = ports[ports.len() - 3..] else {
+            unreachable!()
+        };
+        if kind == Kind::Tty {
+            sim.set_input(ports[0], 65);
+        } else {
+            sim.type_character(&[], id, 65);
+            sim.type_character(&[], id, 65);
+        }
+        sim.set_input(enable, 1);
+        sim.settle().unwrap();
+        assert!(!sim.take_state_mutated());
+        for (input, changed) in [(clock, true), (clear, true), (clock, false)] {
+            sim.toggle_input(input, 0);
+            sim.settle().unwrap();
+            assert_eq!(sim.take_state_mutated(), changed, "{kind:?} input {input}");
+            assert!(!sim.take_state_mutated());
+        }
+    }
+}
+
+#[test]
 fn keyboard_instances_and_cached_roots_keep_separate_buffers() {
     let mut p = Project::default();
     let root = p.main;

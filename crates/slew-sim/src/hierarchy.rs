@@ -4,6 +4,7 @@ mod checkpoint;
 pub mod explain;
 pub use checkpoint::{ProjectCheckpoint, Savepoint};
 mod control;
+mod quiescence;
 mod schedule;
 mod selection;
 pub use selection::SignalSelection;
@@ -68,6 +69,7 @@ pub struct ProjectSimulator {
     error: Option<String>,
     views: views::Views,
     stable_active: bool,
+    state_mutated: bool,
 }
 impl Default for ProjectSimulator {
     fn default() -> Self {
@@ -90,6 +92,7 @@ impl Default for ProjectSimulator {
             error: None,
             views: views::Views::default(),
             stable_active: false,
+            state_mutated: false,
         }
     }
 }
@@ -270,6 +273,7 @@ impl ProjectSimulator {
             changed |= instance.sim.sync_wall_clock(unix_seconds);
         }
         if changed {
+            self.state_mutated = true;
             self.progress.restart();
             self.limited = false;
         }
@@ -327,6 +331,7 @@ impl ProjectSimulator {
         if same_project && self.root == root {
             return false;
         }
+        self.state_mutated = false;
         self.audio_events.clear();
         self.clear_signal_changes();
         self.materialize_views();
@@ -515,6 +520,7 @@ impl ProjectSimulator {
         }
     }
     pub fn reset(&mut self) {
+        self.state_mutated = false;
         self.views = views::Views::default();
         self.links = links::Cache::default();
         self.stable_active = false;
@@ -549,7 +555,7 @@ impl ProjectSimulator {
             return false;
         }
         for state in self.states.values_mut() {
-            state.sim.tick_clocks();
+            self.state_mutated |= state.sim.tick_clocks();
         }
         self.ticks = self.ticks.saturating_add(1);
         true
