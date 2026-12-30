@@ -19,7 +19,7 @@ use slew_editor::{
     i18n,
     scene::DrawOp,
 };
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ExportError {
@@ -48,12 +48,12 @@ impl ExportError {
 /// A snapshot of the working circuit, independent of subsequent edits,
 /// simulation ticks and preference changes. No pointer or draft gestures.
 pub struct ExportScene {
-    circuit: Circuit,
-    selection: BTreeSet<Id>,
+    circuit: Arc<Circuit>,
+    selection: Arc<BTreeSet<Id>>,
     simulation: SimulationView,
     display: EditorDisplay,
     settings: Settings,
-    appearance: Option<(Appearance, AppearanceEditor)>,
+    appearance: Option<Arc<(Appearance, AppearanceEditor)>>,
 }
 
 impl ExportScene {
@@ -66,15 +66,28 @@ impl ExportScene {
             let mut guides = AppearanceEditor::default();
             guides.selected.clone_from(&appearance.selected);
             guides.vertex = appearance.vertex;
-            (AppearanceEditor::current(editor), guides)
+            Arc::new((AppearanceEditor::current(editor), guides))
         });
         Self {
-            circuit: editor.session.circuit.clone(),
-            selection: editor.session.selection.clone(),
+            circuit: Arc::new(editor.session.circuit.clone()),
+            selection: Arc::new(editor.session.selection.clone()),
             simulation: editor.simulation.view.clone(),
             display: editor.display,
             settings,
             appearance: symbol,
+        }
+    }
+
+    /// Replace only the presented simulation projection. The caller verifies
+    /// that it belongs to this document and instance before refreshing.
+    pub fn refreshed(&self, simulation: &SimulationView) -> Self {
+        Self {
+            circuit: self.circuit.clone(),
+            selection: self.selection.clone(),
+            simulation: simulation.clone(),
+            display: self.display,
+            settings: self.settings.clone(),
+            appearance: self.appearance.clone(),
         }
     }
 
@@ -107,7 +120,7 @@ impl ExportScene {
             drawing::background(&p, &view, policy.show_grid, policy.show_origin);
         }
         i18n::with_language(self.settings.language, || {
-            if let Some((appearance, guides)) = &self.appearance {
+            if let Some((appearance, guides)) = self.appearance.as_deref() {
                 drawing::appearance_ink(&p, &view, &self.circuit, self.display, guides, appearance);
             } else {
                 drawing::circuit(

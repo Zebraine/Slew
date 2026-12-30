@@ -32,6 +32,21 @@ fn sizes_reject_overflow_and_reduce_with_the_original_lock() {
     let ratio = Aspect::new(16, 9).unwrap();
     assert_eq!(OutputSize::new(1920, 1080).unwrap().aspect(), ratio);
     assert_eq!(ratio.with_width(8).unwrap().dimensions(), (8, 5));
+    assert_eq!(
+        ratio.with_long_edge(1024).unwrap().dimensions(),
+        (1024, 576)
+    );
+    assert_eq!(
+        Aspect::new(9, 16)
+            .unwrap()
+            .with_long_edge(2048)
+            .unwrap()
+            .dimensions(),
+        (1152, 2048)
+    );
+    assert_eq!(ratio.largest_safe(0), Err(ZeroDimension));
+    assert_eq!(ratio.height_for_width(65_536), 36_864);
+    assert_eq!(ratio.width_for_height(36_864), 65_536);
     assert_eq!(ratio.with_height(5).unwrap().dimensions(), (9, 5));
     assert_eq!(ratio.with_width(1920).unwrap().dimensions(), (1920, 1080));
     assert_eq!(
@@ -298,6 +313,30 @@ fn capture_freezes_live_values_and_selection_and_neutral_preserves_the_document(
     editor.session.selection.clear();
     editor.session.circuit.components.clear();
     assert_eq!(on, record(policy));
+    // A newer tick preserves the bus width while changing its value.
+    let mut newer = captured.simulation.clone();
+    let value = Arc::new(SignalView {
+        text: "CD".into(),
+        binary: "11001101".into(),
+        tone: SignalTone::Bus,
+    });
+    newer.wires.insert(wire, value.clone());
+    newer.ports.insert((probe, 0), value);
+    let updated = captured.refreshed(&newer);
+    assert!(Arc::ptr_eq(&captured.circuit, &updated.circuit));
+    assert!(Arc::ptr_eq(&captured.selection, &updated.selection));
+    let refreshed = updated.record(frame(), policy, fonts.clone()).unwrap().1;
+    assert_eq!(
+        refreshed
+            .iter()
+            .filter(|op| matches!(op,DrawOp::Text(t) if t.text=="CD"))
+            .count(),
+        2
+    );
+    assert_eq!(
+        off,
+        updated.record(frame(), neutral, fonts.clone()).unwrap().1
+    );
     let png = |policy| {
         captured
             .render(frame(), policy, fonts.clone())

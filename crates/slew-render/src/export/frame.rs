@@ -49,25 +49,7 @@ impl OutputSize {
 
     /// Search the original long side, rounding only the derived dimension.
     pub fn largest_safe(width: u32, height: u32) -> Result<Self, SizeError> {
-        let aspect = Aspect::new(width, height)?;
-        let at = |side| {
-            if width >= height {
-                aspect.with_width(side)
-            } else {
-                aspect.with_height(side)
-            }
-        };
-        let mut lo = 1;
-        let mut hi = width.max(height).min(cpu::MAX_SIDE);
-        while lo < hi {
-            let mid = lo + (hi - lo).div_ceil(2);
-            if at(mid).is_ok() {
-                lo = mid;
-            } else {
-                hi = mid - 1;
-            }
-        }
-        at(lo)
+        Aspect::new(width, height)?.largest_safe(width.max(height))
     }
 }
 
@@ -95,11 +77,46 @@ impl Aspect {
         // Even MAX² + MAX/2 fits u64. Saturation still fails side validation.
         ((u64::from(side) * u64::from(numerator) + d / 2) / d).clamp(1, u64::from(u32::MAX)) as u32
     }
+    /// A long-edge preset always uses the fixed ratio, even after rounding
+    /// an intermediate width or height in a locked draft.
+    pub fn with_long_edge(self, side: u32) -> Result<OutputSize, SizeError> {
+        if self.0 >= self.1 {
+            self.with_width(side)
+        } else {
+            self.with_height(side)
+        }
+    }
+
+    pub fn largest_safe(self, long_edge: u32) -> Result<OutputSize, SizeError> {
+        if long_edge == 0 {
+            return Err(SizeError::ZeroDimension);
+        }
+        let mut lo = 1;
+        let mut hi = long_edge.min(cpu::MAX_SIDE);
+        while lo < hi {
+            let mid = lo + (hi - lo).div_ceil(2);
+            if self.with_long_edge(mid).is_ok() {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        self.with_long_edge(lo)
+    }
+
+    /// Raw pixel drafts can be too large to render. Keep the same half-up
+    /// rounding for error readouts, safe reductions and validated sizes.
+    pub fn height_for_width(self, width: u32) -> u32 {
+        Self::derived(width, self.1, self.0)
+    }
+    pub fn width_for_height(self, height: u32) -> u32 {
+        Self::derived(height, self.0, self.1)
+    }
     pub fn with_width(self, width: u32) -> Result<OutputSize, SizeError> {
-        OutputSize::new(width, Self::derived(width, self.1, self.0))
+        OutputSize::new(width, self.height_for_width(width))
     }
     pub fn with_height(self, height: u32) -> Result<OutputSize, SizeError> {
-        OutputSize::new(Self::derived(height, self.0, self.1), height)
+        OutputSize::new(self.width_for_height(height), height)
     }
 }
 
