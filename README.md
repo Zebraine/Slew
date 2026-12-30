@@ -51,12 +51,12 @@ Release packages include all seven official plugins. For a source checkout, [syn
 These commands assume `slew-cli` is on your PATH. In the extracted archive use `./slew-cli` on Linux or macOS and `.\slew-cli.exe` on Windows.
 
 ```bash
-slew-cli inspect check examples/cli/counter.lrs
-slew-cli sim run examples/cli/counter.lrs --ticks 6 --watch '[3]'
-slew-cli render examples/cli/counter.lrs --ticks 6 --output counter.png
+slew-cli inspect check examples/counter.lrs
+slew-cli sim run examples/counter.lrs --ticks 6 --watch '[3]'
+slew-cli render examples/counter.lrs --ticks 6 --output counter.png
 slew-cli python init demo && slew-cli run demo/circuit.py
-slew-cli run examples/cli/pipeline-interrupt/build_pipeline_interrupt.py -- --verify
-slew-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
+slew-cli run examples/scripts/build_all.py -- --verify --quick
+slew-cli run examples/scripts/verify_lumenos.py -- --jobs 4
 ```
 
 Run `slew-cli --help` (or `<command> --help`) to explore `run`, `python`, `library`, `bundle`, `inspect`, `sim`, `render`, `convert`, `serve` and `config`.
@@ -65,10 +65,12 @@ Run `slew-cli --help` (or `<command> --help`) to explore `run`, `python`, `libra
 
 | Example | Highlights |
 | --- | --- |
-| [Interrupt pipeline](examples/cli/pipeline-interrupt/README.md) | Five-stage RISC-V CPU with nested interrupts — 95 dashboard components, 4 wire crossings and 0 tunnels, rebuildable with three Python SDK presets. |
-| [LumenOS 1.0](examples/cli/lumenOS/README.md) | RV32IM SoC booting an interactive shell, RAMFS, Fibonacci and a Pixel Array sunset demo over Wasm I/O peripherals. |
-| [`examples/course/`](examples/course/) & [`examples/game/`](examples/game/) | Native `.lrs` single-cycle/pipelined CPUs, branch prediction, and G16 Snake / Ping-Pong games. |
-| [`examples/cli/`](examples/cli/) | Minimal counter, adder and plugin register-file walkthroughs. |
+| [Basics](examples/README.md) | Try a four-bit adder, a modulo-16 counter and a dual-read register file. |
+| [RISC-V processors](examples/pipeline-interrupt.lrs) | Explore instruction coverage, forwarding, branch prediction and nested interrupts across four single-cycle and six five-stage CPUs. |
+| [Snake](examples/game.lrs) and [Ping-Pong](examples/ping-pong.lrs) | Play two assembly programs on the shared G16 processor and peripheral library. |
+| [LumenOS 1.0](examples/lumen_soc.lrs) | Boot an RV32IM shell and try RAMFS, Fibonacci and a Pixel Array sunset. |
+
+The [example guide](examples/README.md) lists all 16 boards, three shared libraries and the Python SDK rebuild and verification commands.
 
 ## Documentation
 
@@ -78,7 +80,7 @@ Run `slew-cli --help` (or `<command> --help`) to explore `run`, `python`, `libra
 | [Headless CLI](docs/cli.md) | Command groups, host options, Wasmtime cache, declarative tests and stateful JSON protocol |
 | [Python SDK](docs/python-sdk.md) | Typed authoring (`slew`), LSP `.pyi` setup, script-owned routing/layout/partition policies |
 | [Wasm plugins](docs/plugins.md) | ABI 5 loading, dependency resolution, fuel/memory limits, Lumen I/O and module caching |
-| [Project formats](docs/formats.md) | Native `.lrs` v1/v2 CBOR, portable `.lrsb` bundles, `.circ` XML support and conversion |
+| [Project formats](docs/formats.md) | Native `.lrs` v1/v2/v3 CBOR, portable `.lrsb` bundles, `.circ` XML support and conversion |
 | [Roadmap](docs/roadmap.md) & [ADRs](https://github.com/Zebraine/slew/blob/main/docs/adr/README.md) | Completed milestones, upcoming work and architecture decision records |
 
 ## Build from Source
@@ -89,7 +91,7 @@ Use **Rust 1.101.0** from `rust-toolchain.toml`. The workspace pins `anomalyco/r
 cargo fetch --locked
 cargo build --release --locked --offline -p slew-cli
 target/release/slew-cli library sync --lockfile plugins.lock.json
-cargo run -p slew --release --locked --offline -- examples/course/redirect-pipeline.lrs
+cargo run -p slew --release --locked --offline -- examples/redirect-pipeline.lrs
 ```
 
 The sync command downloads missing or changed modules from [Zebraine/slew-plugins](https://github.com/Zebraine/slew-plugins) and verifies them against `plugins.lock.json`. Keep the resulting `plugins/` directory beside `examples/`. Add `--verify-only` to check the local files offline.

@@ -36,7 +36,7 @@ Deliver four coordinated phases while preserving all existing crate boundaries (
 
 4. **Phase 4 — Reusable layout engine & multi-policy `pipeline-interrupt` showcase**:
    - Add a reusable `layout_circuit` primitive (topological/staged flow placement, adjacent single-fanout constants, reserved horizontal/vertical routing corridors, collision-free bounds).
-   - Upgrade `examples/agent/pipeline-interrupt/build_pipeline_interrupt.py` to run through `logisim-agent script run` with the typed `logisim_agent` SDK and selectable authoring presets (`zero-tunnels`, `balanced-tunnels`, `hierarchical`), preserving full combinational and Stable simulation equivalence against `examples/course/pipeline-interrupt.lrs`.
+   - Upgrade `examples/agent/pipeline-interrupt/build_pipeline_interrupt.py` to run through `logisim-agent script run` with the typed `logisim_agent` SDK and selectable authoring presets (`zero-tunnels`, `balanced-tunnels`, `hierarchical`), preserving full combinational and Stable simulation equivalence against the original course `pipeline-interrupt.lrs`.
 
 ### Phase 1 implementation
 
@@ -70,7 +70,7 @@ The GUI-free [core layout engine](../../crates/slew-core/src/layout.rs) infers s
 
 [`layout_circuit`](https://github.com/Zebraine/slew/blob/12a333c7349800d914d159eb6594e53304bc127e/docs/agent.md#component-layout) joins the atomic patch API, MCP catalog, schema exports and SDK. It can clear wires after inference. Batch routing retries a blocked initial or recovery search with the opposite endpoint order. Automatic extraction negotiates child boundary routes together as well as parent routes. Its old-to-new component mapping lets the verifier follow nested registers. The SDK exposes explicitly supplied policy fields so host flags can override script presets even when the value equals the host default.
 
-The [interrupt pipeline builder](../../examples/cli/pipeline-interrupt/README.md) uses the same SDK in standalone and managed runs. Measured after reopening, components include tunnels and annotations, total length is in canvas units and errors come from `project_check`. Each definition contributes once.
+The original interrupt pipeline builder used the same SDK in standalone and managed runs. Measured after reopening, components include tunnels and annotations, total length is in canvas units and errors come from `project_check`. Each definition contributes once.
 
 | Project | Circuits | Main components | Main wires | Main crossings | Total tunnels | Total wires | Total length | Total crossings | Errors |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

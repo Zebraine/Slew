@@ -75,9 +75,9 @@ On 21 December 2026, both Rune releases ran on native Niri Wayland DP-2 at 2560�
 
 | Project and zoom | UI FPS before → after | UI ms before → after | Canvas ms before → after | Draws before → after | Actual ticks/s after |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| [Course](../../examples/course/pipeline-interrupt.lrs) Fit, 20% | 115.03 → 239.99 | 5.759 → 1.415 | 4.672 → 0.586 | 1,388 → 108 | 29,220 |
+| Original course pipeline Fit, 20% | 115.03 → 239.99 | 5.759 → 1.415 | 4.672 → 0.586 | 1,388 → 108 | 29,220 |
 | Course, 100% | 140.05 → 239.34 | 3.798 → 1.077 | 2.789 → 0.263 | 108 → 88 | 29,136 |
-| [CLI](../../examples/cli/pipeline-interrupt/pipeline-interrupt.lrs) Fit, 25.97% | 239.40 → 239.49 | 1.343 → 1.036 | 0.564 → 0.259 | 221 → 106 | 27,223 |
+| Original CLI pipeline Fit, 25.97% | 239.40 → 239.49 | 1.343 → 1.036 | 0.564 → 0.259 | 221 → 106 | 27,223 |
 
 These samples used a stationary camera and no canvas hover. The CLI baseline was repeated because the pointer entered the canvas during the first sample (235.23 FPS). Actual tick rates stayed below the configured target. Each run used one 16 MiB atlas page with no repacks.
 

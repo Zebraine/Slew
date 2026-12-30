@@ -21,7 +21,7 @@ The headless crate (`logisim-agent`) accumulated 34 tools, 20 patch operations, 
 Reorganize and simplify the headless tool in three focused steps while keeping all headless crates GUI-free, audio-free, `#![forbid(unsafe_code)]`, and built separately from GPUI:
 
 1. **Step 1 — Rename to `logisim-cli`, adopt `clap`, remove MCP & CLI circuit policies**:
-   - Rename `crates/logisim-agent` → `crates/logisim-cli` (binary `logisim-cli`) and `examples/agent/` → `examples/cli/` across workspace, CI, packaging, whitelist, and docs.
+   - Rename `crates/logisim-agent` → `crates/logisim-cli` (binary `logisim-cli`) and the `agent` examples directory to `cli` across workspace, CI, packaging, whitelist, and docs.
    - Remove MCP completely (`src/mcp*` and MCP test suites) and remove the top-level `schema` command and embedded Markdown renderer (`src/schema*`).
    - Adopt `clap` (using existing locked `clap 4.6.10` builder features) with seven cohesive, progressive-help top-level command groups:
      - `run <SCRIPT.py> [--timeout SEC] [--python PATH] [-- <SCRIPT_ARGS...>]` — host-only environment boundary; all routing/tunnel/partition/layout policies are controlled inside the script.
@@ -39,8 +39,8 @@ Reorganize and simplify the headless tool in three focused steps while keeping a
    - Embed the [SDK](../../crates/slew-cli/python/slew.py) and [documented stub](../../crates/slew-cli/python/slew.pyi) as independent files. Compare their declarations via Python ASTs in integration tests. Exports need no interpreter. `python sdk` and `python stubs` print source or write to a file or existing directory. `python init DIR` creates a starter, Pyright configuration and stub. Replacement requires `--force`.
    - Maintain the [CLI guide](../cli.md) and [Python SDK guide](../python-sdk.md) in the repository. Command help owns flag details and the stub provides editor reference material.
 
-3. **Step 3 — Run the [showcases](../../examples/cli/README.md) through the typed SDK**
-   - The [shared loader](../../examples/cli/showcase_sdk.py) uses `managed()` under `logisim-cli run`. Direct Python uses `Client` and can export the SDK from the local executable to a temporary directory.
+3. **Step 3 — Run the original showcases through the typed SDK**
+   - The original shared loader (`showcase_sdk.py`) used `managed()` under `logisim-cli run`. Direct Python uses `Client` and can export the SDK from the local executable to a temporary directory.
    - The LumenSoC and pipeline builders use `PatchBuilder` for placements where new aliases would change persistent IDs. The pipeline reuses typed port references and net specifications for layout and routing. Its three presets select routing and partition policies inside the script.
    - Release archives include the scripts and both guides. The [package test](../../.github/scripts/test_package.py) runs the extracted scripts against the packaged host and compares both regenerated projects with the originals.
 

@@ -11,16 +11,16 @@ The architecture decision records in the source repository describe the design c
   - Added cancellable background project loading, per-window frame pacing (`60 Hz` / `120 Hz` / `VSync`), six built-in themes with per-mode custom color overrides, interactive PNG export preview and runtime cache reclamation.
   - Standardized on Wasmtime for plugins and native `.lrs` v1 for examples.
 - **`v0.7.0`–`v0.7.2` — Headless simulation, authoring & Wasm peripherals** ([ADR 0007](https://github.com/Zebraine/slew/blob/main/docs/adr/0007-headless-agent-v070-platform.md)–[ADR 0010](https://github.com/Zebraine/slew/blob/main/docs/adr/0010-plugin-wall-clock-and-audio.md))
-  - Added shared compiled templates, checkpoints/forks, multi-core parallel simulation batches, memory governance, Stable acyclic subcircuit inlining, 64-way bit-sliced combinational verification (`truth-table` and `equiv`) and the [LumenOS 1.0](../examples/cli/lumenOS/README.md) showcase.
+  - Added shared compiled templates, checkpoints/forks, multi-core parallel simulation batches, memory governance, Stable acyclic subcircuit inlining, 64-way bit-sliced combinational verification (`truth-table` and `equiv`) and the [LumenOS 1.0](../examples/README.md#boards) showcase.
   - Added optional `wall_clock` and `audio` v1 extensions with live desktop UTC sync and lazy PCM playback.
 - **`v0.7.3` — Low-zoom rendering, CLI reorganization & Python SDK** ([ADRs 0011 and 0012](https://github.com/Zebraine/slew/blob/main/docs/adr/README.md))
   - Optimized low-zoom rendering of dense schematics in the editor and desktop.
   - Added deterministic layered layout (`layout_circuit`), congestion-aware batch routing (`route_nets`) with hybrid tunnel policies, schematic metrics and atomic hierarchical partitioning (`auto_partition`).
-  - Reorganized headless tooling into a `clap` CLI (`slew-cli`), removed MCP and embedded documentation generation, moved circuit policies into the strongly-typed `slew` Python SDK with LSP-ready `.pyi` exports, and added the zero-tunnel hierarchical [interrupt pipeline](../examples/cli/pipeline-interrupt/README.md) showcase.
+  - Reorganized headless tooling into a `clap` CLI (`slew-cli`), removed MCP and embedded documentation generation, moved circuit policies into the strongly-typed `slew` Python SDK with LSP-ready `.pyi` exports, and added the original zero-tunnel interrupt pipeline showcase.
 - **Slew branding and codebase rename**
   - Introduced the [Slew logo](../assets/logo.svg), bilingual READMEs and [user guides](README.md).
   - Renamed workspace crates, the desktop (`slew` or `Slew.app`), the CLI (`slew-cli`), the Python module (`slew`) and release archives (`slew-v<version>-<target>`).
-  - Rebuilt the seven [Wasm plugins](plugins.md) with `slew_` exports and `org.slew.*` IDs. Regenerated native [examples](../examples/cli/README.md) with the `slew-project` payload tag.
+  - Rebuilt the seven [Wasm plugins](plugins.md) with `slew_` exports and `org.slew.*` IDs. Regenerated native [examples](../examples/README.md) with the `slew-project` payload tag.
 - **Headless PNG rendering** ([ADR 0013](https://github.com/Zebraine/slew/blob/main/docs/adr/0013-slew-render-extraction-and-headless-rendering.md))
   - Extracted scene recording, text, raster caches and CPU export into `slew-render`, shared with the desktop.
   - Added `slew-cli render`, `project_render` and Python `project.render()` for native circuits, custom appearances and live simulation frames with Wasm displays.
@@ -41,6 +41,7 @@ The architecture decision records in the source repository describe the design c
   - Moved CPAL playback into the desktop so the shared runtime stays independent of audio libraries.
   - Verified offscreen rendering on software Vulkan and reproduced the Linux release archive byte for byte.
 - **Unified Libraries and Portable Bundles** ([ADR 0022](https://github.com/Zebraine/slew/blob/main/docs/adr/0022-unified-libraries-and-portable-bundles.md)) — Unified circuit and Wasm discovery, added read-only snapshots with update previews and enabled [portable `.lrsb` transfers](formats.md#portable-bundles) across the desktop, CLI and Python SDK.
+- **Reproducible examples** — Published [16 runnable boards and three shared libraries](../examples/README.md) with relative dependency hints, source assets and Python SDK builders in both the repository and release packages.
 
 ## Active & upcoming
 

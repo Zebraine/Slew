@@ -59,14 +59,14 @@ Use a disposable desktop profile and an isolated compositor. The probes open win
 ```sh
 cargo build -p slew --release --locked --offline --features verify --target-dir target/verify
 slew=target/verify/release/slew
-"$slew" --verify smoke examples/cli/counter.lrs
-"$slew" --verify pacing examples/cli/counter.lrs
-"$slew" --verify soak examples/cli/counter.lrs
-"$slew" --verify observe examples/cli/counter.lrs
-"$slew" --verify sunset examples/cli/lumenOS/lumen_soc.lrs
-"$slew" --verify metrics examples/cli/pipeline-interrupt/pipeline-interrupt.lrs
-"$slew" --verify metrics-fit examples/course/pipeline-interrupt.lrs
-"$slew" --verify metrics-100 examples/course/pipeline-interrupt.lrs
+"$slew" --verify smoke examples/counter.lrs
+"$slew" --verify pacing examples/counter.lrs
+"$slew" --verify soak examples/counter.lrs
+"$slew" --verify observe examples/counter.lrs
+"$slew" --verify sunset examples/lumen_soc.lrs
+"$slew" --verify metrics examples/pipeline-interrupt.lrs
+"$slew" --verify metrics-fit examples/pipeline-interrupt.lrs
+"$slew" --verify metrics-100 examples/pipeline-interrupt.lrs
 ```
 
 - `smoke` exercises text editing, clock input and menus. `pacing` checks 60 Hz, 120 Hz, VSync, inactivity, hiding and resumption. `soak` logs 30 project and 30 circuit round trips.
@@ -92,7 +92,7 @@ Existing ITA comparison cases and assertions are frozen. Slew keeps regression t
 
 ## Project Format Regression
 
-New features and performance benchmarks target native `.lrs` only. Legacy `.circ` maintains read/write, explicit export, conversion and recovery for its frozen subset. The repository archives ten course XML projects under [examples/course/circ/](examples/course/circ/) with plugin paths adjusted for that directory. Compatibility regressions use those copies, inline XML or temporary files. Release packages include native `.lrs` circuit examples only.
+New features and performance benchmarks target native `.lrs` only. Legacy `.circ` maintains read/write, explicit export, conversion and recovery for its frozen subset. Use inline XML and temporary files to test historical plugin identities and conversion. Release packages include native `.lrs` examples only.
 
 ### Native project format
 
@@ -100,7 +100,7 @@ Native files begin with the 4-byte magic `LRS\0` and a big-endian `u16` version 
 
 Require matching header and payload versions. Numeric field keys and enum discriminants are on-disk contracts. Existing field and variant declaration orders are frozen. Changes to meaning or numbering require a new version with a migration entry point. Unknown fields, unknown versions and duplicate keys are rejected. Decoding enforces limits of 8 MiB file size, 128 nesting levels, 1,000,000 values, 65,536 items per container and 256 KiB per text string before validating document references and component semantics.
 
-To benchmark codecs, run `cargo run --release --locked --offline -p slew-file --features codec-study --bin lrs-codec-study -- 81 examples/course/single-cycle.lrs large-rom-pla`. Record compact JSON, CBOR and Postcard sizes plus parse/write p50/p95 for the same DTO, measuring full open/save separately. Postcard is for comparison only.
+To benchmark codecs, run `cargo run --release --locked --offline -p slew-file --features codec-study --bin lrs-codec-study -- 81 examples/single-cycle.lrs large-rom-pla`. Record compact JSON, CBOR and Postcard sizes plus parse/write p50/p95 for the same DTO, measuring full open/save separately. Postcard is for comparison only.
 
 The payload format tag is `slew-project`. Top-level `version`, `main`, `circuits`, `plugin_sources` and `format` are all required. Circuits are stored by persistent ID with `display_order` preserving UI ordering. Subcircuits and custom appearance ports reference persistent IDs; interfaces and appearance bounds are reconstructed from definitions. ROM `contents` store half-open non-zero ranges, and PLAs store row-wise input/output connections. See [native.rs](crates/slew-file/src/native.rs) and [component.rs](crates/slew-file/src/native/component.rs).
 
@@ -108,15 +108,29 @@ When document fields change, run both round-trip paths. Native save must reopen 
 
 For recovery changes, run `cargo test -p slew-app recovery --locked --offline` to check both formats and lock handoff. An active lock must exclude other writers, and after release the next window must take over immediately even if a child process inherited a copy of the file descriptor. Run full desktop tests both with default parallelism and with `-- --test-threads=1`, checking restored contents, dirty state, target format and recent files.
 
-Examples must be generated through the project codec—never hand-edited binaries. Inspect document fields with `slew-cli inspect file FILE.lrs`. After building a standalone release `slew-cli`, run `python3 examples/cli/build_showcase.py` and `cargo test -p slew-file showcase --locked --offline`. The script opens native examples, explicitly exports and reopens legacy copies in a temporary directory, and checks probe values and full bytes after converting back to native format. After packaging, run `python3 .github/scripts/test_package.py --plugins-lock plugins.lock.json <archive-path>` to verify examples and plugins with the packaged CLI.
+### Rebuild the examples
 
-Build the G16 tool with `cargo build -p slew-examples --release --locked --offline`. After editing assembly sources, update images with `target/release/cpu-tool assemble PROGRAM.asm PROGRAM.hex`, then regenerate and verify both projects:
+Use the [Python SDK builders](examples/README.md) for all 16 boards and three shared libraries. After syncing plugins, run the following from the repository root.
 
 ```sh
-target/release/cpu-tool generate examples/game/snake.hex plugins/input/input.wasm plugins/display/display.wasm examples/game/game.lrs
-target/release/cpu-tool generate examples/game/ping-pong.hex plugins/input/input.wasm plugins/display/display.wasm examples/game/ping-pong.lrs
-target/release/cpu-tool check examples/game
+cargo build --release --locked --offline -p slew-cli
+python3 examples/scripts/build_all.py --verify
+cargo test -p slew-file native::tests --locked --offline
+git diff -- examples
 ```
+
+Verify that rebuilding in a second directory gives identical bytes. The scripts check module and circuit hints, repeated builds, electrical integrity, simulation traces and the LumenOS workloads. Use `--verify --quick` during iteration to skip the extended boot tests. To inspect document fields, run `slew-cli inspect file FILE.lrs`. The codec tests also check explicit XML export for the three basic boards.
+
+After editing a G16 assembly source under `examples/assets/`, reassemble the corresponding image and regenerate the game boards. For example, to update Snake, run
+
+```sh
+cargo build -p slew-examples --release --locked --offline
+target/release/cpu-tool assemble examples/assets/snake.asm examples/assets/snake.hex
+python3 examples/scripts/build_g16.py --verify
+target/release/cpu-tool check examples
+```
+
+After packaging, run `python3 .github/scripts/test_package.py --plugins-lock plugins.lock.json <archive-path>` to verify the extracted inventory, SDK rebuilds and simulation through the packaged CLI.
 
 ## Headless Performance Baselines
 
@@ -154,7 +168,7 @@ cargo build --locked --offline -p slew-plugin --bin slew-plugin-check
 for module in plugins/*/*.wasm; do
   target/debug/slew-plugin-check "$module"
 done
-cargo run --release --locked --offline -p slew-examples --bin cpu-tool -- check examples/game
+cargo run --release --locked --offline -p slew-examples --bin cpu-tool -- check examples
 ```
 
 The host validates every module with `wasmparser` before compilation and forbids host imports. Each instance is capped at 16 MiB linear memory. CLI reserves 16 MiB plus guard pages per instance; desktop uses Wasmtime's default virtual address reservation. Both hosts independently cap memory/table growth and enforce 10,000,000 fuel units per request. The Cranelift compilation pool uses up to 6 threads. Desktop and CLI each keep up to 16 compiled modules in RAM within a 64 MiB budget, while still reading files and validating definitions by project path on every open.
@@ -206,10 +220,8 @@ git diff --cached --stat
 - Root `README.md`, `README.zh-CN.md`, `CONTRIBUTING.md`, `AGENTS.md`, `assets/logo.svg` and README screenshots in `assets/`.
 - The English guides under `docs/` (`README.md`, `desktop.md`, `cli.md`, `python-sdk.md`, `plugins.md`, `formats.md`, `roadmap.md`), plus `docs/adr/*.md` and `docs/architecture/*.md`. Other files in `docs/` stay local.
 - Explicitly whitelisted comparison records and scripts in `apps/slew-bench/comparisons/`.
-- `examples/{course,game,cli}/*.lrs`, `examples/course/circ/*.circ`, `examples/game/*.{asm,hex}`, `examples/cli/{README.md,build_showcase.py,showcase_sdk.py}`.
+- [Native examples](examples/README.md) in `examples/*.lrs`, `examples/library/*.lrs`, `examples/assets/**`, `examples/scripts/*.py` and `examples/README.md`.
 - The reviewed root `plugins.lock.json`. Synced Wasm files under `plugins/` stay ignored and untracked.
-- The [tunnel-free pipeline](examples/cli/pipeline-interrupt/README.md) in `examples/cli/pipeline-interrupt/` includes `README.md`, `build_pipeline_interrupt.py` and `pipeline-interrupt.lrs`. Rebuild and compare it to the course project with `python3 examples/cli/pipeline-interrupt/build_pipeline_interrupt.py --verify`.
-- The LumenOS showcase in `examples/cli/lumenOS/` includes `README.md`, `build_lumen_soc.py`, `verify_lumenos.py`, `lumen_soc.lrs`, `lumenos.hex` and `bringup.hex`.
 
 `specs/`, `experiments/`, `fixtures/`, `resources/`, caches and build artifacts stay local and must not be build dependencies.
 Update the whitelist whenever adding required tracked files; never use `git add -f`. Examples use relative plugin paths; re-verify definition matching and examples after updating modules.

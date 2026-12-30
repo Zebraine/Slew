@@ -51,12 +51,12 @@ Slew 是用 Rust 独立实现的数字逻辑电路编辑器与仿真器，采用
 以下命令假定 `slew-cli` 已在 PATH 中。在解压目录中运行时，Linux 和 macOS 请使用 `./slew-cli`，Windows 请使用 `.\slew-cli.exe`。
 
 ```bash
-slew-cli inspect check examples/cli/counter.lrs
-slew-cli sim run examples/cli/counter.lrs --ticks 6 --watch '[3]'
-slew-cli render examples/cli/counter.lrs --ticks 6 --output counter.png
+slew-cli inspect check examples/counter.lrs
+slew-cli sim run examples/counter.lrs --ticks 6 --watch '[3]'
+slew-cli render examples/counter.lrs --ticks 6 --output counter.png
 slew-cli python init demo && slew-cli run demo/circuit.py
-slew-cli run examples/cli/pipeline-interrupt/build_pipeline_interrupt.py -- --verify
-slew-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
+slew-cli run examples/scripts/build_all.py -- --verify --quick
+slew-cli run examples/scripts/verify_lumenos.py -- --jobs 4
 ```
 
 执行 `slew-cli --help`（或在任意子命令后加 `--help`）可逐层查看 `run`、`python`、`library`、`bundle`、`inspect`、`sim`、`render`、`convert`、`serve` 与 `config` 的用法与示例。
@@ -65,10 +65,12 @@ slew-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
 
 | 示例 | 亮点 |
 | --- | --- |
-| [多级中断流水线](examples/cli/pipeline-interrupt/README.md) | 五级 RISC-V 嵌套中断 CPU：主面板仅 95 个元件、4 处交叉、全图 0 隧道，支持三种 Python SDK 预设一键重建。 |
-| [LumenOS 1.0](examples/cli/lumenOS/README.md) | 基于 RV32IM 与 Wasm 外设启动的交互式极简系统，可体验 Shell、RAMFS、斐波那契与像素阵列日落演示。 |
-| [`examples/course/`](examples/course/) 与 [`examples/game/`](examples/game/) | 原生 `.lrs` 单周期/流水线 CPU、动态分支预测以及 G16 贪吃蛇/乒乓球游戏。 |
-| [`examples/cli/`](examples/cli/) | 计数器、加法器与插件寄存器文件入门示例。 |
+| [入门电路](examples/README.md) | 用四位加法器、计数器和双读端口寄存器文件练习输入与观测。 |
+| [RISC-V 处理器](examples/pipeline-interrupt.lrs) | 四个单周期和六个五级流水线电路，涵盖指令覆盖、转发、分支预测和嵌套中断。 |
+| [贪吃蛇](examples/game.lrs) 和 [乒乓球](examples/ping-pong.lrs) | 共用 G16 处理器和外设库，游戏逻辑来自汇编程序。 |
+| [LumenOS 1.0](examples/lumen_soc.lrs) | 在 RV32IM 上启动交互式 Shell，体验 RAMFS、斐波那契和像素阵列日落演示。 |
+
+[示例指南](examples/README.md)列出全部 16 个电路、3 个共享库以及 Python SDK 重建与验证命令。
 
 ## 文档索引
 
@@ -80,7 +82,7 @@ slew-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
 | [无界面 CLI 指南](docs/cli.md) | 十组命令、宿主参数、Wasmtime 缓存、声明式测试与长连接 JSON 协议 |
 | [Python SDK 指南](docs/python-sdk.md) | 强类型电路建模（`slew`）、LSP `.pyi` 配置与脚本内布局/布线/分区策略 |
 | [Wasm 插件指南](docs/plugins.md) | ABI 5 加载与依赖解析、内存与 fuel 限制、Lumen I/O 外设与模块缓存 |
-| [工程格式说明](docs/formats.md) | 原生 `.lrs` v1/v2 CBOR 格式、`.lrsb` 便携包、`.circ` XML 支持与转换命令 |
+| [工程格式说明](docs/formats.md) | 原生 `.lrs` v1/v2/v3 CBOR 格式、`.lrsb` 便携包、`.circ` XML 支持与转换命令 |
 | [路线图](docs/roadmap.md) 与 [架构决策](https://github.com/Zebraine/slew/blob/main/docs/adr/README.md) | 已完成的里程碑、后续计划与完整 ADR 记录 |
 
 ## 从源码构建
@@ -91,7 +93,7 @@ slew-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
 cargo fetch --locked
 cargo build --release --locked --offline -p slew-cli
 target/release/slew-cli library sync --lockfile plugins.lock.json
-cargo run -p slew --release --locked --offline -- examples/course/redirect-pipeline.lrs
+cargo run -p slew --release --locked --offline -- examples/redirect-pipeline.lrs
 ```
 
 同步命令会从 [Zebraine/slew-plugins](https://github.com/Zebraine/slew-plugins) 下载缺失或有变动的模块，并按 `plugins.lock.json` 校验。请将生成的 `plugins/` 目录与 `examples/` 保持在同一层级。添加 `--verify-only` 可离线校验本地文件。

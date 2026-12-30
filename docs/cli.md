@@ -1,6 +1,6 @@
 # Headless CLI
 
-[Project README](../README.md) · [Python SDK](python-sdk.md) · [Example walkthrough](../examples/cli/README.md)
+[Project README](../README.md) · [Python SDK](python-sdk.md) · [Example walkthrough](../examples/README.md)
 
 Run `slew-cli --help` to discover commands. Append `--help` at any level, for example `slew-cli sim run --help`, for arguments, limits and examples. From an extracted package use `./slew-cli` on Linux or macOS and `.\slew-cli.exe` on Windows. With dependencies cached, build the CLI separately with `cargo build --release --locked --offline -p slew-cli`.
 
@@ -26,9 +26,9 @@ Release packages include the official modules. In a source checkout, run `slew-c
 From the repository or package root, try a counter, then build an inverter in a new workspace.
 
 ```sh
-slew-cli inspect check examples/cli/counter.lrs
-slew-cli inspect metrics examples/cli/counter.lrs --circuit Counter
-slew-cli sim run examples/cli/counter.lrs --ticks 6 --watch '[3]'
+slew-cli inspect check examples/counter.lrs
+slew-cli inspect metrics examples/counter.lrs --circuit Counter
+slew-cli sim run examples/counter.lrs --ticks 6 --watch '[3]'
 slew-cli inspect catalog --wasm plugins/course/course.wasm
 slew-cli python init demo
 slew-cli run demo/circuit.py
@@ -135,7 +135,7 @@ Other geometry queries can use the same command.
 slew-cli inspect geometry --kind 'AND Gate' --props '{"inputs":5,"size":"Wide"}' --facing south
 slew-cli inspect geometry --kind Text --props '{"text":"Status\nBus A"}' --labels measured
 slew-cli inspect geometry --wasm plugins/input/input.wasm --tool keyboard --props '{"capacity":"8"}'
-slew-cli inspect geometry --project examples/cli/counter.lrs --circuit Counter
+slew-cli inspect geometry --project examples/counter.lrs --circuit Counter
 ```
 
 To read a module, run `slew-cli inspect catalog --wasm plugins/lumen-io/lumen-io.wasm`. In `serve`, call `component_catalog` with `wasm` alone or `plugin_catalog` with `path`. The optional ABI 5 catalog extension adds `summary`, `reset_behavior`, `address_unit` and `registers` to documented tools. Each register gives its offset, name, access (`r`, `w` or `rw`), description and optional side effects and example. Documented `actions` keep their manifest fields and add `action_id`, `description`, `validator` and `example`. Absent or unknown extensions leave the base catalog intact. Invalid version 1 metadata fails loading.
@@ -218,7 +218,7 @@ Open, tick, reset, input, plugin and enable controls observe the root. RAM write
 Use `capture` on `simulation_open`, `simulation_run`, `simulation_test` or `simulation_batch`. Supplying a configuration starts a new window at the current boundary. Omission keeps the existing recorder, if any. A fresh runtime has none. A batch uses the supplied defaults unless a case provides its own configuration. A checkpoint seed can supply an existing window.
 
 ```sh
-slew-cli sim run examples/cli/counter.lrs --ticks 6 --capture '{"window":4,"watch":[3,{"id":2,"port":"q"}]}'
+slew-cli sim run examples/counter.lrs --ticks 6 --capture '{"window":4,"watch":[3,{"id":2,"port":"q"}]}'
 ```
 
 ```jsonl
@@ -260,7 +260,7 @@ Checkpoints, restores and forks preserve the resolved configuration and records.
 Use a small frame window with `edge_summary:true` when a long run changes only a few watched signals. For example, keep one frame and the last two changes of the counter probe.
 
 ```sh
-slew-cli sim run examples/cli/counter.lrs --ticks 6 --capture '{"window":1,"watch":[3],"edge_summary":true,"max_edges":2,"include_table":true}'
+slew-cli sim run examples/counter.lrs --ticks 6 --capture '{"window":1,"watch":[3],"edge_summary":true,"max_edges":2,"include_table":true}'
 ```
 
 The first line of `capture.edge_summary.table` gives the baseline. Later lines show the retained changes and the number dropped.
@@ -289,7 +289,7 @@ A live `watch` list gives final readings. Use `sample_every` for a periodic `tra
 A live run without `until` advances one tick by default and accepts 1–1,000,000 ticks. With `until`, supply `ticks` explicitly (0–1,000,000). The initial settled boundary counts. Zero checks that boundary alone. Supplying either value of `require_match` without `until` is invalid.
 
 ```sh
-slew-cli sim run examples/cli/counter.lrs --ticks 16 --watch '[3]' --until '{"target":3,"op":"eq","value":3}'
+slew-cli sim run examples/counter.lrs --ticks 16 --watch '[3]' --until '{"target":3,"op":"eq","value":3}'
 ```
 
 With `until`, `require_match` defaults to true. A match returns `stop_reason:"condition_matched"` and `matched_condition`. An unmet deadline returns `deadline_expired` after the elapsed ticks have committed. Inspect `error.details` for `deadline`, `ticks`, `ticks_advanced`, `stop_reason:"tick_limit"`, `fault`, `report` and final watches or pins and probes. Requested state, trace, observations and any published VCD metadata are retained there. Use `require_match:false` (shell `--require-match false`) for an optional early stop. Expiration then succeeds with `deadline.expired:true` and `stop_reason:"tick_limit"`. Only matched results include `matched_condition`.
@@ -303,8 +303,8 @@ Runtime faults take precedence over deadline checks. A propagation limit returns
 Use `simulation_truth_table` to read output rows and `circuit_equivalence` to compare two definitions. For comparison, select `circuit_b` in the current project or pass `other_path` and optionally `circuit_b` there. The default circuit in either project is its main definition. Without output Pins the tools use observable Probes and report `output_probes`. Comparison requires two Pin interfaces or two nonempty Probe interfaces.
 
 ```sh
-slew-cli sim truth-table examples/cli/adder.lrs --plan-only
-slew-cli sim truth-table examples/cli/adder.lrs --strategy vectors --vectors '[{"A":5,"B":3},{"A":"XXXX","B":0}]' --rows abnormal --max-rows 1
+slew-cli sim truth-table examples/adder.lrs --plan-only
+slew-cli sim truth-table examples/adder.lrs --strategy vectors --vectors '[{"A":5,"B":3},{"A":"XXXX","B":0}]' --rows abnormal --max-rows 1
 slew-cli sim equivalence before.lrs after.lrs --match explicit --pin-map '{"inputs":{"A":"D"},"outputs":{"Y":"Q"}}' --four-state-corners
 slew-cli sim equivalence before.lrs after.lrs --strategy sampled --samples 4096 --seed 9 --max-evaluated 8192 --plan-only
 ```
@@ -354,8 +354,8 @@ To set Unlimited, save this patch as `changes.json` and run `slew-cli config pat
 ## Render a PNG
 
 ```sh
-slew-cli render examples/cli/counter.lrs --ticks 6 --output counter.png
-slew-cli render examples/cli/pipeline-interrupt/pipeline-interrupt.lrs --circuit ◆ALU --appearance --theme dark --output alu.png
+slew-cli render examples/counter.lrs --ticks 6 --output counter.png
+slew-cli render examples/library/course-core.lrs --circuit ◆ALU --appearance --theme dark --output alu.png
 ```
 
 The default is a static view of the main circuit. Select a definition by name or ID with `--circuit`. Add `--simulate` for its initial signals and Wasm displays, or `--ticks N` to simulate through tick N, including zero. A PNG is created atomically in an existing directory. Use `--force` to replace it. Leave the [empty lock file](#save-and-reopen-a-project) beside the PNG.
@@ -391,10 +391,10 @@ For an already running or halted session, supply `memory_views` on `project_rend
 Use `--focus` to crop in world coordinates and `--overlays` to annotate the PNG. Each takes a JSON object. The same objects work as `focus` and `overlays` in `project_render`. Both require a circuit view. Omit unused fields, supply nonempty lists and use at least one source per object.
 
 ```sh
-slew-cli render examples/cli/counter.lrs --output count-net.png --padding 16 \
+slew-cli render examples/counter.lrs --output count-net.png --padding 16 \
   --focus '{"endpoints":[{"id":2,"port":"q"}]}' \
   --overlays '{"highlight_nets":[{"id":2,"port":"q"}]}'
-slew-cli render examples/cli/counter.lrs --output findings.png --theme dark \
+slew-cli render examples/single-cycle.lrs --output findings.png --theme dark \
   --focus '{"diagnostics":true}' \
   --overlays '{"layout":["unconnected_ports","wire_label_collisions"],"labels":"measured"}'
 ```
@@ -468,7 +468,7 @@ Save the following as `counter-test.json` and run `slew-cli sim test counter-tes
 ```json
 {
   "protocol": 2,
-  "path": "examples/cli/counter.lrs",
+  "path": "examples/counter.lrs",
   "watch": [3],
   "steps": [
     {"assert": {"target": 3, "op": "eq", "value": 0}},
@@ -500,7 +500,7 @@ The JSON service uses **Protocol 2**. The component catalog schema uses version 
 Start `slew-cli serve` or assert the version at launch with `slew-cli serve --protocol 2`. Send one JSON object per line on stdin and read one envelope per line from stdout. Wait for `data.session_id` from the first request, then replace `SESSION` on subsequent lines in the same process.
 
 ```jsonl
-{"protocol":2,"tool":"project_open","arguments":{"path":"examples/cli/counter.lrs"}}
+{"protocol":2,"tool":"project_open","arguments":{"path":"examples/counter.lrs"}}
 {"protocol":2,"tool":"project_snapshot","arguments":{"session":"SESSION"}}
 {"protocol":2,"tool":"simulation_open","arguments":{"session":"SESSION"}}
 {"protocol":2,"tool":"simulation_run","arguments":{"session":"SESSION","ticks":6,"watch":[3]}}
@@ -525,7 +525,7 @@ Use `kind` on a live input or inside a test or batch step's `target` to drive a 
 
 When a component label misses, `invalid_target` keeps `details.circuit` and `details.target`. Inspect `details.suggestions` for up to eight hints with root-relative `path`, `label`, `kind` and a slash-separated `target` such as `CPU/IRQ/Trap`. The search favors case-insensitive matches in the selected subtree and also considers nearby spellings in the selected circuit. It checks up to 16,384 components within the 32-level hierarchy and considers labels up to 256 UTF-8 bytes. A hint never redirects a command. Use a descendant path to observe the signal, or select its circuit as the simulation root to drive its input.
 
-A signal target accepts numeric `port` or a routing name from `project_netlist`, such as `cin`. Resolution prefers exact spelling, then a unique case-insensitive match. Omit the port only for a single terminal or exactly one driven output. Specify a port for RAM, splitters and components with multiple outputs, including counters, adders, multi-output subcircuits or plugins. For example, use `{"id":2,"port":"q"}` for the counter in `examples/cli/counter.lrs`. An ambiguous default returns `ambiguous_target` with `details.candidates` giving each port’s `index`, `name`, `role` and `bits`. The same rule applies to watches, assertions, predicates, VCD signals, captures and explanations. Runtime projections use the [same runtime fault](#scope-observations-and-read-stable-progress).
+A signal target accepts numeric `port` or a routing name from `project_netlist`, such as `cin`. Resolution prefers exact spelling, then a unique case-insensitive match. Omit the port only for a single terminal or exactly one driven output. Specify a port for RAM, splitters and components with multiple outputs, including counters, adders, multi-output subcircuits or plugins. For example, use `{"id":2,"port":"q"}` for the counter in `examples/counter.lrs`. An ambiguous default returns `ambiguous_target` with `details.candidates` giving each port’s `index`, `name`, `role` and `bits`. The same rule applies to watches, assertions, predicates, VCD signals, captures and explanations. Runtime projections use the [same runtime fault](#scope-observations-and-read-stable-progress).
 
 If you disable automatic propagation with `simulation_set_enabled`, use `simulation_settle` to finish pending input changes before ticking. For a closer look, `simulation_step` processes one pending Stable batch and returns `state.pending_count`.
 
@@ -989,7 +989,7 @@ Use `inspect netlist FILE.lrs --include-wires --include-bits` or set `include_wi
 Run a read-only check from the shell or against the current service session.
 
 ```sh
-slew-cli inspect check examples/cli/lumenOS/lumen_soc.lrs --scope hierarchy --detail all
+slew-cli inspect check examples/lumen_soc.lrs --scope hierarchy --detail all
 ```
 
 ```json

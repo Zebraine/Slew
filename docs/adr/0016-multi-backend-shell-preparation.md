@@ -55,4 +55,4 @@ Vulkan parity tests cover `RasterMode::Live`, selection boxes, dashed wire previ
 
 **Step 3.** The `input`, `inspector`, `dialogs`, `menus`, `toolbar` and `workspace` modules run without a display. With both display variables unset, 244 `slew-app` tests passed and one was ignored. All 38 tests moved from `slew-ui` passed in that run. The full workspace passed 1,171 tests with three existing ignores and no failures, including 38 GPUI adapter tests and 51 desktop integration tests. The isolated CLI, file and headless renderer suites passed 267 tests. The dependency audits found no forbidden edges or CLI `preserve_order` feature. Step 3 left `Cargo.lock` unchanged.
 
-The separately built CLI and desktop release binaries reported the same ABI 5 and private disk cache support on Linux. The Wayland desktop opened `examples/cli/counter.lrs` and closed normally with no remaining processes.
+The separately built CLI and desktop release binaries reported the same ABI 5 and private disk cache support on Linux. The Wayland desktop opened the original CLI `counter.lrs` and closed normally with no remaining processes.

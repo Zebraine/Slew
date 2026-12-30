@@ -64,7 +64,7 @@ Choose sources you trust. The manifest supplies the expected hash, so a compromi
 
 ## Lumen I/O peripherals
 
-Load `plugins/lumen-io/lumen-io.wasm` from the [official plugins](#official-plugins) for the five peripherals used by [LumenOS 1.0](../examples/cli/lumenOS/README.md). All devices sample on rising clock edges and use active-high reset:
+Load `plugins/lumen-io/lumen-io.wasm` from the [official plugins](#official-plugins) for the five peripherals used by [LumenOS 1.0](../examples/README.md#boards). All devices sample on rising clock edges and use active-high reset:
 
 - **ANSI TTY**: 80×25 character display in 16 colors.
 - **Ext Keyboard**: focus with Poke to send ASCII text, navigation keys and Ctrl+letter codes into its 255-byte FIFO (`Shift+Escape` releases focus). The `keys_hex` action accepts raw hex bytes such as `6c756d656e0a`.

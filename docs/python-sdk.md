@@ -6,6 +6,8 @@ Use Python 3.10 or newer. The SDK uses only the standard library. Each client ma
 
 Use the matching Protocol 2 binary and SDK. The client asserts `serve --protocol 2` when spawning a process, sends integer `"protocol":2` on every service request and validates the reply envelope before reading data. Managed connections authenticate first and check the same version on the authentication reply. Mismatches raise `CliError` without retrying. External `slew-cli sim test` documents also require `"protocol":2` at the top level. The SDK supplies the marker for service calls.
 
+The [example builders](../examples/scripts/) use the same SDK in standalone and managed mode. Run `slew-cli run examples/scripts/build_all.py -- --verify` from a writable checkout or extracted archive to rebuild the [shared libraries and boards](../examples/README.md).
+
 ## Start with a working circuit
 
 ```sh
@@ -1159,7 +1161,7 @@ Run this from the repository or package root after building `logic.lrs` above.
 from slew import managed
 
 with managed() as ctx:
-    with ctx.client.open("examples/cli/counter.lrs") as counter:
+    with ctx.client.open("examples/counter.lrs") as counter:
         sim = counter.simulation
         sim.open()
         ckpt = sim.checkpoint("start")["checkpoint_id"]
@@ -1354,7 +1356,7 @@ with slew.Client() as client, client.create("phase.lrs") as p:
 
 ### Inspect recent changes
 
-On `examples/cli/counter.lrs`, capture the probe and the counter's Q output. The history is optional on `SignalExplanation`, so check for it before reading transitions.
+On `examples/counter.lrs`, capture the probe and the counter's Q output. The history is optional on `SignalExplanation`, so check for it before reading transitions.
 
 ```python
 from slew import CaptureConfig, ExplanationOptions, step
@@ -1552,7 +1554,7 @@ A failed assertion includes the original step and available `resolved_target` ev
 ```python
 from slew import managed
 
-with managed() as ctx, ctx.client.open("examples/cli/counter.lrs") as project:
+with managed() as ctx, ctx.client.open("examples/counter.lrs") as project:
     project.render("schematic.png", show_grid=False)
     project.simulation.open()
     project.simulation.run(6)
@@ -1605,7 +1607,7 @@ Pass a `RenderFocus` to fit the union of `components`, `endpoints`, a world `reg
 ```python
 from slew import RenderEndpoint, RenderFocus, RenderOverlays, managed
 
-with managed() as ctx, ctx.client.open("examples/cli/counter.lrs") as project:
+with managed() as ctx, ctx.client.open("examples/counter.lrs") as project:
     output: RenderEndpoint = {"id": 2, "port": "q"}
     focus: RenderFocus = {"endpoints": [output], "diagnostics": True}
     marks: RenderOverlays = {
