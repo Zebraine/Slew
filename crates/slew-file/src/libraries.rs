@@ -326,6 +326,8 @@ pub struct CircuitLibrary {
     pub source: CircuitLibrarySource,
     pub circuits: Vec<CircuitExport>,
     pub plugin_sources: Vec<PluginSource>,
+    /// Original on-disk hints, before resolving desktop paths against the library.
+    pub recorded_plugin_sources: Vec<PluginSource>,
     pub project: Project,
 }
 
@@ -341,9 +343,10 @@ fn stem(path: &Path) -> Option<&str> {
     path.file_stem()?.to_str()
 }
 
-fn load(path: &Path) -> Result<(Project, Vec<u8>)> {
+fn load(path: &Path) -> Result<(Project, Vec<u8>, Vec<PluginSource>)> {
     let bytes = read(path, MAX_BYTES).map_err(|e| Error(e.to_string()))?;
     let mut project = parse_native(&bytes)?;
+    let recorded = project.plugin_sources.clone();
     // External modules are relative to this library, not the consuming document.
     if let Ok(full) = std::path::absolute(path)
         && let Some(dir) = full.parent()
@@ -362,11 +365,11 @@ fn load(path: &Path) -> Result<(Project, Vec<u8>)> {
             }
         }
     }
-    Ok((project, bytes))
+    Ok((project, bytes, recorded))
 }
 
 pub fn inspect_circuit_library(path: &Path) -> Result<CircuitLibrary> {
-    let (project, bytes) = load(path)?;
+    let (project, bytes, recorded_plugin_sources) = load(path)?;
     let name = stem(path).ok_or_else(|| Error("Invalid library filename.".into()))?;
     let source = CircuitLibrarySource {
         id: slug(name),
@@ -400,6 +403,7 @@ pub fn inspect_circuit_library(path: &Path) -> Result<CircuitLibrary> {
         source,
         circuits,
         plugin_sources: project.plugin_sources.clone(),
+        recorded_plugin_sources,
         project,
     })
 }
@@ -410,6 +414,8 @@ pub struct ResolvedCircuitLibrary {
     pub path: PathBuf,
     pub tier: LibraryTier,
     pub sha256: String,
+    /// Original on-disk hints, before resolving desktop paths against the library.
+    pub recorded_plugin_sources: Vec<PluginSource>,
     pub project: Project,
 }
 
@@ -430,13 +436,14 @@ pub(crate) fn resolve_circuit_file(
 ) -> std::result::Result<(ResolvedCircuitLibrary, Vec<u8>), Offline> {
     source.validate().map_err(|_| Offline)?;
     let probe = |path: PathBuf, authority: Authority| {
-        let (project, bytes) = load(&path).ok()?;
+        let (project, bytes, recorded_plugin_sources) = load(&path).ok()?;
         Some((
             ResolvedCircuitLibrary {
                 path,
                 tier: authority.origin.tier(),
                 authority,
                 sha256: sha256(&bytes),
+                recorded_plugin_sources,
                 project,
             },
             bytes,

@@ -242,8 +242,7 @@ impl NewPlugin {
             }
             if let Some(existing) = recorded(project, &input.plugin, &input.version) {
                 if existing != input {
-                    // Keep the recorded source for every instance. Accept a second location
-                    // only when its requested tool agrees with the module used on reopen.
+                    // Check both module definitions before choosing a portable spelling.
                     let explicit = read_library(
                         project,
                         input,
@@ -259,7 +258,17 @@ impl NewPlugin {
                         ));
                     }
                 }
-                existing
+                if super::libraries::prefer_hint(manifests.base, existing, input) {
+                    let old = project
+                        .plugin_sources
+                        .iter_mut()
+                        .find(|s| s.plugin == input.plugin && s.version == input.version)
+                        .unwrap();
+                    *old = input.clone();
+                    input
+                } else {
+                    existing
+                }
             } else {
                 project.plugin_sources.push(input.clone());
                 input

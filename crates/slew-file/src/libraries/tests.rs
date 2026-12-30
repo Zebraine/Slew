@@ -534,3 +534,34 @@ mod managed {
         assert!(dest.join("test.lrs").exists());
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn portable_rebase_resolves_leading_parents_but_preserves_internal_symlinks() {
+    let dir = Temp::new();
+    let base = dir.0.join("project");
+    let from = dir.0.join("lib");
+    std::fs::create_dir_all(base.join("real/child")).unwrap();
+    std::fs::create_dir(&from).unwrap();
+    std::os::unix::fs::symlink(base.join("real/child"), from.join("link")).unwrap();
+    let path = base.join("real/device.wasm");
+    std::fs::write(&path, []).unwrap();
+    let mut doc = Project::default();
+    doc.plugin_sources.push(slew_core::plugin::PluginSource {
+        plugin: "test.device".into(),
+        version: "1".into(),
+        path: "link/../device.wasm".into(),
+        fallback: String::new(),
+    });
+    crate::rebase_portable_plugin_sources(&mut doc, &from, &base);
+    assert_eq!(
+        base.join(&doc.plugin_sources[0].path)
+            .canonicalize()
+            .unwrap(),
+        path.canonicalize().unwrap()
+    );
+    assert!(doc.plugin_sources[0].fallback.is_empty());
+    doc.plugin_sources[0].path = path.to_string_lossy().into_owned();
+    crate::rebase_portable_plugin_sources(&mut doc, &from, &base);
+    assert_eq!(doc.plugin_sources[0].fallback, path.to_string_lossy());
+}

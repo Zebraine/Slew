@@ -79,7 +79,87 @@ fn instances<'a>(
         .filter(|p| (p.plugin.as_str(), p.version.as_str()) == (&source.plugin, &source.version))
 }
 
+/// A portable spelling can replace another spelling of the *same* module.
+/// Leave distinct copies, explicit fallback policies and offline sources alone.
+pub(super) fn prefer_hint(base: &Path, old: &PluginSource, new: &PluginSource) -> bool {
+    let key = |s: &PluginSource| (Path::new(&s.path).is_absolute(), s.path.len());
+    if !old.fallback.is_empty()
+        || !new.fallback.is_empty()
+        || new.path.is_empty()
+        || Path::new(&new.path).is_absolute()
+        || (key(new), &new.path) >= (key(old), &old.path)
+    {
+        return false;
+    }
+    matches!((base.join(&old.path).canonicalize(),base.join(&new.path).canonicalize()),(Ok(a),Ok(b)) if a==b)
+}
+
 impl Session {
+    // Use only the editor's selected transitive closure. Missing sources
+    // retain the normal offline/relink behavior. A present module must
+    // agree with every saved tool that will share its registration.
+    fn imported_plugins(
+        &self,
+        project: &mut Project,
+        library: &str,
+        upstream: &Project,
+        root: Option<&Root>,
+    ) -> Result<()> {
+        let base = self.path.parent().unwrap();
+        let selected = project
+            .circuits
+            .iter()
+            .filter(|d| {
+                d.library_origin
+                    .as_ref()
+                    .is_some_and(|o| o.library_id == library)
+            })
+            .flat_map(|d| &d.circuit.components)
+            .filter_map(|c| c.plugin.as_ref())
+            .map(|p| (p.plugin.clone(), p.version.clone()))
+            .collect::<std::collections::BTreeSet<_>>();
+        for dep in &upstream.plugin_sources {
+            if !selected.contains(&(dep.plugin.clone(), dep.version.clone())) {
+                continue;
+            }
+            let Some(index) = project
+                .plugin_sources
+                .iter()
+                .position(|s| s.plugin == dep.plugin && s.version == dep.version)
+            else {
+                continue;
+            };
+            let existing = &project.plugin_sources[index];
+            for source in std::iter::once(dep).chain((existing != dep).then_some(existing)) {
+                if let Some(root) = root {
+                    for hint in [&source.path, &source.fallback]
+                        .into_iter()
+                        .filter(|p| !p.is_empty())
+                    {
+                        root.check_candidate(&base.join(hint))?;
+                    }
+                }
+                let path = base.join(&source.path);
+                if !source.path.is_empty() && path.is_file() {
+                    let bytes = io::read_limited(&path, slew_plugin::MAX_MODULE)?;
+                    let plugin = plugins::load(&bytes, self.wasm.cache.as_deref())
+                        .map_err(plugins::unavailable)?;
+                    plugin
+                        .check_dependency(
+                            &source.plugin,
+                            &source.version,
+                            instances(project, source),
+                        )
+                        .map_err(plugins::unavailable)?;
+                }
+            }
+            if prefer_hint(base, existing, dep) {
+                project.plugin_sources[index] = dep.clone();
+            }
+        }
+        Ok(())
+    }
+
     fn library_editor(&self, guard: &Guard) -> Result<Editor<()>> {
         self.check_guard(guard, false)?;
         if slew_file::ProjectFormat::binding(&self.path) != slew_file::ProjectFormat::Lrs {
@@ -134,6 +214,11 @@ impl Session {
                     "transitive":o.transitive,"interface_fingerprint":o.interface_hash
                 }))
             }).collect();
+            let mut ids = json!({});
+            for c in &circuits {
+                ids[c["source_circuit_agent_id"].as_str().unwrap()] = c["id"].clone();
+            }
+            reply["import_ids"] = json!({(library.as_str().unwrap()):ids});
             reply["circuits"] = circuits.into();
         }
         for def in &project.circuits {
@@ -195,7 +280,7 @@ impl Session {
                 } else {
                     sources.push(source.clone());
                 }
-                json!({"kind":"plugin","registered_plugins":[source],"circuits":[],"library":null})
+                json!({"kind":"plugin","import_ids":{},"registered_plugins":[source],"circuits":[],"library":null})
             }
             LibraryKind::Circuit => {
                 let mut lib =
@@ -226,10 +311,16 @@ impl Session {
                 slew_file::rebase_circuit_libraries(&mut hints, path.parent().unwrap(), base);
                 let mut source = hints.circuit_libraries.pop().unwrap();
                 portable_hint(&mut source);
-                slew_file::rebase_plugin_sources(&mut lib.project, path.parent().unwrap(), base);
+                lib.project.plugin_sources = lib.recorded_plugin_sources;
+                slew_file::rebase_portable_plugin_sources(
+                    &mut lib.project,
+                    path.parent().unwrap(),
+                    base,
+                );
                 editor
                     .import_circuit_library(source.clone(), &lib.project, &selected)
                     .map_err(invalid)?;
+                self.imported_plugins(&mut editor.session.project, &source.id, &lib.project, root)?;
                 let registered =
                     &editor.session.project.plugin_sources[self.project.plugin_sources.len()..];
                 json!({"kind":"circuit", "library":source,"registered_plugins":registered})
@@ -320,8 +411,9 @@ impl Session {
         allow_breaking: bool,
         dry_run: bool,
         guard: &Guard,
-        paths: &LibrarySearchPaths,
+        search: (&LibrarySearchPaths, Option<&Root>),
     ) -> Result<Value> {
+        let (paths, root) = search;
         let mut editor = self.library_editor(guard)?;
         let source = self
             .project
@@ -331,9 +423,14 @@ impl Session {
             .ok_or_else(|| Error::new("not_found", "Unknown circuit library."))?;
         let mut hit = resolve_circuit_library(source, paths)
             .map_err(|_| Error::new("not_found", "Circuit library source is offline."))?;
-        slew_file::rebase_plugin_sources(
+        hit.project.plugin_sources = hit.recorded_plugin_sources;
+        slew_file::rebase_portable_plugin_sources(
             &mut hit.project,
-            hit.path.parent().unwrap(),
+            hit.path
+                .canonicalize()
+                .map_err(io::file_error)?
+                .parent()
+                .unwrap(),
             self.path.parent().unwrap(),
         );
         let report = editor
@@ -349,6 +446,7 @@ impl Session {
                     e
                 }
             })?;
+        self.imported_plugins(&mut editor.session.project, library_id, &hit.project, root)?;
         let reply =
             json!({"library_id":library_id,"content_sha256":hit.sha256,"preview":preview(&report)});
         self.finish_library_edit(session, dry_run, editor.session.project, reply)

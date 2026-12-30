@@ -121,15 +121,35 @@ pub fn rebase_portable_plugin_sources(project: &mut Document, from: &Path, to: &
     rebase(project, from, to, true);
 }
 
+// Only consume leading parents against a known directory. Collapsing a
+// later "link/.." lexically could change the referenced module.
+fn portable_path(from: &Path, to: &Path, hint: &Path) -> Option<PathBuf> {
+    let (Ok(mut origin), Ok(destination)) = (from.canonicalize(), to.canonicalize()) else {
+        return Some(relative(from, to)?.join(hint));
+    };
+    let mut tail = hint;
+    while let Ok(rest) = tail.strip_prefix("..") {
+        if !origin.pop() {
+            return Some(relative(from, to)?.join(hint));
+        }
+        tail = rest;
+    }
+    Some(relative(&origin, &destination)?.join(tail))
+}
+
 fn rebase(project: &mut Document, from: &Path, to: &Path, portable: bool) {
     for source in &mut project.plugin_sources {
         if portable
             && !source.path.is_empty()
             && Path::new(&source.path).is_relative()
             && source.fallback.is_empty()
-            && let Some(base) = relative(from, to)
+            && let Some(path) = portable_path(from, to, Path::new(&source.path))
         {
-            source.path = base.join(&source.path).to_string_lossy().into_owned();
+            source.path = path.to_string_lossy().into_owned();
+            #[cfg(windows)]
+            {
+                source.path = source.path.replace('\\', "/");
+            }
             continue;
         }
         if !source.path.is_empty() {

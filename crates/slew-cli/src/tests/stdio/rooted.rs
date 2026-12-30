@@ -1053,3 +1053,139 @@ fn parallel_library_edits_preview_guard_and_detach_without_touching_the_source()
     );
     cli.finish();
 }
+
+#[test]
+fn transitive_wasm_hints_survive_checkout_order_updates_and_copies() {
+    use slew_plugin_fixtures::{keyboard, registers};
+    let mut expected = None;
+    for _ in 0..2 {
+        let f = Fixture::new();
+        let root = f.0.join("work");
+        for dir in [
+            "examples/library",
+            "examples/copies",
+            "plugins/input",
+            "plugins/course",
+        ] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let module = root.join("plugins/input/input.wasm");
+        fs::write(&module, keyboard()).unwrap();
+        fs::write(root.join("plugins/course/course.wasm"), registers()).unwrap();
+        let mut cli = Client::start(&["--root", root.to_str().unwrap(), "serve"]);
+        let lib = "examples/library/cells.lrs";
+        let source = cli.data(
+            "project_create",
+            json!({"path":lib,"main":"Cell","id_seed":"cells"}),
+        )["session_id"]
+            .clone();
+        let hint = "../plugins/input/input.wasm";
+        let dep = json!({"plugin":"org.slew.input","version":"1.0.0","path":hint,"fallback":""});
+        let mut upstream = dep.clone();
+        upstream["path"] = format!("../{hint}").into();
+        cli.data("project_patch",json!({"session":source,"ops":[
+            {"op":"add_circuit","name":"Helper","alias":"h"},
+            {"op":"set_circuit_visibility","circuit_alias":"h","visibility":"private"},
+            {"op":"add_component","circuit":1,"kind":"Subcircuit","circuit_target_alias":"h","position":[100,100]},
+            {"op":"add_plugin","circuit_alias":"h","tool":"keyboard","position":[0,0],"source":upstream},
+            {"op":"add_circuit","name":"Unused","alias":"u"},
+            {"op":"set_circuit_visibility","circuit_alias":"u","visibility":"private"},
+            {"op":"add_plugin","circuit_alias":"u","tool":"register-file","position":[0,0],
+             "source":{"plugin":"org.slew.course","version":"1.0.0","path":"../../plugins/course/course.wasm"}}
+        ]}));
+        cli.data("project_save", json!({"session":source}));
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("examples/library"), root.join("linked")).unwrap();
+        let path = if cfg!(unix) { "linked/cells.lrs" } else { lib };
+        for i in 0..2 {
+            let board = format!("examples/board{i}.lrs");
+            let doc = cli.data(
+                "project_create",
+                json!({"path":board,"main":"Board","id_seed":"test"}),
+            )["session_id"]
+                .clone();
+            let place = json!({"session":doc,"ops":[{"op":"add_plugin","circuit":1,"position":[0,0],"source":dep,"tool":"keyboard"}]});
+            if i == 1 {
+                cli.data("project_patch", place.clone());
+            }
+            let request = json!({"session":doc,"path":path,"circuits":["Cell"]});
+            let added = cli.data("project_library_add", request);
+            let id = &added["library"]["id"];
+            assert_eq!(added["circuits"].as_array().unwrap().len(), 2);
+            for c in added["circuits"].as_array().unwrap() {
+                assert_eq!(
+                    added["import_ids"][id.as_str().unwrap()]
+                        [c["source_circuit_agent_id"].as_str().unwrap()],
+                    c["id"]
+                );
+            }
+            assert_eq!(added["registered_plugins"].as_array().unwrap().len(), 1 - i);
+            if i == 0 {
+                cli.data("project_patch", place);
+            }
+            cli.data("project_patch",json!({"session":source,"ops":[{"op":"add_component","circuit":1,"kind":"Text","position":[i*100,400],"properties":{"text":"Changed"}}]}));
+            cli.data("project_save", json!({"session":source}));
+            cli.data(
+                "project_library_update",
+                json!({"session":doc,"library_id":id}),
+            );
+            let snap = cli.data("project_snapshot", json!({"session":doc}));
+            assert_eq!(snap["plugin_sources"], json!([dep]));
+            assert_eq!(
+                expected.get_or_insert_with(|| snap["plugin_sources"].clone()),
+                &snap["plugin_sources"]
+            );
+            cli.data("project_save", json!({"session":doc}));
+            let copy = format!("examples/copies/board{i}.lrs");
+            cli.data("project_convert", json!({"session":doc,"output":copy}));
+            let reopen = cli.data("project_open", json!({"path":copy}));
+            let copy = cli.data("project_snapshot", json!({"session":reopen["session_id"]}));
+            assert_eq!(copy["plugin_sources"], json!([upstream]));
+            assert!(
+                copy["circuits"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .flat_map(|c| c["components"].as_array().unwrap())
+                    .all(|c| c.get("plugin_error").is_none())
+            );
+        }
+        let doc = cli.data("project_create", json!({"path":"examples/conflict.lrs"}))["session_id"]
+            .clone();
+        let request = json!({"session":doc,"path":path});
+        let initial = cli.data("project_snapshot", json!({"session":doc}));
+        let original = slew_plugin::Plugin::load(keyboard())
+            .unwrap()
+            .manifest()
+            .clone();
+        for mode in ["version", "tool", "identity"] {
+            let mut manifest = original.clone();
+            match mode {
+                "version" => manifest.version = "2.0.0".into(),
+                "tool" => manifest.tools[0].name = "Other".into(),
+                _ => manifest.id = "org.example.other".into(),
+            }
+            fs::write(&module, slew_plugin_fixtures::Fixture::new(manifest).wasm()).unwrap();
+            assert_eq!(
+                tool_error(&cli.tool("project_library_add", request.clone()))["code"],
+                "plugin_unavailable"
+            );
+            assert_eq!(
+                cli.data("project_snapshot", json!({"session":doc})),
+                initial
+            );
+        }
+        #[cfg(unix)]
+        {
+            let outside = f.0.join("outside.wasm");
+            fs::write(&outside, keyboard()).unwrap();
+            fs::remove_file(&module).unwrap();
+            std::os::unix::fs::symlink(outside, &module).unwrap();
+            assert_eq!(
+                tool_error(&cli.tool("project_library_add", request))["code"],
+                "path_outside_root"
+            );
+        }
+        cli.finish();
+    }
+}

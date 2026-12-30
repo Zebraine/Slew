@@ -701,7 +701,7 @@ impl Service {
                         allow_breaking,
                         dry_run,
                         &guard,
-                        &paths,
+                        (&paths, self.root.as_ref()),
                     )
             }
             Request::ProjectLibraryDetach {

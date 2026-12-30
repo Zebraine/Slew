@@ -165,11 +165,7 @@ impl Session {
                     super::libraries::portable_hint(new);
                 }
             }
-            if self.sha256.is_none() {
-                slew_file::rebase_portable_plugin_sources(&mut portable, from, parent);
-            } else {
-                slew_file::rebase_plugin_sources(&mut portable, from, parent);
-            }
+            slew_file::rebase_portable_plugin_sources(&mut portable, from, parent);
         }
         let bytes = format
             .export(&portable)
