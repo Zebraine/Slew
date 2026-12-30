@@ -115,7 +115,8 @@ impl Service {
         Ok(json!({"libraries":libraries, "errors":errors}))
     }
 
-    pub(crate) fn creation_path(&self, path: &Path) -> Result<PathBuf> {
+    /// Check an output path against the startup root, allowing missing parents.
+    pub fn creation_path(&self, path: &Path) -> Result<PathBuf> {
         if path.as_os_str().is_empty() || path.to_str().is_none() {
             return Err(Error::invalid("Provide a nonempty UTF-8 path."));
         }
@@ -132,6 +133,18 @@ impl Service {
                 Error::invalid("Specify a store directory or start with --library-config.")
             })?;
         self.creation_path(dir)
+    }
+
+    /// Only an explicit shell --user-store can select the system location.
+    /// Never load preferences implicitly or change project search paths.
+    pub fn user_store(&self) -> Result<PathBuf> {
+        if self.wasm.paths.user_dir.is_some() {
+            return self.store_dir(None);
+        }
+        let path = slew_preferences::host::config_path()
+            .filter(|p| p.is_absolute())
+            .ok_or_else(|| Error::invalid("Cannot locate the user store. Specify --store DIR."))?;
+        self.creation_path(&path.with_file_name("libraries"))
     }
 
     pub fn install_library(&self, path: &Path, store: Option<&Path>, force: bool) -> Result<Value> {

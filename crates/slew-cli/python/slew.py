@@ -602,6 +602,7 @@ def tool_properties(
 class PluginCatalogResult(TypedDict):
     """Wasm module identity and available tools."""
 
+    abi: int
     id: str
     version: str
     name: str

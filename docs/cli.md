@@ -12,7 +12,7 @@ The ten command groups share the same [host options](#host-options).
 | --- | --- |
 | `inspect` | Read a file, check electrical diagnostics, list logical nets, measure a component or sheet, or browse component and Wasm catalogs. |
 | `sim` | Run a circuit, execute a test or batch, enumerate a truth table or compare two files. Each invocation starts fresh. |
-| `library` | Browse search tiers or install and remove native circuit libraries and ABI 5 plugins. |
+| `library` | Browse local libraries, manage [plugin repositories](#fetch-plugins-explicitly) and install or verify ABI 5 plugins. |
 | `bundle` | Export, inspect or import a portable `.lrsb` project with its dependencies. |
 | `render` | Export a native schematic, symbol or live simulation frame as a PNG without a display server. |
 | `python` | Create a workspace, export the SDK and type stubs, or list methods and stub line numbers with [`python api-index`](python-sdk.md#start-with-a-working-circuit). |
@@ -36,7 +36,7 @@ The counter reaches 3. The starter prints both input/output pairs and saves `dem
 
 ## Install libraries and transfer projects
 
-Use `--library-config FILE` to enable the `libraries/` store beside a trusted preferences file. For an isolated store, create a fresh directory with a `preferences.json` containing `{"version":22}`. The [SDK example](python-sdk.md#reuse-a-circuit-library) creates `cells.lrs` and `board.lrs`. Supply your own module path for the plugin install example.
+Use `--library-config FILE` to enable the `libraries/` store beside a trusted preferences file. For an isolated store, create a fresh directory with a `preferences.json` containing `{"version":23}`. The [SDK example](python-sdk.md#reuse-a-circuit-library) creates `cells.lrs` and `board.lrs`. Supply your own module path for the plugin install example.
 
 ```sh
 slew-cli --library-config preferences.json library paths
@@ -58,9 +58,57 @@ A [portable bundle](formats.md#portable-bundles) contains embedded definitions a
 - `--store DIR` selects the store for one install, removal or global import. Keep that store searchable on reopen. Removing a file from it affects all projects that use that file.
 - Store writes and user-selected paths obey `--root`. Bundle export checks dependency reads against this boundary too. Use `--force` on install, export or import only to replace conflicting files.
 
+## Fetch plugins explicitly
+
+Only `library remote`, `library pull` and `library sync` can fetch repository data. Opening, resolving, inspecting, rendering and simulating projects stay offline. The Protocol 2 service (`serve`) has no repository download tools. Saving a reference never triggers a download.
+
+The following commands print text by default. Add `--json` to get a [Protocol 2 envelope](#replies-and-failures). Errors return a JSON error and a nonzero exit status. Replace the example repository, tag, ID and version with values from a trusted publisher.
+
+### Save repository references
+
+```sh
+slew-cli library repo add owner/repo --library-config preferences.json
+slew-cli library repo add owner/repo@v1.0.0 --library-config preferences.json
+slew-cli library repo list --library-config preferences.json --json
+slew-cli library repo remove owner/repo --library-config preferences.json
+```
+
+Each operation requires an explicit preferences file. Use the [isolated settings file](#install-libraries-and-transfer-projects) above to start from defaults. A reference can be `owner/repo` for the latest GitHub release, `owner/repo@tag` for a specific release, or a direct HTTPS manifest URL. GitHub references select the release asset `slew-plugins.json`.
+
+The result lists `repositories` in order with each original `reference` and normalized `url`. Adding an equivalent URL preserves the first spelling and returns `changed: false`. Removing a missing source fails. Updates atomically save up to 16 distinct sources in `libraries.repositories` in preferences v23 and preserve existing directories and other settings. Repository operations never select a desktop preferences file implicitly.
+
+### Inspect a manifest and install modules
+
+```sh
+slew-cli library remote owner/repo@v1.0.0 --query input --json
+slew-cli library pull owner/repo@v1.0.0 --id org.slew.input --version 1.0.0 --store shared
+slew-cli library pull owner/repo@v1.0.0 --all --user-store --library-config preferences.json --json
+slew-cli library remote file:///tmp/repo/slew-plugins.json --allow-local
+```
+
+Supply the reference directly even if you have saved it. HTTPS is the default. For local testing, `--allow-local` also permits HTTP on literal `127.0.0.1` and absolute `file://` manifests with assets confined to the manifest directory. These local references cannot be saved by `repo add`. HTTPS redirects and assets cannot switch to local access.
+
+- `remote` reads the manifest only. Search with `--query TEXT` for a case-insensitive substring of the ID, base or localized name, filename or version. The result includes the final `source` URL and `entries` with `kind`, `id`, `version`, `name`, `abi`, `filename`, `sha256`, byte `size` and `compatible`. An incompatible entry has a `reason` with `kind: "requires_abi"` and `abi`, or `kind: "requires_slew"` and `version`.
+- `pull` requires an exact case-sensitive `--id` and `--version` pair or `--all` for every compatible Wasm entry. An empty selection fails. Choose `--store DIR` or `--user-store`. The latter uses the sibling `libraries/` of an explicit `--library-config` file, otherwise the platform user configuration directory’s `slew/libraries/` without reading preferences.
+- Each module must match the expected size and SHA-256, pass import-free Wasm validation and describe the expected identity through the ABI 5 host. The digest is only as trustworthy as the selected manifest. Publication is atomic per module under the store lock. `installed` reports the ID, version, path, SHA-256 and `changed` for each file. Identical bytes are reused. A conflict or failed verification stops the pull and preserves existing files. Earlier successful installations remain in place and appear in `error.details.installed`. No project is edited.
+
+### Sync an official release
+
+```sh
+slew-cli library sync --lockfile plugins.lock.json --json
+slew-cli library sync --lockfile plugins.lock.json --root stage
+slew-cli library sync --lockfile plugins.lock.json --root stage --verify-only --json
+```
+
+Use a reviewed [schema-1 lockfile](https://github.com/Zebraine/slew/blob/main/docs/adr/0025-external-plugin-repositories-and-split.md#official-release-lock) for the seven official modules. The `--root` after `sync` sets the staging directory and defaults to the lockfile’s parent. A separate `--root` before `library` still confines caller-supplied paths. Sync rechecks every module, reuses verified files and atomically repairs missing or changed files at the locked paths. Results include `repository`, `tag`, `reused`, `downloaded` and `entries`.
+
+`--verify-only` performs the same checks offline, writes nothing and fails for missing, altered or invalid modules. Local test locks require `--allow-local` even for offline verification. File assets for these locks must stay inside the staging root.
+
+For release builds, pass the same `--plugins-lock FILE` to `.github/scripts/package.py` and `.github/scripts/test_package.py` to check the staged and extracted module paths, sizes, digests and CLI catalog identities. The packager reads the plugin tree beside the lockfile unless all seven `--plugin NAME=PATH` inputs are provided.
+
 ## Measure a component before placement
 
-`slew-cli inspect catalog` lists built-in names, aliases and writable properties. Use `--kind NAME` for a single case-insensitive name or alias. An unknown kind returns `invalid_argument`. Add `--compact` to omit the generic `font`, `color` and `label` schemas and include each remaining property's `default`. For a plugin, use `--wasm FILE` alone to see tools with unrotated manifest `bounds` and `size`.
+`slew-cli inspect catalog` lists built-in names, aliases and writable properties. Use `--kind NAME` for a single case-insensitive name or alias. An unknown kind returns `invalid_argument`. Add `--compact` to omit the generic `font`, `color` and `label` schemas and include each remaining property's `default`. For a plugin, use `--wasm FILE` alone to see the verified `abi`, `id`, `version`, `name` and tools with unrotated manifest `bounds` and `size`.
 
 Compare the two RAM configurations with separate read and write ports, then check the Register's control pins.
 
@@ -269,7 +317,7 @@ Any difference gives `equivalent:false` and `proof:"counterexample"`. Compare `v
 
 `slew-cli config catalog` lists `simulation.tick_hz` as an integer from 0 to 32,768 (default 4). A positive value sets the [desktop automatic clock](desktop.md#controls-and-shortcuts) in Hz. Use `0` for **Unlimited**. The CLI’s `--ticks` option still specifies a count.
 
-To set Unlimited, save this patch as `changes.json` and run `slew-cli config patch preferences.json --ops changes.json --apply`. Omit `--apply` to preview the change. The CLI validates the preferences and writes changes as v22.
+To set Unlimited, save this patch as `changes.json` and run `slew-cli config patch preferences.json --ops changes.json --apply`. Use `--dry-run` in place of `--apply` to preview the change. The CLI validates the preferences and writes changes as v23.
 
 ```json
 {"ops":[{"key":"simulation.tick_hz","value":0}]}
@@ -350,7 +398,7 @@ With overlays, `visible_overlay_counts` gives the same breakdown for shapes whos
 
 ## Host options
 
-Put host options before the command, for example `slew-cli --root . --memory-limit-mib 256 serve --jobs 4`. Session requests cannot change these options.
+Put host options before the command (`--library-config` can also follow it), for example `slew-cli --root . --memory-limit-mib 256 serve --jobs 4`. Session requests cannot change these options.
 
 - `--root DIR` selects an existing directory for relative service paths, including scripts, SDK exports, test files, memory images, PNGs and VCD outputs. Without it, paths start in the working directory. Absolute paths, symlinks and write sidecars are checked against the root. Choose a directory controlled by trusted processes. Python’s own filesystem calls remain unrestricted. Dependencies already recorded in projects retain their own lookup rules.
 - `--library-config FILE` enables user lookup in the [library search order](plugins.md#loading-and-dependency-resolution). The sibling `libraries/` store precedes the ordered `libraries.directories` array. Relative entries start at the preferences file’s parent. Use a trusted file because these directories may be outside the project root. Use `library paths` to inspect the effective settings.
@@ -419,7 +467,7 @@ Each `deadline` records the tick budget, ticks advanced, `require_match`, `match
 
 ## Stateful JSON protocol
 
-The JSON service uses **Protocol 2**. The component catalog schema uses version 1. [Native projects](formats.md#native-projects) use v2 for circuit library sources, snapshots or private circuits and v1 otherwise. Wasmtime plugins use ABI 5. Desktop preferences use v22 (`config patch` accepts `expected_sha256`).
+The JSON service uses **Protocol 2**. The component catalog schema uses version 1. [Native projects](formats.md#native-projects) use v2 for circuit library sources, snapshots or private circuits and v1 otherwise. Wasmtime plugins use ABI 5. Desktop preferences use v23 (`config patch` accepts `expected_sha256`).
 
 Start `slew-cli serve` or assert the version at launch with `slew-cli serve --protocol 2`. Send one JSON object per line on stdin and read one envelope per line from stdout. Wait for `data.session_id` from the first request, then replace `SESSION` on subsequent lines in the same process.
 

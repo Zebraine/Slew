@@ -139,7 +139,7 @@ pub(crate) fn catalog(path: &Path, cache: Option<&Path>) -> Result<Value> {
     let library = plugin.library();
     let manifest = &library.manifest;
     Ok(
-        json!({"id":manifest.id,"version":manifest.version,"name":manifest.name,
+        json!({"id":manifest.id,"version":manifest.version,"name":manifest.name,"abi":manifest.abi,
         "tools":manifest.tools.iter().map(|tool| tool_metadata(tool, &library.interaction,plugin.catalog_meta())).collect::<Vec<_>>()}),
     )
 }

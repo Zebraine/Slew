@@ -60,7 +60,8 @@ pub fn app() -> Command {
         "slew-cli",
         "Build, inspect, simulate and render Slew projects",
         "Build, inspect, simulate and render Slew projects without a desktop.\n\
-        Commands return Protocol 2 JSON. SDK and stub exports print source unless given --output.\n\
+        Commands return Protocol 2 JSON. Use --json for repository commands.\n\
+        SDK and stub exports print source unless given --output.\n\
         Use <command> --help for options and examples.",
         "Examples\n  \
         slew-cli inspect metrics examples/cli/counter.lrs\n  \
@@ -77,7 +78,8 @@ pub fn app() -> Command {
         )
         .value_parser(value_parser!(PathBuf)),
     )
-    .arg(option("library-config", "FILE", "Use library directories from a trusted preferences file and its sibling libraries directory").value_parser(value_parser!(PathBuf)))
+    .arg(option("library-config", "FILE", "Use a trusted preferences file and its sibling libraries directory")
+        .value_parser(value_parser!(PathBuf)).global(true))
     .arg(
         option(
             "wasm-cache",
@@ -194,11 +196,24 @@ fn store() -> Arg {
 }
 
 fn library() -> Command {
+    let json = || flag("json", "Print the Protocol 2 JSON response instead of text");
+    let allow_local = || {
+        flag(
+            "allow-local",
+            "Also allow literal 127.0.0.1 HTTP and confined file:// sources",
+        )
+    };
+    let reference = || {
+        Arg::new("REF")
+            .required(true)
+            .help("GitHub owner/repo, owner/repo@tag or HTTPS manifest URL")
+    };
     group(command(
         "library",
         "Discover and manage circuit and plugin libraries",
-        "Search library tiers or install and remove files in a selected store.",
-        "Example\n  slew-cli --library-config settings.json library list",
+        "Manage local libraries and repository sources. Only remote, pull and sync can fetch data.",
+        "Examples\n  slew-cli --library-config settings.json library list\n  \
+        slew-cli library remote owner/repo --json",
     ))
     .subcommand(command(
         "paths",
@@ -241,6 +256,79 @@ fn library() -> Command {
         )
         .arg(Arg::new("NAME").required(true).help("Installed basename"))
         .arg(store()),
+    )
+    .subcommand(
+        group(command(
+            "repo",
+            "Manage saved repository references offline",
+            "List or edit sources in an explicit --library-config FILE. No downloads.",
+            "Example\n  slew-cli library repo list --library-config preferences.json",
+        ))
+        .arg(json().global(true))
+        .subcommand(command(
+            "list",
+            "List configured repositories in order",
+            "Show references and normalized manifest URLs. Requires --library-config FILE.",
+            "Example\n  slew-cli library repo list --library-config preferences.json --json",
+        ))
+        .subcommand(command(
+            "add",
+            "Save a remote reference",
+            "Append a source unless its manifest URL is already listed (maximum 16). Requires --library-config FILE.",
+            "Example\n  slew-cli library repo add owner/repo@v1 --library-config preferences.json",
+        ).arg(reference()))
+        .subcommand(command(
+            "remove",
+            "Forget a saved reference",
+            "Remove a matching reference or normalized URL. Requires --library-config FILE.",
+            "Example\n  slew-cli library repo remove owner/repo@v1 --library-config preferences.json",
+        ).arg(reference())),
+    )
+    .subcommand(
+        command(
+            "remote",
+            "Browse a repository manifest",
+            "Fetch one manifest over HTTPS and show module compatibility without installing files.",
+            "Example\n  slew-cli library remote owner/repo --query input --json",
+        )
+        .arg(reference())
+        .arg(option("query", "TEXT", "Case-insensitive search of IDs, names, translations, filenames and versions"))
+        .arg(allow_local())
+        .arg(json()),
+    )
+    .subcommand(
+        command(
+            "pull",
+            "Install verified modules from a repository",
+            "Select --id and --version together, or --all. Each module is verified and published atomically. \
+            Identical files are reused. Conflicts stop installation. Projects stay unchanged.",
+            "Examples\n  slew-cli library pull owner/repo --id org.slew.input --version 1.0.0 --store libs\n  \
+            slew-cli library pull owner/repo@v1 --all --user-store --json",
+        )
+        .arg(reference())
+        .arg(option("id", "ID", "Exact plugin ID").requires("version"))
+        .arg(option("version", "VERSION", "Exact plugin version").requires("id"))
+        .arg(flag("all", "Install all compatible Wasm entries").conflicts_with("version"))
+        .group(ArgGroup::new("selection").args(["id", "all"]).required(true))
+        .arg(store())
+        .arg(flag("user-store", "Use the libraries directory beside --library-config or in the user configuration directory"))
+        .group(ArgGroup::new("destination").args(["store", "user-store"]).required(true))
+        .arg(allow_local())
+        .arg(json()),
+    )
+    .subcommand(
+        command(
+            "sync",
+            "Verify or repair a locked official plugin release",
+            "Verify all seven official modules. Download only missing or changed modules unless --verify-only is set.",
+            "Examples\n  slew-cli library sync --lockfile plugins.lock.json --root stage\n  \
+            slew-cli library sync --lockfile plugins.lock.json --verify-only --json",
+        )
+        .arg(option("lockfile", "FILE", "Reviewed schema-1 release lock").required(true).value_parser(value_parser!(PathBuf)))
+        .arg(option("root", "DIR", "Plugin staging root (default lockfile directory)").value_parser(value_parser!(PathBuf)))
+        .arg(flag("verify-only", "Check installed modules offline without downloads or writes"))
+        .arg(allow_local())
+        .arg(json()),
     )
 }
 

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod cli_app;
+mod registry_cli;
 
 use clap::{ArgMatches, error::ErrorKind};
 use serde_json::{Value, json};
@@ -482,7 +483,18 @@ fn run() -> std::io::Result<bool> {
             };
             python::write(&service, output, filename, source, force)
         }
-        "library" => library(&mut service, args),
+        "library" => match args.subcommand().unwrap() {
+            (name @ ("repo" | "remote" | "pull" | "sync"), args) => {
+                match registry_cli::run(&mut service, name, args) {
+                    Ok(report) if !args.get_flag("json") => {
+                        out.write_all(report.text.as_bytes())?;
+                        return Ok(true);
+                    }
+                    result => result.map(|report| report.data),
+                }
+            }
+            _ => library(&mut service, args),
+        },
         "bundle" => bundle(&mut service, args),
         "inspect" => inspect(&mut service, args),
         "sim" => sim(&mut service, args),

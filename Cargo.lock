@@ -2605,8 +2605,11 @@ dependencies = [
  "slew-plugin",
  "slew-plugin-fixtures",
  "slew-preferences",
+ "slew-registry",
  "slew-render",
  "slew-sim",
+ "url",
+ "wat",
 ]
 
 [[package]]

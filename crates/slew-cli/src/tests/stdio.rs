@@ -23,6 +23,8 @@ mod identity;
 mod memory_project;
 #[path = "stdio/parallel.rs"]
 mod parallel;
+#[path = "stdio/repositories.rs"]
+mod repositories;
 #[path = "stdio/rooted.rs"]
 mod rooted;
 #[path = "stdio/routing.rs"]
@@ -177,6 +179,13 @@ fn progressive_help_covers_every_command() {
         "library list",
         "library install",
         "library remove",
+        "library repo",
+        "library repo list",
+        "library repo add",
+        "library repo remove",
+        "library remote",
+        "library pull",
+        "library sync",
         "bundle",
         "bundle export",
         "bundle inspect",
@@ -338,6 +347,7 @@ fn wasm_catalog_inspect_and_serve_return_matching_metadata_inside_root() {
     assert_eq!(reply, envelope);
     assert_eq!(reply["ok"], true);
     let plugin = &envelope["data"];
+    assert_eq!(plugin["abi"], 5);
     assert_eq!(plugin["id"], "org.slew.input");
     let tool = &plugin["tools"][0];
     assert_eq!(tool["id"], "keyboard");

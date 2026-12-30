@@ -2867,6 +2867,7 @@ class PluginToolMetadata(PluginToolInfo, _ToolMeta):
 class PluginCatalogResult(TypedDict):
     """Wasm module identity and available tools."""
 
+    abi: int
     id: str
     version: str
     name: str

@@ -37,6 +37,7 @@ publish = false
 
 [workspace.dependencies]
 slew-preferences = { path = "crates/slew-preferences" }
+slew-registry = { path = "crates/slew-registry" }
 url = "=2.5.9"
 slew-core = { path = "crates/slew-core" }
 slew-course = { path = "plugins/course/components" }
