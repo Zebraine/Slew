@@ -24,6 +24,8 @@ To try a clock, open [`examples/counter.lrs`](../examples/counter.lrs) via **Fil
 
 ## Frame annotations
 
+Under **Components → Built-in → Base**, use the checkboxes beside **Text**, **Frame** and **Callout** to show or hide each kind on the canvas and in **Export Image**. Hiding annotations deselects them and leaves the project unchanged. Placing a new annotation of a hidden kind shows that kind again.
+
 Choose **Components → Built-in → Base → Frame** to mark a region behind the wiring and components. Click to place the current template at its top-left corner (initially 200 × 140), or drag between opposite corners in either direction. Placement and resizing snap to the 10-unit grid. A Frame has no ports and cannot rotate.
 
 With **Select** (`V`), click the border or title badge to select the Frame. Drag a corner handle to resize it around the opposite corner. Components and wires take priority where they cross the border. The interior stays hollow for picking, even with a solid fill. A marquee drawn entirely inside selects the contents. Cross the border or badge to include the Frame.
@@ -39,7 +41,7 @@ To try all seven tools, open the [instruments.lrs board built by the Python exam
 3. Connect the slice to **Gates → Reduction Gate**. Choose OR and wire the output to an LED. It lights because the byte contains a one. XOR instead tests odd parity.
 4. Connect **Wiring → Reset Pulse** to **Wiring → Breakpoint** in Trigger mode. Leave the pulse active high for two ticks and set the breakpoint active low. After **Reset Simulation**, tick twice to pause at release. The footer reports the hit. Run or tick past a held condition. Use **Poke** on the pulse or its Inspector trigger to reload it, then tick twice for a new hit. The Inspector shows the remaining count.
 5. For a bus mismatch, switch a Breakpoint to **Assert equal**. Connect the actual and expected buses at the chosen width. A connected low enable disables the comparison. Breakpoints observe settled values across instances. They never drive a net or create a simulation fault.
-6. Choose **Base → Callout** to point to the breakpoint. Drag from the label to the tip. Select the line or badge and drag either endpoint to adjust it. Choose a straight or right-angle path, arrowheads and color in the Inspector. The leader can cross wires without connecting.
+6. Choose **Base → Callout** to point to the breakpoint. Drag from the label to the tip. The leader starts at the badge corner nearest the tip. Select the line or badge and drag either endpoint to adjust it. Choose a straight or right-angle path, arrowheads and color in the Inspector. The leader can cross wires without connecting.
 
 These features select [native v4](formats.md#native-projects) on save, except for the original single-digit display with its decimal point. Runtime hits and pulse counters stay out of the file.
 

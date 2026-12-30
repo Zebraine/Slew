@@ -1270,6 +1270,7 @@
     "Show connection markers": "Show connection markers",
     "Show grid": "Show grid",
     "Show origin marker": "Show origin marker",
+    "Show {} on canvas": "Show {} on canvas",
     "Show telemetry": "Show telemetry",
     "Show truth tables in circuit generation.": "Show truth tables in circuit generation.",
     "Show wire values": "Show wire values",

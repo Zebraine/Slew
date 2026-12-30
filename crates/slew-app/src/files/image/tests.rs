@@ -77,6 +77,39 @@ fn preview(m: &Workspace, physical: [u32; 2]) -> ExportPreview {
 }
 
 #[test]
+fn export_preview_and_png_apply_base_visibility() {
+    use crate::workspace::Action;
+    use slew_core::{Component, Kind, Point};
+    let mut m = Workspace::default();
+    let sink = slew_render::SceneSink::new(2.);
+    let capture = |m: &Workspace| {
+        let p = preview(m, [640, 400]);
+        assert_eq!(p.policy.base_visibility, m.editor.base_visibility);
+        let frame = p.frame().unwrap();
+        let ops = p.scene().record_into(&sink, frame, p.policy).unwrap();
+        let png = p
+            .scene()
+            .render(frame, p.policy, Default::default())
+            .unwrap()
+            .png()
+            .unwrap();
+        (ops, png)
+    };
+    let blank = capture(&m);
+    for kind in [Kind::Text, Kind::Frame, Kind::Callout] {
+        m.editor
+            .session
+            .circuit
+            .add_component(Component::new(kind, Point::new(60, 60)));
+        let (ops, png) = capture(&m);
+        assert_ne!(ops, blank.0);
+        assert_ne!(png, blank.1);
+        m.apply_action(Action::ToggleBaseVisibility(kind));
+        assert_eq!(capture(&m), blank);
+    }
+}
+
+#[test]
 fn resolution_drafts_are_bounded_before_proof_allocation() {
     let m = Workspace::default();
     let fonts = slew_render::text::Fonts::default();

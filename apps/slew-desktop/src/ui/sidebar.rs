@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 use super::*;
 use slew_app::workspace::LayoutTab;
-use slew_editor::{FileAction, editor::Tool, plugins, tf};
+use slew_editor::{BaseVisibility, FileAction, editor::Tool, plugins, tf};
 const HANDLE: f32 = 6.;
 
 pub(super) fn workspace(s: &State, t: Theme, width: f32, height: f32) -> El {
@@ -83,6 +83,7 @@ pub(super) fn workspace(s: &State, t: Theme, width: f32, height: f32) -> El {
     let v = &s.m.editor.simulation.view;
     let project_key = (
         s.m.version,
+        s.m.editor.base_visibility,
         s.generation,
         width.to_bits(),
         top.to_bits(),
@@ -372,13 +373,30 @@ fn project(s: &State, t: Theme, width: f32) -> El {
         if open {
             for k in tools {
                 let tool = Tool::Place(k);
-                p = p.child(entry(
+                let button = entry(
                     tr(k.name()),
                     format!("kind{}", k.name()),
                     Action::Tool(tool),
                     tool == s.m.editor.tool,
                     None,
-                ));
+                );
+                p = p.child(if BaseVisibility::is_base(k) {
+                    let visible = s.m.editor.base_visibility.shows(k);
+                    let name = tf!("Show {} on canvas", tr(k.name()));
+                    let toggle = checkbox(t, visible, &name).on_press(move |s: &mut State| {
+                        s.act(Action::ToggleBaseVisibility(k), [0.; 2])
+                    });
+                    row()
+                        .key(format!("baseRow{}", k.name()))
+                        .center_y()
+                        .gap(t.gap)
+                        .pr(INSET)
+                        .min_h(29.)
+                        .child(button.min_w(0.).grow(1.).shrink())
+                        .child(Hint::Text(name).attach(toggle, format!("show{}", k.name())))
+                } else {
+                    button
+                });
             }
         }
     }

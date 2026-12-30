@@ -43,6 +43,9 @@ impl<O: ProjectObserver> Editor<O> {
         let point = world.to_point();
         let mut underlay = None;
         for c in self.session.circuit.components.iter().rev() {
+            if !self.base_visibility.shows(c.kind) {
+                continue;
+            }
             if matches!(c.kind, Kind::Frame | Kind::Callout) {
                 if underlay.is_none() && self.annotation_hit(c, point, tolerance) {
                     underlay = Some(c.id);

@@ -3,7 +3,7 @@
 //! No font resources, runtime state or device handles are part of a display list.
 use crate::{Font, PointF, RectF, Rgba8, Vec2F};
 pub use slew_core::plugin::api::raster::Image as PluginRaster;
-use slew_core::{Facing, Id};
+use slew_core::{Facing, Id, Kind};
 use std::{cell::RefCell, sync::Arc};
 
 /// The viewport zoom is the reference zoom. Output density may differ from
@@ -45,8 +45,64 @@ pub enum StateProjection {
     Neutral,
 }
 
+/// Workbench-only visibility for the three tools in the Base group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BaseVisibility {
+    pub text: bool,
+    pub frame: bool,
+    pub callout: bool,
+}
+
+impl Default for BaseVisibility {
+    fn default() -> Self {
+        Self {
+            text: true,
+            frame: true,
+            callout: true,
+        }
+    }
+}
+
+impl BaseVisibility {
+    pub fn is_base(kind: Kind) -> bool {
+        matches!(kind, Kind::Text | Kind::Frame | Kind::Callout)
+    }
+
+    pub fn shows(self, kind: Kind) -> bool {
+        match kind {
+            Kind::Text => self.text,
+            Kind::Frame => self.frame,
+            Kind::Callout => self.callout,
+            _ => true,
+        }
+    }
+
+    pub fn set(&mut self, kind: Kind, visible: bool) {
+        match kind {
+            Kind::Text => self.text = visible,
+            Kind::Frame => self.frame = visible,
+            Kind::Callout => self.callout = visible,
+            _ => {}
+        }
+    }
+
+    pub fn toggle(&mut self, kind: Kind) -> bool {
+        self.set(kind, !self.shows(kind));
+        self.shows(kind)
+    }
+
+    pub(crate) fn intersect(self, other: Self) -> Self {
+        Self {
+            text: self.text && other.text,
+            frame: self.frame && other.frame,
+            callout: self.callout && other.callout,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderPolicy {
+    pub base_visibility: BaseVisibility,
     pub detail: DetailPolicy,
     pub background: BackgroundMode,
     pub state: StateProjection,
@@ -60,6 +116,7 @@ pub struct RenderPolicy {
 impl Default for RenderPolicy {
     fn default() -> Self {
         Self {
+            base_visibility: BaseVisibility::default(),
             detail: DetailPolicy::Full,
             background: BackgroundMode::Canvas,
             state: StateProjection::Captured,

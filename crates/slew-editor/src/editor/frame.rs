@@ -103,7 +103,9 @@ impl<O: ProjectObserver> Editor<O> {
         self.session
             .circuit
             .component(*self.session.selection.first()?)
-            .filter(|c| matches!(c.kind, Kind::Frame | Kind::Callout))
+            .filter(|c| {
+                matches!(c.kind, Kind::Frame | Kind::Callout) && self.base_visibility.shows(c.kind)
+            })
     }
 
     pub(crate) fn annotation_handle(
@@ -113,7 +115,12 @@ impl<O: ProjectObserver> Editor<O> {
         tolerance: f32,
     ) -> Option<(Id, Handle)> {
         if let Some(Gesture::ResizeAnnotation { id, handle, .. }) = self.gesture {
-            return Some((id, handle));
+            return self
+                .session
+                .circuit
+                .component(id)
+                .filter(|c| self.base_visibility.shows(c.kind))
+                .map(|_| (id, handle));
         }
         let c = self.selected_annotation()?;
         if c.kind == Kind::Callout {
@@ -151,6 +158,9 @@ impl<O: ProjectObserver> Editor<O> {
     }
 
     pub(super) fn annotation_hit(&self, c: &Component, point: PointF, tolerance: f32) -> bool {
+        if !self.base_visibility.shows(c.kind) {
+            return false;
+        }
         if c.kind == Kind::Callout {
             let badge = self.annotation_badge(c);
             return badge.is_some_and(|b| b.contains(point))
@@ -165,6 +175,9 @@ impl<O: ProjectObserver> Editor<O> {
     }
 
     pub(super) fn marquee_hits(&self, c: &Component, rect: RectF) -> bool {
+        if !self.base_visibility.shows(c.kind) {
+            return false;
+        }
         let r = bounds::bounds(c);
         if c.kind == Kind::Callout {
             let badge = self.annotation_badge(c);

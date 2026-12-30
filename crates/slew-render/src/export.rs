@@ -51,6 +51,7 @@ pub struct ExportScene {
     selection: Arc<BTreeSet<Id>>,
     simulation: SimulationView,
     display: EditorDisplay,
+    base_visibility: slew_editor::BaseVisibility,
     settings: Settings,
     appearance: Option<Arc<(Appearance, AppearanceEditor)>>,
 }
@@ -72,6 +73,7 @@ impl ExportScene {
             selection: Arc::new(editor.session.selection.clone()),
             simulation: editor.simulation.view.clone(),
             display: editor.display,
+            base_visibility: editor.base_visibility,
             settings,
             appearance: symbol,
         }
@@ -85,13 +87,17 @@ impl ExportScene {
             selection: self.selection.clone(),
             simulation: simulation.clone(),
             display: self.display,
+            base_visibility: self.base_visibility,
             settings: self.settings.clone(),
             appearance: self.appearance.clone(),
         }
     }
 
     pub fn matched(&self, reference_scale: f32) -> RenderPolicy {
-        RenderPolicy::matched(&self.settings, reference_scale)
+        RenderPolicy {
+            base_visibility: self.base_visibility,
+            ..RenderPolicy::matched(&self.settings, reference_scale)
+        }
     }
 
     fn draw(

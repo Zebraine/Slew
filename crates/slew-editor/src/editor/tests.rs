@@ -746,6 +746,91 @@ fn frame_border_and_badge_yield_to_pins_and_wires_and_marquee_skips_interior() {
 }
 
 #[test]
+fn base_visibility_filters_pointer_marquee_and_selection_until_placement() {
+    let mut flags = BaseVisibility::default();
+    assert!(flags.toggle(Kind::Pin));
+    assert!(!BaseVisibility::is_base(Kind::Pin));
+    for kind in [Kind::Text, Kind::Frame, Kind::Callout] {
+        assert!(!flags.toggle(kind));
+        assert!(flags.toggle(kind));
+        let mut e: Editor = Editor::default();
+        let c = Component::new(kind, Point::new(100, 100));
+        let point = if kind == Kind::Text {
+            bounds::bounds(&c).center()
+        } else {
+            bounds::pos(c.position)
+        };
+        let id = e.session.circuit.add_component(c);
+        let pin = e
+            .session
+            .circuit
+            .add_component(Component::new(Kind::Pin, Point::new(500, 500)));
+        e.sync_project();
+        let mut index = HoverIndex::default();
+        for visible in [true, false, true] {
+            e.set_base_visibility(kind, visible);
+            let c = e.session.circuit.component(id).unwrap();
+            assert_eq!(e.hit(point.to_vec(), 1.), visible.then_some(id));
+            assert_eq!(
+                index.pick(&e, point.to_vec(), 1.).body,
+                visible.then_some(id)
+            );
+            assert_eq!(
+                e.marquee_hits(c, RectF::from_center_size(point, Vec2F::splat(4.))),
+                visible
+            );
+            if kind != Kind::Text {
+                assert_eq!(e.annotation_hit(c, point, 1.), visible);
+            }
+            e.session.selection = BTreeSet::from([id]);
+            assert_eq!(
+                e.annotation_handle(Some(id), point.to_vec(), 1.).is_some(),
+                visible && kind != Kind::Text
+            );
+            e.select_all();
+            assert_eq!(e.session.selection.contains(&id), visible);
+            assert!(e.session.selection.contains(&pin));
+        }
+        e.set_base_visibility(kind, false);
+        assert_eq!(e.session.selection, BTreeSet::from([pin]));
+        assert!(!e.can_undo());
+        e.set_tool(Tool::Place(kind));
+        e.place(Point::new(250, 100));
+        assert!(e.base_visibility.shows(kind));
+        e.set_base_visibility(kind, false);
+        e.undo();
+        e.redo();
+        assert!(!e.base_visibility.shows(kind));
+        assert!(e.session.selection.is_empty());
+    }
+}
+
+#[test]
+fn hiding_a_resizing_annotation_restores_the_original_without_history() {
+    for kind in [Kind::Frame, Kind::Callout] {
+        let mut e: Editor = Editor::default();
+        let start = Point::new(100, 100);
+        let id = e.session.circuit.add_component(Component::new(kind, start));
+        e.session.selection.insert(id);
+        e.sync_project();
+        let revision = e.session.revision();
+        let original = e.session.circuit.clone();
+        let mut input = frame(1.);
+        drag(&mut input, start, Point::new(80, 90));
+        e.interact(&input, &[]);
+        assert!(matches!(e.gesture, Some(Gesture::ResizeAnnotation { .. })));
+        assert_ne!(e.session.circuit, original);
+        e.set_base_visibility(kind, false);
+        assert!(e.gesture.is_none() && e.session.selection.is_empty());
+        release(&mut input);
+        e.interact(&input, &[]);
+        assert_eq!(e.session.circuit, original);
+        assert_eq!(e.session.revision(), revision);
+        assert!(!e.can_undo());
+    }
+}
+
+#[test]
 fn frame_click_and_drag_place_one_snapped_annotation_per_undo() {
     let p = Point::new;
     let mut e: Editor = Editor::default();

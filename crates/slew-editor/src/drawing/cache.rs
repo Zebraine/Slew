@@ -113,6 +113,7 @@ pub struct CircuitCache {
     pub(super) visible_bodies: Vec<usize>,
     pub(super) visible_underlays: Vec<usize>,
     has_underlays: bool,
+    base_visibility: BaseVisibility,
     query_rect: Option<RectF>,
     pub(super) badges: Vec<RectF>,
     measured_zoom: Vec<f32>,
@@ -144,6 +145,14 @@ impl CircuitCache {
     pub fn working_generation(&self) -> u64 {
         self.generation
     }
+    pub(super) fn set_base_visibility(&mut self, visibility: BaseVisibility) {
+        if self.base_visibility != visibility {
+            self.base_visibility = visibility;
+            self.query_rect = None;
+            self.invalidate_bounds();
+            self.generation = self.generation.wrapping_add(1);
+        }
+    }
     pub(super) fn query(&mut self, world: RectF, circuit: &Circuit) {
         if self.query_rect == Some(world) {
             return;
@@ -153,9 +162,13 @@ impl CircuitCache {
         self.points.query(world, &mut self.visible_markers);
         self.bodies.query(world, &mut self.visible_bodies);
         self.visible_underlays.clear();
-        if self.has_underlays {
+        if self.has_underlays || !self.base_visibility.text {
             self.visible_bodies.retain(|&i| {
-                if matches!(circuit.components[i].kind, Kind::Frame | Kind::Callout) {
+                let kind = circuit.components[i].kind;
+                if !self.base_visibility.shows(kind) {
+                    return false;
+                }
+                if matches!(kind, Kind::Frame | Kind::Callout) {
                     self.visible_underlays.push(i);
                     false
                 } else {

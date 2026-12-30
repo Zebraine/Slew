@@ -14,7 +14,7 @@ pub struct SignalHover<'a> {
 /// editor's ordering (nearest terminal, topmost body, then topmost wire).
 #[derive(Default)]
 pub struct HoverIndex {
-    source: Option<(u64, Id)>,
+    source: Option<(u64, Id, crate::BaseVisibility)>,
     last: Option<(Vec2F, f32, HoverHit)>,
     extent: RectF,
     ports: Vec<(Point, Id, usize)>,
@@ -41,7 +41,11 @@ impl HoverIndex {
         tolerance: f32,
     ) -> HoverHit {
         let session = &editor.session;
-        let key = (session.circuit_revision(), session.context.active);
+        let key = (
+            session.circuit_revision(),
+            session.context.active,
+            editor.base_visibility,
+        );
         if self.source == Some(key)
             && let Some((point, t, hit)) = self.last
             && point == world
@@ -55,6 +59,9 @@ impl HoverIndex {
             self.bodies.clear();
             self.underlays.clear();
             for (i, c) in session.circuit.components.iter().enumerate() {
+                if !editor.base_visibility.shows(c.kind) {
+                    continue;
+                }
                 if matches!(c.kind, Kind::Frame | Kind::Callout) {
                     self.underlays.push(i);
                     continue;

@@ -1270,6 +1270,7 @@
     "Show connection markers": "显示连接标记",
     "Show grid": "显示网格",
     "Show origin marker": "显示原点标记",
+    "Show {} on canvas": "在画布上显示{}",
     "Show telemetry": "显示性能数据",
     "Show truth tables in circuit generation.": "在电路生成工具中显示真值表。",
     "Show wire values": "显示导线值",

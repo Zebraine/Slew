@@ -72,6 +72,7 @@ pub fn circuit(
         &empty
     };
     cache.synchronize(circuit, selection);
+    cache.set_base_visibility(p.policy.base_visibility);
     paint_circuit(p, canvas, circuit, selection, simulation, cache, display);
 }
 
@@ -95,6 +96,7 @@ pub fn editor_circuit(
         session.circuit_revision(),
         selection,
     );
+    cache.set_base_visibility(editor.base_visibility.intersect(p.policy.base_visibility));
     paint_circuit(
         p,
         canvas,

@@ -71,6 +71,7 @@ pub fn overlays_indexed(
     let accent = p.accent.base;
     if p.policy.include_selection
         && let Some(c) = editor.selected_annotation()
+        && p.policy.base_visibility.shows(c.kind)
     {
         let r = frame::rect(&canvas, c);
         let corners = [

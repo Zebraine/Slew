@@ -31,6 +31,7 @@ pub use geometry::{Camera, PointF, RectF, Vec2F};
 pub use i18n::Language;
 pub use input::{KeyEvent, KeyId, Modifiers, PointerButton, PointerEvent, PointerPhase};
 pub use plugins::{PluginImportTarget, PluginInputTarget};
+pub use scene::BaseVisibility;
 pub use settings::{
     CONFIG_VERSION, DefaultZoom, EditorDisplay, FileDialogMode, FileSettings, FontPreset,
     MaxFrameRate, RecoveryView, Settings, SnapshotState, TickHz, UiScale, WorkspaceSettings,

@@ -23,6 +23,7 @@ pub struct CanvasKey {
     generation: u64,
     model: u64,
     circuit: (Id, u64),
+    base_visibility: slew_editor::BaseVisibility,
     appearance: bool,
     snapshot: u64,
     slot: [f32; 4],
@@ -45,8 +46,21 @@ impl CanvasKey {
             };
         }
         compare!(
-            generation, model, circuit, appearance, snapshot, slot, scale, zoom, offset, pointer,
-            modifiers, down, panning, captured
+            generation,
+            model,
+            circuit,
+            base_visibility,
+            appearance,
+            snapshot,
+            slot,
+            scale,
+            zoom,
+            offset,
+            pointer,
+            modifiers,
+            down,
+            panning,
+            captured
         );
         changes
     }
@@ -63,6 +77,7 @@ impl CanvasKey {
         Self {
             generation: s.generation,
             model: s.m.version,
+            base_visibility: s.m.editor.base_visibility,
             circuit: (
                 s.m.editor.session.context.active,
                 s.m.editor.session.circuit_revision(),
@@ -135,7 +150,10 @@ impl LiveScene {
         let settings = s.m.display_settings();
         let editor = &s.m.editor;
         let input = s.pointer.sample(s.view.camera, s.view.rect);
-        let policy = RenderPolicy::matched(&settings, scale);
+        let policy = RenderPolicy {
+            base_visibility: editor.base_visibility,
+            ..RenderPolicy::matched(&settings, scale)
+        };
         let compact_scale = policy.detail.compact_scale(s.view.camera.zoom);
         self.bodies.get_mut().enable_retention(!s.art());
         with_language(settings.language, || {

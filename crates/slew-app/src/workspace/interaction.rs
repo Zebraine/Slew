@@ -152,6 +152,12 @@ impl WorkspaceState {
             Action::File(f) => m.file_actions.push(f),
             Action::Sim(s) => m.editor.simulation.actions.push(s),
             Action::Grid => m.settings.show_grid = !m.settings.show_grid,
+            Action::ToggleBaseVisibility(kind) => {
+                let visible = !m.editor.base_visibility.shows(kind);
+                m.editor.set_base_visibility(kind, visible);
+                // A display toggle never publishes an in-progress working copy.
+                return None;
+            }
             Action::Mode(art) => {
                 if ctx.appearance_mode != art {
                     m.commands().run_command(Command::ToggleAppearance)
@@ -230,6 +236,46 @@ impl WorkspaceState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn base_visibility_is_localized_workbench_state_only() {
+        use slew_core::{Component, Kind, Point, Project};
+        use slew_editor::{Language, i18n::with_language, tf};
+        let mut project = Project::default();
+        let circuit = &mut project.main_circuit_mut().circuit;
+        let kinds = [Kind::Text, Kind::Frame, Kind::Callout];
+        let ids = kinds.map(|kind| circuit.add_component(Component::new(kind, Point::ZERO)));
+        let mut m = WorkspaceState::new(project, Default::default());
+        let original = m.editor.session.project.clone();
+        let revision = m.editor.session.revision();
+        let geometry = m.editor.session.circuit_revision();
+        let settings = m.settings.clone();
+        for (kind, id) in kinds.into_iter().zip(ids) {
+            m.editor.select_all();
+            for visible in [false, true] {
+                m.apply_action(Action::ToggleBaseVisibility(kind));
+                assert_eq!(m.editor.base_visibility.shows(kind), visible);
+                assert_eq!(
+                    m.editor.session.selection,
+                    ids.into_iter().filter(|&other| other != id).collect()
+                );
+                assert_eq!(m.editor.session.project, original);
+                assert_eq!(m.editor.session.revision(), revision);
+                assert_eq!(m.editor.session.circuit_revision(), geometry);
+                assert_eq!(m.settings, settings);
+                assert!(!m.editor.can_undo() && !m.editor.can_redo());
+            }
+        }
+        for (language, expected) in [
+            (Language::English, "Show T on canvas"),
+            (Language::SimplifiedChinese, "在画布上显示T"),
+        ] {
+            assert_eq!(
+                with_language(language, || tf!("Show {} on canvas", "T")),
+                expected
+            );
+        }
+    }
+
     #[test]
     fn host_then_popup_then_modal_then_panel_own_key_dispatch() {
         assert_eq!(top_layer(true, true, true, true), Some(Layer::Host));

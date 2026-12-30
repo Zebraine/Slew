@@ -4,7 +4,7 @@ use crate::{
     inspector::{Number, Value},
     menus::{Item, Trigger},
 };
-use slew_core::Id;
+use slew_core::{Id, Kind};
 use slew_editor::{
     FileAction, Settings, SimulationAction, TickHz,
     appearance::{self, Target},
@@ -63,6 +63,7 @@ pub enum Action {
     Mode(bool),
     Delete,
     Tool(Tool),
+    ToggleBaseVisibility(Kind),
     Plugin(usize, usize),
     Invoke(Id, String),
     Artwork(appearance::Command),

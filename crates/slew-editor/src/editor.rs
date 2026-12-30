@@ -5,7 +5,7 @@ pub mod session;
 pub use history::History;
 pub use session::{Context, EditSession, Snapshot};
 
-use crate::{PointF, RectF, Vec2F, bounds, simulation::SimulationControls};
+use crate::{BaseVisibility, PointF, RectF, Vec2F, bounds, simulation::SimulationControls};
 use slew_core::{Circuit, Component, GRID, Gate, GateSize, Id, Kind, Point, Project};
 use std::collections::BTreeSet;
 
@@ -128,6 +128,7 @@ pub struct Editor<O: ProjectObserver = ()> {
     pub context_instance: Option<Id>,
     pub project_error: Option<String>,
     pub tool: Tool,
+    pub base_visibility: BaseVisibility,
     pub display: crate::settings::EditorDisplay,
     placement_defaults: crate::settings::PlacementDefaults,
     // The initial fallback template has never been selected from the catalogue.
@@ -166,6 +167,7 @@ impl<O: ProjectObserver> Editor<O> {
             context_instance: None,
             project_error: None,
             tool: Tool::Select,
+            base_visibility: BaseVisibility::default(),
             template: Component::new(Kind::Gate(Gate::And), Point::ZERO),
             memory_target: None,
             pla_target: None,
@@ -193,7 +195,7 @@ impl<O: ProjectObserver> Editor<O> {
     fn schematic_bounds(&self, include: impl Fn(Id) -> bool) -> RectF {
         let mut rect = RectF::EMPTY;
         for component in &self.session.circuit.components {
-            if include(component.id) {
+            if self.base_visibility.shows(component.kind) && include(component.id) {
                 rect = rect.union(bounds::bounds(component));
                 if matches!(component.kind, Kind::Frame | Kind::Callout)
                     && let Some((a, b)) = component.label_bounds()
@@ -223,6 +225,7 @@ impl<O: ProjectObserver> Editor<O> {
     fn restore(&mut self, state: Snapshot) {
         self.observer.advance(&self.session.project, &state.project);
         self.session.restore(state);
+        self.deselect_hidden();
         self.sync_project();
         self.revalidate_placement();
     }
@@ -451,9 +454,14 @@ impl<O: ProjectObserver> Editor<O> {
     }
     pub fn cancel_gesture(&mut self) {
         match self.gesture.take() {
+            Some(Gesture::ResizeAnnotation { before, .. }) => {
+                // Resizing only previews geometry. Cancelling it must leave the
+                // published revision and the running simulation untouched.
+                *self.session.circuit = before.circuit().clone();
+                self.session.selection = before.selection;
+            }
             Some(
                 Gesture::Move { before, .. }
-                | Gesture::ResizeAnnotation { before, .. }
                 | Gesture::Endpoint { before, .. }
                 | Gesture::Slider { before, .. },
             ) => self.restore(before),
@@ -601,7 +609,38 @@ impl<O: ProjectObserver> Editor<O> {
     pub fn select_all(&mut self) {
         self.cancel_gesture();
         self.session.selection = self.session.circuit.ids();
+        self.deselect_hidden();
         self.tool = Tool::Select;
+    }
+    fn deselect_hidden(&mut self) {
+        if self.base_visibility != BaseVisibility::default() {
+            for c in &self.session.circuit.components {
+                if !self.base_visibility.shows(c.kind) {
+                    self.session.selection.remove(&c.id);
+                    if let Some(Gesture::Box { previous, .. }) = &mut self.gesture {
+                        previous.remove(&c.id);
+                    }
+                }
+            }
+        }
+    }
+    pub fn set_base_visibility(&mut self, kind: Kind, visible: bool) {
+        if !BaseVisibility::is_base(kind) {
+            return;
+        }
+        self.base_visibility.set(kind, visible);
+        if !visible {
+            if let Some(Gesture::ResizeAnnotation { id, .. }) = self.gesture
+                && self
+                    .session
+                    .circuit
+                    .component(id)
+                    .is_some_and(|c| c.kind == kind)
+            {
+                self.cancel_gesture();
+            }
+            self.deselect_hidden();
+        }
     }
     fn selected_copy(&self) -> Circuit {
         let mut clip = self.session.circuit.clone();
@@ -738,6 +777,7 @@ impl<O: ProjectObserver> Editor<O> {
         self.commit_properties();
         let before = self.snapshot();
         let c = self.placement_at(at);
+        self.base_visibility.set(c.kind, true);
         self.focus_text = c.kind == Kind::Text;
         self.session.selection = BTreeSet::from([self.session.circuit.add_component(c)]);
         self.tool = Tool::Select;

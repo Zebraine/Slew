@@ -1322,6 +1322,67 @@ fn native_displays_project_all_digits_dots_and_ordered_bar_cells() {
 }
 
 #[test]
+fn base_visibility_invalidates_cached_bodies_underlays_and_handles() {
+    let sink = RecordingCanvasSink::default();
+    let p = painter(&sink);
+    let mut cache = CircuitCache::default();
+    let mut e: Editor = Editor::default();
+    let kinds = [Kind::Text, Kind::Frame, Kind::Callout];
+    let ids = kinds.map(|kind| {
+        let mut c = Component::new(kind, Point::new(100, 100));
+        c.label = kind.name().into();
+        e.session.circuit.add_component(c)
+    });
+    let input = CanvasInput {
+        camera: viewport().camera,
+        rect: viewport().rect,
+        ..Default::default()
+    };
+    editor_circuit(&p, &viewport(), &e, &mut cache);
+    let original = sink.take();
+    for (i, kind) in kinds.into_iter().enumerate() {
+        let generation = cache.working_generation();
+        e.set_base_visibility(kind, false);
+        // Even a stale selection must not leak outlines or handles.
+        e.session.selection.insert(ids[i]);
+        editor_circuit(&p, &viewport(), &e, &mut cache);
+        assert_ne!(generation, cache.working_generation());
+        let hidden = sink.take();
+        for (j, other) in kinds.into_iter().enumerate() {
+            assert_eq!(
+                hidden
+                    .iter()
+                    .any(|op| matches!(op, DrawOp::Text(t) if t.text == other.name())),
+                i != j
+            );
+            assert_eq!(cache.visual_bounds()[j].is_some(), i != j);
+        }
+        overlays(&p, &e, &input);
+        assert!(sink.take().is_empty());
+        let policy = RenderPolicy {
+            base_visibility: e.base_visibility,
+            ..Default::default()
+        };
+        circuit(
+            &painter(&sink).with_policy(policy, 1.),
+            &viewport(),
+            &e.session.circuit,
+            &e.session.selection,
+            &e.simulation.view,
+            &mut cache,
+            e.display,
+        );
+        assert_eq!(sink.take(), hidden);
+        e.set_base_visibility(kind, true);
+        overlays(&p, &e, &input);
+        assert_eq!(sink.take().len(), [0, 4, 2][i]);
+        e.session.selection.clear();
+        editor_circuit(&p, &viewport(), &e, &mut cache);
+        assert_eq!(sink.take(), original);
+    }
+}
+
+#[test]
 fn callout_without_visible_badge_uses_document_anchor() {
     let sink = RecordingCanvasSink::default();
     for label in ["", "Compact"] {

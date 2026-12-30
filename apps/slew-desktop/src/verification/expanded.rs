@@ -467,6 +467,94 @@ fn picker_preview_and_export() {
     w.close()
 }
 #[test]
+fn base_visibility_checkboxes_refresh_retained_canvas_without_selecting_tools() {
+    let mut circuit = slew_core::Circuit::default();
+    let items = [(Kind::Text, 60), (Kind::Frame, 300), (Kind::Callout, 540)];
+    for (kind, x) in items {
+        let mut c = Component::new(kind, Point::new(x, 140));
+        c.label = kind.name().into();
+        circuit.add_component(c);
+    }
+    let mut w = fixture("base-visibility", &Project::single("Base", circuit));
+    w.live_canvas();
+    w.rt.update(|s, _| {
+        s.m.settings.show_grid = false;
+        s.fit = false;
+        s.view.camera = slew_editor::Camera {
+            zoom: 1.,
+            offset: slew_editor::Vec2F::ZERO,
+        };
+    });
+    w.act(A::Tool(Tool::Place(Kind::Pin)));
+    w.click("components");
+    w.reveal_and_click("groupBase");
+    let project = w.rt.state.m.editor.session.project.clone();
+    let revision = w.rt.state.m.document_revision();
+    let ink = |w: &TestWindow| {
+        let pixels = w.pixels();
+        let [left, top] = w.rt.state.slot.map(|v| v.round() as u32);
+        items.map(|(_, x)| {
+            let region =
+                image::imageops::crop_imm(&pixels, left + x as u32 - 10, top + 100, 210, 190)
+                    .to_image();
+            region.pixels().any(|p| *p != region[(0, 0)])
+        })
+    };
+    assert_eq!(ink(&w), [true; 3]);
+    for (i, (kind, _)) in items.into_iter().enumerate() {
+        let key = format!("show{}", kind.name());
+        let toggle =
+            w.rt.elements()
+                .into_iter()
+                .find(|n| n.key.as_deref() == Some(&key))
+                .unwrap();
+        assert_eq!(toggle.role, "checkbox");
+        assert!(toggle.focusable && !toggle.disabled);
+        assert_eq!(
+            toggle.label.unwrap(),
+            format!("Show {} on canvas", kind.name())
+        );
+        for show in [false, true] {
+            w.reveal("sidebar", &key);
+            let (x, y) = w.rt.find(&key).unwrap();
+            w.rt.pointer_move(x, y);
+            w.rt.pointer_down(x, y);
+            assert!(w.rt.state.placement.is_none());
+            w.rt.pointer_up(x, y);
+            w.frame(None);
+            w.compare_cold(&key);
+            let mut expected = [true; 3];
+            expected[i] = show;
+            assert_eq!(ink(&w), expected);
+            let s = &w.rt.state;
+            assert_eq!(s.m.editor.base_visibility.shows(kind), show);
+            assert_eq!(s.m.editor.tool, Tool::Place(Kind::Pin));
+            assert!(s.placement.is_none() && !s.doc.dirty);
+            assert_eq!(s.m.editor.session.project, project);
+            assert_eq!(s.m.document_revision(), revision);
+            assert!(!s.m.editor.can_undo());
+        }
+    }
+    for (kind, _) in items {
+        w.reveal_and_click(&format!("kind{}", kind.name()));
+        assert_eq!(w.rt.state.m.editor.tool, Tool::Place(kind));
+    }
+    w.reveal_and_click("showCallout");
+    let (x, y) = w.rt.find("kindCallout").unwrap();
+    w.rt.pointer_down(x, y);
+    w.rt.pointer_move(900., 530.);
+    w.frame(None);
+    assert!(w.rt.presented("dragGhost").is_some());
+    w.rt.pointer_up(900., 530.);
+    w.frame(None);
+    let editor = &w.rt.state.m.editor;
+    assert!(editor.base_visibility.callout);
+    assert_eq!(editor.session.circuit.components.len(), 4);
+    assert_eq!(editor.session.circuit.components[3].kind, Kind::Callout);
+    w.close();
+}
+
+#[test]
 fn catalogue_and_prompts() {
     let mut w = TestWindow::new(0);
     let clipboard = rune::clipboard::memory();
