@@ -57,6 +57,8 @@
 
 # Published circuit examples.
 !/examples/
+!/examples/README.md
+!/examples/*.lrs
 !/examples/assets/
 !/examples/assets/**
 !/examples/library/
