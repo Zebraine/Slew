@@ -521,16 +521,21 @@ fn toolbar_catalogue_and_thumbnail_emit_their_own_scaled_strokes() {
     doc.add_wire(Point::ZERO, Point::new(100, 0)).unwrap();
     doc.add_component(Component::new(Kind::Pin, Point::ZERO));
     let thumb = thumbnails::Thumbnail::new(&doc);
-    let mut lines = thumb.lines(p.palette);
-    let Some(DrawOp::Line { stroke: wire, .. }) = lines.next() else {
+    let baseline: Vec<_> = thumb.lines(p.palette).collect();
+    let Some(DrawOp::Line { stroke: wire, .. }) = baseline.first() else {
         panic!("missing wire")
     };
     assert_eq!(wire.color, p.palette.border_strong);
-    let Some(DrawOp::Line { stroke: body, .. }) = lines.next() else {
+    let Some(DrawOp::Line { stroke: body, .. }) = baseline.get(1) else {
         panic!("missing pin")
     };
     assert_eq!(body.color, p.palette.muted);
     assert!(body.width > wire.width);
+    let mut frame = Component::new(Kind::Frame, Point::new(-500, -400));
+    frame.label = "Section".into();
+    doc.add_component(frame);
+    let with_frame: Vec<_> = thumbnails::Thumbnail::new(&doc).lines(p.palette).collect();
+    assert_eq!(with_frame, baseline);
 }
 
 fn markers(c: &Circuit) -> Vec<(Point, Option<Id>)> {
