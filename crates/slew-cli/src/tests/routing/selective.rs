@@ -330,3 +330,25 @@ fn malformed_selections_and_blocked_reroutes_roll_back_the_whole_patch() {
         assert_eq!(b.snapshot(), original);
     }
 }
+
+#[test]
+fn branch_permutations_are_explicit_and_preserve_the_routed_signal() {
+    let mut b = Board::new();
+    b.patch(json!([
+        {"op":"add_component","circuit":1,"kind":"Splitter","position":[0,0],"properties":{"input_bits":3,"fanout":2}},
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[200,-20],"properties":{"output":true,"bits":2,"facing":"west"}},
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[200,60],"properties":{"output":true,"facing":"west"}},
+        {"op":"route_nets","circuit":1,"nets":[
+            {"endpoints":[{"id":1,"port":1},{"id":2,"port":0}]},
+            {"endpoints":[{"id":1,"port":2},{"id":3,"port":0}]}]}
+    ]),false).unwrap();
+    let op = |perm: Value| json!({"op":"reroute_nets","circuit":1,"moves":[{"target":{"id":1},"position":[0,0],"appearance":"right","branch_permutation":perm}]});
+    let before = b.snapshot();
+    assert!(b.patch(json!([op(json!([0, 0]))]), false).is_err());
+    assert_eq!(b.snapshot(), before);
+    let result = plan_and_commit(&mut b, op(json!([1, 0])));
+    let split = &result["changes"][0]["moved_components"][0];
+    assert_eq!(split["mapping"], json!([1, 1, 0]));
+    assert_eq!(split["ports"][2]["bits"], 2);
+    assert_eq!(result["check"]["ok"], true);
+}

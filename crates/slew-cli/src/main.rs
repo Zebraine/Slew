@@ -78,7 +78,17 @@ fn inspect(service: &mut Service, args: &ArgMatches) -> Result<Value> {
                 fields["session"] = open(service, project.clone())?.into();
                 fields["circuit"] = json!(circuit(args, "circuit"));
             }
-            service.call(Request::from_arguments("component_geometry", fields)?)
+            let method = if args.get_flag("variants") {
+                for key in ["peers", "locks"] {
+                    if let Some(arg) = args.get_one::<String>(key) {
+                        fields[key] = io::parse_json(arg.as_bytes()).map_err(Error::invalid)?;
+                    }
+                }
+                "geometry_variants"
+            } else {
+                "component_geometry"
+            };
+            service.call(Request::from_arguments(method, fields)?)
         }
         _ => {
             let session = open(service, path(args, "FILE"))?;

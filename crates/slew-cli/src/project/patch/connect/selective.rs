@@ -117,6 +117,30 @@ struct Move {
         skip_serializing_if = "Option::is_none"
     )]
     facing: Option<Facing>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    appearance: Option<slew_core::SplitAppearance>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    label_facing: Option<Facing>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    top_right: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    branch_permutation: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -422,6 +446,42 @@ impl Reroute {
                 }
                 part.facing = facing;
             }
+            let mut properties = serde_json::Map::new();
+            for (key, value) in [
+                ("appearance", json!(entry.appearance)),
+                ("label_facing", json!(entry.label_facing)),
+                ("top_right", json!(entry.top_right)),
+            ] {
+                if !value.is_null() {
+                    properties.insert(key.into(), value);
+                }
+            }
+            if !properties.is_empty() {
+                edit::apply(&mut part, &properties)?;
+            }
+            if let Some(perm) = &entry.branch_permutation {
+                let count = part.splitter.fanout;
+                if part.kind != Kind::Splitter
+                    || perm.len() != usize::from(count)
+                    || !perm
+                        .iter()
+                        .copied()
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .eq(0..count)
+                {
+                    return Err(field_error(
+                        &format!("moves[{i}].branch_permutation"),
+                        "Supply the new zero-based index of every Splitter branch exactly once.",
+                    ));
+                }
+                for bit in part.splitter.mapping[..usize::from(part.bits)]
+                    .iter_mut()
+                    .flatten()
+                {
+                    *bit = perm[usize::from(*bit)];
+                }
+            }
             // Every reference sees the same original sheet. Self attachments
             // use the new facing, even when two components exchange places.
             let mut axes = Axes::new(project, owner, aliases);
@@ -434,6 +494,7 @@ impl Reroute {
             let mut item = json!({"id":id, "circuit":owner, "agent_id":AgentIdKind::Component.encode(c.agent_ids.items[&id]),
                 "previous_position":point(old.position),"previous_facing":old.facing,
                 "position":point(part.position),"facing":part.facing});
+            geometry::orientation(&part, &mut item);
             axes.record(&mut item);
             geometry::placed(&part, &mut item);
             placements.push((part, item));
@@ -484,7 +545,7 @@ impl Reroute {
         change: &mut Change,
         previous: &mut [Change],
     ) -> Result<bool> {
-        let snapshot = self.selection.capture(
+        let mut snapshot = self.selection.capture(
             &self.scope,
             project,
             aliases,
@@ -503,7 +564,40 @@ impl Reroute {
         let mut pin_edit = false;
         for (i, (part, item)) in placements.into_iter().enumerate() {
             let old = c.components.iter_mut().find(|p| p.id == part.id).unwrap();
+            // Overrides and affected_nets refer to the original topology.
+            // Move both the bit groups and their captured contacts together.
+            if let Some(perm) = &self.moves.as_ref().unwrap()[i].branch_permutation {
+                let nets: Vec<_> = (1..=perm.len())
+                    .map(|p| snapshot.ports[&(part.id, p)])
+                    .collect();
+                for (new, net) in perm.iter().zip(nets) {
+                    snapshot.ports.insert((part.id, usize::from(*new) + 1), net);
+                }
+                for net in snapshot.nets.values_mut() {
+                    for ep in &mut net.endpoints {
+                        if let (Target::Id(id), Port::Index(port)) = (&ep.target, &mut ep.port)
+                            && *id == part.id
+                            && *port > 0
+                        {
+                            *port = u64::from(perm[*port as usize - 1]) + 1;
+                        }
+                    }
+                }
+            }
             for (field, changed) in [
+                (
+                    "appearance",
+                    old.splitter.appearance != part.splitter.appearance,
+                ),
+                (
+                    "branch_permutation",
+                    old.splitter.mapping != part.splitter.mapping,
+                ),
+                (
+                    "label_facing",
+                    old.label_facing != part.label_facing || old.label_center != part.label_center,
+                ),
+                ("top_right", old.plexing.top_right != part.plexing.top_right),
                 ("position", old.position != part.position),
                 ("facing", old.facing != part.facing),
                 ("ports", old.ports() != part.ports()),

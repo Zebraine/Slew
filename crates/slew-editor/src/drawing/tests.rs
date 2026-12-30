@@ -1077,16 +1077,22 @@ fn static_splitter_ranges_follow_sparse_port_identity_and_scene_anchors() {
         component(&painter(&sink), &viewport(), &c, false, false, None, None);
         let scene = sink.take();
         let labels = static_labels(&c, &sink);
-        assert_eq!(labels.len(), 3);
+        let vertical = matches!(facing, Facing::North | Facing::South);
+        assert_eq!(labels.len(), if vertical { 6 } else { 3 });
         for (i, text) in ["0:0-1,4", "1:—", "2:3,5"].into_iter().enumerate() {
             let label = &labels[i];
             assert_eq!(label.op.text, text);
-            assert_eq!(label.estimated_bounds().bottom(), label.op.anchor.y);
+            if vertical {
+                assert_eq!(labels[i + 3].op.text, i.to_string());
+                assert_eq!(labels[i + 3].port_index(), Some(i + 1));
+                assert!(
+                    c.ports()
+                        .iter()
+                        .all(|p| (p.x as f32) < label.estimated_bounds().left())
+                );
+            }
             assert_eq!(label.port_index(), Some(i + 1));
-            assert_eq!(
-                label.op.anchor,
-                viewport().screen(c.ports()[i + 1] + facing.transform(Point::new(3, 0)))
-            );
+
             assert!(scene.iter().any(
                 |op| matches!(op,DrawOp::Text(t) if t.text==text && t.anchor==label.op.anchor)
             ));

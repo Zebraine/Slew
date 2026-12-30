@@ -816,9 +816,10 @@ fn body_graphics(
                 ],
                 Stroke::new(3.5, color),
             );
-            for (branch, port) in ports.iter().skip(1).enumerate() {
+            for port in &ports[1..] {
                 p.line_segment([at(10.0, port.y as f32), at(20.0, port.y as f32)], stroke);
-                let caption = static_text::branch_caption(canvas, c, color, branch, port.y);
+            }
+            for caption in static_text::splitter_labels(canvas, c, color, &ports) {
                 p.add(DrawOp::Text(caption.op));
             }
         }

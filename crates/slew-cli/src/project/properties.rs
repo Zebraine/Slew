@@ -71,6 +71,11 @@ pub(super) fn fields(kind: Kind) -> Vec<(&'static str, Rule)> {
             ("input_bits", WIDTH),
             ("fanout", WIDTH),
             ("mapping", Rule::Mapping),
+            (
+                "appearance",
+                Rule::Enum(|| vec!["left", "right", "center", "legacy"]),
+            ),
+            ("bit_order", Rule::Enum(|| vec!["ascending", "descending"])),
         ]),
         _ => {
             let extra = super::builtins::fields(kind);
@@ -112,6 +117,10 @@ pub(super) fn fields(kind: Kind) -> Vec<(&'static str, Rule)> {
 pub(super) fn property_schema(kind: Kind, fields: &[(&'static str, Rule)]) -> Value {
     let mut schema = schema::object(fields.iter().copied());
     match kind {
+        Kind::Splitter => {
+            schema["bit_order"]["description"] =
+                "Redistribute all input bits. Mutually exclusive with mapping.".into();
+        }
         Kind::Frame => {
             schema["fill_alpha"]["description"] =
                 "Fill opacity byte multiplied by color alpha. Zero leaves the outline and title."
@@ -195,6 +204,13 @@ pub(super) fn describe(c: &Component, data: &mut Value) {
         Kind::Splitter => {
             data["input_bits"] = c.bits.into();
             data["fanout"] = c.splitter.fanout.into();
+            data["appearance"] = json!(c.splitter.appearance);
+            data["bit_order"] = if c.splitter.descending {
+                "descending"
+            } else {
+                "ascending"
+            }
+            .into();
             data["mapping"] = json!(c.splitter.mapping[..usize::from(c.bits)]);
         }
         Kind::Constant => data["constant"] = c.constant.into(),

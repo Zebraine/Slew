@@ -68,37 +68,90 @@ pub(super) fn viewport() -> Viewport {
     }
 }
 
-pub(super) fn branch_caption(
+/// Branch identity is independent of the physical order of rotated ports.
+/// Range strings cannot fit a 10-unit vertical escape pitch. Number the
+/// spaces between stubs and put the key beyond both the bus and the branches.
+pub(super) fn splitter_labels(
     canvas: &Viewport,
     c: &Component,
     color: Rgba8,
-    branch: usize,
-    y: i32,
-) -> StaticText {
-    let bits = c.splitter.branch_bits(c.bits, branch as u8);
-    let text = bits
-        .chunk_by(|a, b| *b == *a + 1)
-        .map(|range| {
-            if range.len() == 1 {
-                range[0].to_string()
-            } else {
-                format!("{}-{}", range[0], range[range.len() - 1])
+    ports: &[Point],
+) -> Vec<StaticText> {
+    let vertical = matches!(c.facing, Facing::North | Facing::South);
+    let right = ports
+        .iter()
+        .map(|p| c.facing.transform(*p).x)
+        .max()
+        .unwrap_or(0);
+    let mut labels = Vec::with_capacity(ports.len() * if vertical { 2 } else { 1 });
+    for (branch, port) in ports[1..].iter().enumerate() {
+        let (anchor, align) = match c.facing {
+            Facing::North | Facing::South => {
+                let row = if c.facing == Facing::North {
+                    branch as i32
+                } else {
+                    branch as i32 + 2 - ports.len() as i32
+                };
+                let start = if c.facing == Facing::North { -15 } else { 15 };
+                (
+                    canvas.screen(c.position + Point::new(right + 10, start + 11 * row)),
+                    Align::LeftCenter,
+                )
             }
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    StaticText {
-        kind: "branch_caption",
-        branch_index: Some(branch),
-        clip: None,
-        op: TextOp::new(
-            canvas.screen_vec(local(c, vec2(23., y as f32))),
-            Align::LeftBottom,
-            format!("{branch}:{}", if text.is_empty() { "—" } else { &text }),
-            Font::proportional(8. * canvas.camera.zoom),
-            color,
-        ),
+            Facing::East => (
+                canvas.screen_vec(local(c, vec2(23., port.y as f32))),
+                Align::LeftBottom,
+            ),
+            Facing::West => (
+                canvas.screen_vec(local(c, vec2(23., port.y as f32 + 5.))),
+                Align::RightCenter,
+            ),
+        };
+        let bits = c.splitter.branch_bits(c.bits, branch as u8);
+        let text = bits
+            .chunk_by(|a, b| *b == *a + 1)
+            .map(|range| {
+                if range.len() == 1 {
+                    range[0].to_string()
+                } else {
+                    format!("{}-{}", range[0], range[range.len() - 1])
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        labels.push(StaticText {
+            kind: "branch_caption",
+            branch_index: Some(branch),
+            clip: None,
+            op: TextOp::new(
+                anchor,
+                align,
+                format!("{branch}:{}", if text.is_empty() { "—" } else { &text }),
+                Font::proportional(8. * canvas.camera.zoom),
+                color,
+            ),
+        });
     }
+    if vertical {
+        for (branch, port) in ports[1..].iter().enumerate() {
+            let x = c.facing.transform(*port).x + 5;
+            let y = if c.facing == Facing::North { -15 } else { 15 };
+            let size = if branch < 10 { 7. } else { 6. };
+            labels.push(StaticText {
+                kind: "branch_index",
+                branch_index: Some(branch),
+                clip: None,
+                op: TextOp::new(
+                    canvas.screen(c.position + Point::new(x, y)),
+                    Align::Center,
+                    branch.to_string(),
+                    Font::proportional(size * canvas.camera.zoom),
+                    color,
+                ),
+            });
+        }
+    }
+    labels
 }
 
 /// Collect the same operations as the editor. The sink is used for artwork
@@ -122,13 +175,7 @@ pub fn static_labels(c: &Component, metrics: &dyn CanvasSink) -> Vec<StaticText>
     let color = Rgba8::new(r, g, b, c.color_alpha);
     match c.kind {
         Kind::Splitter => {
-            labels.extend(
-                c.local_ports()
-                    .iter()
-                    .skip(1)
-                    .enumerate()
-                    .map(|(branch, p)| branch_caption(&canvas, c, color, branch, p.y)),
-            );
+            labels.extend(splitter_labels(&canvas, c, color, &c.local_ports()));
         }
         Kind::Plugin | Kind::Subcircuit(_) => {
             // Record only the body so document labels cannot be counted twice.

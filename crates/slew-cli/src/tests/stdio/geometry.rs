@@ -782,3 +782,93 @@ fn compact_catalog_filters_kinds_and_describes_actual_port_variants() {
         "invalid_argument"
     );
 }
+
+#[test]
+fn splitter_orientation_variants_preserve_bit_identity_and_measure_legend() {
+    let mut cli = Client::start(&["serve"]);
+    for (fanout, bits) in [(3, 7), (8, 32)] {
+        let mapping = (0..bits)
+            .map(|i| (i != 1).then_some(i % fanout))
+            .collect::<Vec<_>>();
+        let props = json!({"input_bits":bits,"fanout":fanout,"mapping":mapping});
+        let variants=cli.data("geometry_variants",json!({"kind":"Splitter","properties":props,"labels":"measured","peers":[{"port":0,"target":[-50,0]},{"port":1,"target":[100,0]}]}));
+        let list = variants["variants"].as_array().unwrap();
+        assert_eq!(list.len(), 16);
+        for facing in ["east", "west", "north", "south"] {
+            for appearance in ["left", "right", "center", "legacy"] {
+                let g = list
+                    .iter()
+                    .find(|v| v["facing"] == facing && v["appearance"] == appearance)
+                    .unwrap();
+                assert_eq!(g["mapping"], json!(mapping));
+                assert_eq!(
+                    g["captions"].as_array().unwrap().len(),
+                    if matches!(facing, "north" | "south") {
+                        2 * fanout
+                    } else {
+                        fanout
+                    }
+                );
+                assert!(g["peer_distance"].is_number() && g["ordering_inversions"].is_number());
+                for (i, port) in g["ports"].as_array().unwrap().iter().enumerate().skip(1) {
+                    let source = (0..bits)
+                        .filter(|&b| mapping[b] == Some(i - 1))
+                        .collect::<Vec<_>>();
+                    assert_eq!(port["source_bits"], json!(source));
+                    assert_eq!(port["bits"], source.len());
+                    assert_eq!(port["side"], facing);
+                }
+                for caption in g["captions"].as_array().unwrap() {
+                    assert!(caption["ink_bounds"].is_array());
+                }
+            }
+        }
+    }
+    let session = cli.data("project_create", json!({"path":"split.lrs"}))["session_id"].clone();
+    let patch = |op: Value| json!({"session":session,"ops":[op]});
+    cli.data("project_patch",patch(json!({"op":"add_component","circuit":1,"kind":"Splitter","position":[100,100],"properties":{"input_bits":7,"fanout":3,"bit_order":"descending"}})));
+    for props in [
+        json!({"appearance":"right","facing":"north"}),
+        json!({"appearance":"legacy","facing":"west"}),
+    ] {
+        cli.data(
+            "project_patch",
+            patch(json!({"op":"update_component","id":1,"properties":props})),
+        );
+        let snap = cli.data("project_snapshot", json!({"session":session}));
+        let c = &snap["circuits"][0]["components"][0];
+        assert_eq!(c["mapping"], json!([2, 2, 1, 1, 0, 0, 0]));
+        assert_eq!(c["bit_order"], "descending");
+        assert_eq!(c["appearance"], props["appearance"]);
+    }
+    assert_eq!(
+        tool_error(&cli.tool(
+            MEASURE,
+            json!({"kind":"Splitter","properties":{"bit_order":"ascending","mapping":[0,1,2,3]}})
+        ))["code"],
+        "invalid_property"
+    );
+    let pin = cli.data(
+        "geometry_variants",
+        json!({"kind":"Pin","locks":["facing"]}),
+    );
+    assert_eq!(
+        pin["variants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v["label_opposite_escape"] == true)
+            .count(),
+        1
+    );
+    let mux = cli.data("geometry_variants", json!({"kind":"Multiplexer"}));
+    let list = mux["variants"].as_array().unwrap();
+    assert!(list.iter().any(|v| v["top_right"] == true));
+    for g in list {
+        for (i, port) in g["ports"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(port["name"], list[0]["ports"][i]["name"]);
+            assert_eq!(port["bits"], list[0]["ports"][i]["bits"]);
+        }
+    }
+    cli.finish();
+}

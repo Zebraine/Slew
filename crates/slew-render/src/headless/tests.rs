@@ -346,7 +346,7 @@ fn static_labels_follow_full_detail_hex_rows_and_frame_pills_without_replay() {
         splitter.splitter.fanout = 8;
         splitter.splitter.distribute(32, false);
         let labels = sink.measure_static_labels(&splitter, &mut fonts).unwrap();
-        assert_eq!(labels.len(), 8);
+        assert_eq!(labels.len(), if facing == Facing::North { 16 } else { 8 });
         assert!(sink.take().is_empty());
         drawing::component(&painter, &view, &splitter, false, false, None, None);
         let scene = sink.take();
@@ -357,11 +357,20 @@ fn static_labels_follow_full_detail_hex_rows_and_frame_pills_without_replay() {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        assert_eq!(actual.len(), 8);
+        assert_eq!(actual.len(), labels.len());
         for (i, (entry, op)) in labels.iter().zip(actual).enumerate() {
+            let marker = i >= 8;
+            let i = i % 8;
             assert_eq!(entry.label.branch_index, Some(i));
             assert_eq!(entry.label.port_index(), Some(i + 1));
-            assert_eq!(entry.label.op.text, format!("{i}:{}-{}", 4 * i, 4 * i + 3));
+            assert_eq!(
+                entry.label.op.text,
+                if marker {
+                    i.to_string()
+                } else {
+                    format!("{i}:{}-{}", 4 * i, 4 * i + 3)
+                }
+            );
             assert_eq!(entry.label.op.anchor, op.anchor);
             assert_eq!(entry.bounds, sink.measure(op).ink);
         }

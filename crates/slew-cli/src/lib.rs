@@ -180,6 +180,7 @@ pub enum Request {
         compact: bool,
     },
     ComponentGeometry(project::geometry::GeometryRequest),
+    GeometryVariants(project::geometry::Variants),
     LibraryCatalog {
         session: Option<String>,
         kind: Option<LibraryKind>,
@@ -448,6 +449,7 @@ impl Request {
             | Self::ProjectExportBundle { session, .. } => Some(session),
             Self::BundleInspect { .. } | Self::BundleImport(_) => None,
             Self::ComponentGeometry(request) => request.session(),
+            Self::GeometryVariants(request) => request.component.session(),
             Self::SimulationTruthTable(request) => Some(&request.session),
             Self::CircuitEquivalence(request) => Some(&request.session),
             Self::SimulationBatch(batch) => Some(&batch.session),
@@ -647,6 +649,7 @@ impl Service {
     pub fn call(&mut self, request: Request) -> Result<Value> {
         match request {
             Request::ComponentGeometry(request) => request.measure(self),
+            Request::GeometryVariants(request) => request.measure(self),
             Request::LibraryCatalog { session, kind } => {
                 self.library_catalog(session.as_deref(), kind)
             }

@@ -506,6 +506,11 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
                 if edit && value["op"] == "connect_ports" && matches!(key.as_str(), "from" | "to") {
                     named(item, &child)?;
                 }
+                if edit && field == "move" && key == "appearance" {
+                    slew_core::SplitAppearance::deserialize(item)
+                        .map_err(|e| invalid(&child, e))?;
+                    continue;
+                }
                 // Map keys in these bags belong to users and plugins.
                 if matches!(field, "properties" | "fixed_inputs" | "vectors" | "pin_map") {
                     if field == "properties" && key == "mapping" && item.is_array() {

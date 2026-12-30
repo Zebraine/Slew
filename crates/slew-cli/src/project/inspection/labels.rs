@@ -77,6 +77,25 @@ impl Geometry {
         Ok(items)
     }
 
+    pub(crate) fn captions(&self, component: &Component) -> Result<Vec<Value>> {
+        let mut circuit = Circuit::default();
+        circuit.components.push(component.clone());
+        let mut captions = self
+            .scoped_layout(&circuit, TextScope::Static)?
+            .items
+            .into_iter()
+            .filter(|item| item.branch.is_some() || item.label.kind == "frame_badge")
+            .map(|item| item.owner())
+            .collect::<Vec<_>>();
+        captions.sort_by_key(|item| {
+            (
+                item["port_index"].as_u64(),
+                item["object_kind"] == "branch_index",
+            )
+        });
+        Ok(captions)
+    }
+
     pub(crate) fn route_labels(
         &self,
         c: &Circuit,
@@ -287,6 +306,7 @@ impl Geometry {
                 "width_caption",
                 "frame_badge",
                 "branch_caption",
+                "branch_index",
                 "interface_text",
                 "plugin_text"
             ]);

@@ -417,18 +417,14 @@ impl<'a> Solver<'a> {
         let r = &self.rules.0[&id];
         let policy = &self.cfg.single_fanout;
         let consumer = self.parts[&target.0];
-        let (a, b) = consumer.grid_bounds();
         let pin = consumer.ports()[target.1];
         let anchor = self.placements[&target.0].position + (pin - consumer.position);
-        let (_, direction) = [
-            (pin.x - a.x, Facing::East),
-            (b.x - pin.x, Facing::West),
-            (pin.y - a.y, Facing::South),
-            (b.y - pin.y, Facing::North),
-        ]
-        .into_iter()
-        .min_by_key(|&(distance, _)| distance)
-        .unwrap();
+        // The electrical role resolves ties at corners in the rotated frame.
+        let direction = consumer
+            .port_side(target.1)
+            .expect("validated layout port")
+            .next()
+            .next();
         let mut part = source.clone();
         if policy.rotate && !r.facing {
             part.facing = if source.kind == Kind::Constant {

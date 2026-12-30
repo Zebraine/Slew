@@ -552,13 +552,19 @@ fn saved_hex_caption_findings_match_unit_scene_and_specific_branch_nets() {
                 .collect::<Vec<_>>();
             let mut expected = BTreeSet::new();
             let mut boxes = vec![];
-            for i in 0..8 {
+            for (i, kind) in (0..8).map(|i| (i, "branch_caption")).chain(
+                (0..8)
+                    .filter(|_| c.facing == slew_core::Facing::North)
+                    .map(|i| (i, "branch_index")),
+            ) {
                 let find = |l: &Value| {
                     l["labels"]["items"]
                         .as_array()
                         .unwrap()
                         .iter()
-                        .find(|t| t["id"] == c.id && t["branch_index"] == i)
+                        .find(|t| {
+                            t["id"] == c.id && t["branch_index"] == i && t["object_kind"] == kind
+                        })
                         .unwrap()
                         .clone()
                 };
@@ -638,6 +644,10 @@ fn saved_hex_caption_findings_match_unit_scene_and_specific_branch_nets() {
                 })
                 .count();
             assert_eq!(count, overlaps);
+            assert_eq!(overlaps, 0);
+            if c.facing == slew_core::Facing::North {
+                assert!(actual.is_empty(), "{actual:?}");
+            }
             eprintln!(
                 "{name} splitter {} {:?} scene hits {} overlaps {overlaps}",
                 c.id,

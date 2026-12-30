@@ -120,6 +120,11 @@ pub(super) fn apply(c: &mut Component, properties: &Map<String, Value>) -> Resul
             }
             "xor_odd" => c.gate_options.xor_odd = decode(key, v)?,
             "fanout" => c.splitter.fanout = decode(key, v)?,
+            "appearance" => c.splitter.appearance = decode(key, v)?,
+            "bit_order" => {
+                c.splitter.descending =
+                    choice(key, v, [(true, "descending"), (false, "ascending")])?
+            }
             // Both depend on final dimensions, independent of JSON key order.
             "negation_mask" | "mapping" | "contents" => {}
             _ => unreachable!("writable property without an editor"),
@@ -152,6 +157,9 @@ pub(super) fn apply(c: &mut Component, properties: &Map<String, Value>) -> Resul
     }
     if c.kind == Kind::Splitter {
         if let Some(v) = properties.get("mapping") {
+            if properties.contains_key("bit_order") {
+                return Err(invalid("Specify mapping or bit_order, never both."));
+            }
             let map: Vec<Option<u8>> = decode("mapping", v)?;
             if map.len() != usize::from(c.bits)
                 || map.iter().flatten().any(|&n| n >= c.splitter.fanout)
@@ -162,7 +170,7 @@ pub(super) fn apply(c: &mut Component, properties: &Map<String, Value>) -> Resul
             }
             c.splitter.mapping.fill(None);
             c.splitter.mapping[..map.len()].copy_from_slice(&map);
-        } else if old_split != (c.bits, c.splitter.fanout) {
+        } else if properties.contains_key("bit_order") || old_split != (c.bits, c.splitter.fanout) {
             c.splitter.distribute(c.bits, c.splitter.descending);
         }
     }

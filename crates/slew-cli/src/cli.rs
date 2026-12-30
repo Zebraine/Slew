@@ -111,6 +111,7 @@ pub fn run(
                             | Request::SettingsGet { .. }
                             | Request::ComponentCatalog { .. }
                             | Request::ComponentGeometry(_)
+                            | Request::GeometryVariants(_)
                             | Request::PluginCatalog { .. }
                     )
                 {
