@@ -6,7 +6,7 @@ Current features are documented in [README.md](README.md). Checks, branching, co
 
 - Logisim-ITA v2.16.2.2 is a historical behavioral source. Run black-box comparisons against it only when needed to diagnose legacy `.circ` defects. New features are implemented independently from project specifications and acceptance cases without running, screenshotting or replicating ITA.
 - New features and performance benchmarks target native `.lrs` only. Legacy `.circ` support is frozen: continue maintaining read/write, explicit export, conversion and recovery for existing user projects, and keep compatibility regression tests.
-- Examples and release archives use `.lrs`. Keep only the ten archived legacy course projects under `examples/course/circ/`; other XML regression cases use inline data or temporary files.
+- Keep runnable native projects in `examples/*.lrs`, shared libraries in `examples/library/`, program data in `examples/assets/` and Python SDK builders in `examples/scripts/`. Release packages follow the same layout. Use inline XML or temporary files for legacy regression tests.
 - Never read reference source code or patches, never decompile or inspect JAR internal classes, and never assume compatibility behavior from external docs, third-party ports or model memory.
 - Keep unknowns explicit when evidence is missing, and record any accidental exposure to reference implementation details honestly. Read the [architecture decisions](docs/adr/README.md), relevant specifications in `docs/architecture/` when present and local materials first. `experiments/` and `specs/` store untracked experiment notes and drafts that do not participate in builds.
 - UI styling may be modernized while region layout follows the project layout specification. Close test windows and clean up background test processes spawned for the current run once verification finishes.
@@ -29,7 +29,7 @@ Current features are documented in [README.md](README.md). Checks, branching, co
 
 - Imports containing unsupported content must report omissions, protect the original file and save only implemented features. Unknown appearances, invalid port bindings or unsupported interface pins must never silently fall back to default port coordinates.
 - `.circ` libraries are imported as whole editable snapshots with isolated namespaces, remapped IDs and preserved port bindings; validate completeness and budgets first, reject the whole library on any omission, and restore the pre-import project with one undo.
-- Native `.lrs` saves use v1 for public local circuits with no circuit sources and v2 otherwise. Refuse lossy XML export. Embed read-only snapshots with hidden transitive helpers. Match upstream circuit and Pin agent IDs, preview parent contacts before updates and keep update and detach undoable.
+- Native `.lrs` saves use v3 for Frame annotations. Without Frames, use v1 for public local circuits with no circuit sources and v2 otherwise. Refuse lossy XML export. Embed read-only snapshots with hidden transitive helpers. Match upstream circuit and Pin agent IDs, preview parent contacts before updates and keep update and detach undoable.
 - Resolve imported Wasm hints relative to the library directory. Modules stay external to `.lrs`. Portable `.lrsb` bundles include required modules and optional locked sources. Validate the full frame, SHA-256 and ABI 5 dependencies before local or global publication. Do not simulate `file#` live links.
 
 ## Plugins
