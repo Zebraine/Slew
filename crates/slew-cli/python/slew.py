@@ -39,6 +39,12 @@ Selector: TypeAlias = int | str
 Facing: TypeAlias = Literal["east", "west", "north", "south"]
 SplitAppearance: TypeAlias = Literal["left", "right", "center", "legacy"]
 BitOrder: TypeAlias = Literal["ascending", "descending"]
+ReductionOp: TypeAlias = Literal["and", "or", "nand", "nor", "xor", "xnor"]
+LedBarOrder: TypeAlias = Literal["msb_first", "lsb_first"]
+HexDigits: TypeAlias = Literal[1, 2, 3, 4, 5, 6, 7, 8]
+BreakpointMode: TypeAlias = Literal["trigger", "assert_equal"]
+CalloutElbow: TypeAlias = Literal["straight", "hv", "vh"]
+CalloutArrow: TypeAlias = Literal["end", "both", "none"]
 OrientationField: TypeAlias = Literal["facing", "label_facing", "appearance", "top_right"]
 LabelPolicy: TypeAlias = Literal["hard", "soft"]
 RouteQuality: TypeAlias = Literal["legacy", "tidy"]
@@ -52,6 +58,8 @@ LabelMode: TypeAlias = Literal["estimated", "measured"]
 LabelSource: TypeAlias = Literal["core_estimate", "renderer_measured"]
 LabelKind: TypeAlias = Literal[
     "label", "text", "internal", "pla_internal", "width_caption",
+    "callout_badge", "slice_range", "reduction_op", "actual_caption",
+    "expected_caption", "enable_caption",
     "frame_badge", "branch_caption", "branch_index", "interface_text", "plugin_text",
 ]
 TextScope: TypeAlias = Literal["document", "static"]
@@ -94,8 +102,11 @@ BuiltinKind: TypeAlias = Literal[
     "Bit Extender",
     "Bit Finder",
     "Bit Selector",
+    "Bit Slice",
+    "Breakpoint",
     "Buffer",
     "Button",
+    "Callout",
     "Clock",
     "Comparator",
     "Constant",
@@ -116,6 +127,7 @@ BuiltinKind: TypeAlias = Literal[
     "Joystick",
     "Keyboard",
     "LED",
+    "LED Bar",
     "LED Matrix",
     "Multiplexer",
     "Multiplier",
@@ -136,7 +148,9 @@ BuiltinKind: TypeAlias = Literal[
     "RGB LED",
     "ROM",
     "Random Generator",
+    "Reduction Gate",
     "Register",
+    "Reset Pulse",
     "S-R Flip-Flop",
     "S-R Latch",
     "Shift Register",
@@ -679,7 +693,19 @@ class _ComponentFields(_AnnotationFields, total=False):
     """Kind-specific fields. Consult property_schema for writable keys and constraints."""
 
     appearance: SplitAppearance
-    bit_order: BitOrder
+    bit_order: BitOrder | LedBarOrder
+    lsb: int
+    op: ReductionOp
+    ticks: int
+    digits: HexDigits
+    show_dp: bool
+    mode: BreakpointMode
+    enabled: bool
+    message: str
+    dx: int
+    dy: int
+    elbow: CalloutElbow
+    arrow: CalloutArrow
     active_high: bool
     address_bits: int
     background: list[int]
@@ -3988,15 +4014,20 @@ class ConvertResult(_Baseline):
     sha256: str
 
 
-class SignalTarget(TypedDict, total=False):
+class ComponentTarget(TypedDict, total=False):
     """Select by id, agent_id or label and optionally narrow by catalog kind."""
 
     kind: str
     id: int
     agent_id: str
     label: str
-    port: int | str
     path: Sequence[Selector]
+
+
+class SignalTarget(ComponentTarget, total=False):
+    """Select a named or indexed signal port on a component."""
+
+    port: int | str
 
 
 TargetDict: TypeAlias = SignalTarget
@@ -4053,6 +4084,19 @@ class SignalValue(TypedDict):
     number: int | None
 
 
+class BreakpointHit(TypedDict):
+    """A newly active breakpoint at a settled boundary, including both observed words."""
+
+    instance_path: list[int]
+    component: int
+    label: str
+    message: str
+    mode: BreakpointMode
+    actual: SignalValue
+    expected: SignalValue
+    hit_count: int
+
+
 class InstanceInfo(TypedDict):
     """Component identity within one path segment."""
 
@@ -4105,7 +4149,14 @@ class PortState(TypedDict):
     tone: Tone
 
 
-class ComponentState(Reading):
+class _InstrumentState(TypedDict, total=False):
+    """Live Reset Pulse count or Breakpoint level in the selected instance."""
+
+    remaining_ticks: int
+    active: bool
+
+
+class ComponentState(Reading, _InstrumentState):
     """Observed value and individual terminals of one runtime component."""
 
     kind: str
@@ -4486,6 +4537,9 @@ class _Projection(_Runtime, _Observation):
     circuit: ScopedCircuit
     main: int
     diagnostics: list[RuntimeDiagnostic]
+    breakpoint_hits: list[BreakpointHit]
+    active_breakpoints: list[int]
+    reset_pulse_remaining: dict[str, int]
 
 
 class _Readings(TypedDict, total=False):
@@ -4528,6 +4582,8 @@ class ControlResult(_Reason, _Outcome, _Report, _Observation):
     session_id: str
     action: str
     changed: bool
+    breakpoint_hits: list[BreakpointHit]
+    stop_reason: Literal["breakpoint"] | None
     state: SimStateResult
 
 
@@ -4657,7 +4713,7 @@ class SimRunResult(_Projection, _Readings, _RunExtras):
     """Compact final state, run duration in ticks and the condition that stopped execution."""
 
     ticks_advanced: int
-    stop_reason: Literal["propagation_limit", "condition_matched", "tick_limit"]
+    stop_reason: Literal["propagation_limit", "condition_matched", "tick_limit", "fault", "breakpoint"]
     report: ExecutionReport
 
 
@@ -5079,6 +5135,7 @@ class MemoryReadResult(_ScopedComponent):
 class MemoryWriteResult(_ScopedComponent, _Outcome, _Report, _Observation):
     """Modified RAM instance and propagation counters after a runtime edit."""
 
+    breakpoint_hits: list[BreakpointHit]
     session_id: str
     enabled: bool
     pending_count: int
@@ -6650,7 +6707,19 @@ class DocumentProperties(TypedDict, total=False):
     """Sparse built-in document fields. The component catalog determines which keys apply."""
 
     appearance: SplitAppearance
-    bit_order: BitOrder
+    bit_order: BitOrder | LedBarOrder
+    lsb: int
+    op: ReductionOp
+    ticks: int
+    digits: HexDigits
+    show_dp: bool
+    mode: BreakpointMode
+    enabled: bool
+    message: str
+    dx: int
+    dy: int
+    elbow: CalloutElbow
+    arrow: CalloutArrow
     active_high: bool
     address_bits: int
     background: Sequence[int]
@@ -6729,6 +6798,97 @@ class DocumentProperties(TypedDict, total=False):
     position: Point
     facing: Facing
     bits: int
+
+
+class _LabeledProperties(TypedDict, total=False):
+    """Optional label and text style."""
+
+    label: str
+    font: FontFields
+    color: RGBA
+    facing: Facing
+
+
+class BitSliceProperties(_LabeledProperties, total=False):
+    """Copy bits starting at lsb, with lsb + bits at most input_bits."""
+
+    input_bits: int
+    bits: int
+    lsb: int
+
+
+class ReductionGateProperties(_LabeledProperties, total=False):
+    """Combine one bus into a single output bit."""
+
+    bits: int
+    op: ReductionOp
+
+
+class ResetPulseProperties(_LabeledProperties, total=False):
+    """Assert the reset output for 1 to 65535 ticks after reset or trigger."""
+
+    ticks: int
+    active_high: bool
+    label_facing: Facing
+
+
+class _DisplayColors(TypedDict, total=False):
+    """RGBA channels for active, inactive and housing colors."""
+
+    on_color: RGBA
+    off_color: RGBA
+    background: RGBA
+
+
+class LedBarProperties(_LabeledProperties, _DisplayColors, total=False):
+    """Display 2 to 32 bits in the selected order and polarity."""
+
+    bits: int
+    bit_order: LedBarOrder
+    active_high: bool
+    label_facing: Facing
+
+
+class HexDisplayProperties(_DisplayColors, total=False):
+    """Display one nibble per digit with an optional decimal point bus."""
+
+    digits: HexDigits
+    show_dp: bool
+
+
+class BreakpointProperties(_LabeledProperties, total=False):
+    """Observe a trigger level or compare two buses at settled boundaries."""
+
+    mode: BreakpointMode
+    bits: int
+    active_high: bool
+    enabled: bool
+    message: str
+    label_facing: Facing
+
+
+class CalloutProperties(TypedDict, total=False):
+    """Draw a non-electrical leader from the label to a relative endpoint."""
+
+    dx: int
+    dy: int
+    elbow: CalloutElbow
+    arrow: CalloutArrow
+    label: str
+    font: FontFields
+    color: Color | str
+
+
+ComponentProperties: TypeAlias = (
+    DocumentProperties
+    | BitSliceProperties
+    | ReductionGateProperties
+    | ResetPulseProperties
+    | LedBarProperties
+    | HexDisplayProperties
+    | BreakpointProperties
+    | CalloutProperties
+)
 
 
 class PlaProgram(TypedDict):
@@ -7063,7 +7223,7 @@ class _NewComponent(TypedDict, total=False):
     """Fields for new component."""
 
     alias: str
-    properties: DocumentProperties
+    properties: ComponentProperties
     circuit_id: int
     circuit_target_alias: str
     circuit_agent_id: str
@@ -7268,7 +7428,7 @@ class _UpdateComponent(_OptionalOwner):
     """Fields for update component."""
 
     op: Literal["update_component"]
-    properties: DocumentProperties | PlaProgram
+    properties: ComponentProperties | PlaProgram
 
 
 class _UpdateComponentById(_UpdateComponent, ById):
@@ -8916,6 +9076,210 @@ class PatchBuilder:
         )
         return ComponentRef(CircuitBuilder(self, owner), alias)
 
+    def add_bit_slice(
+        self,
+        position: Position,
+        *,
+        input_bits: int = 32,
+        bits: int = 8,
+        lsb: int = 0,
+        facing: Facing | None = None,
+        label: str | None = None,
+        color: RGBA | None = None,
+        font: FontFields | None = None,
+        alias: str | None = None,
+        owner: Owner | None = None,
+    ) -> PatchBuilder:
+        """Copy a range of bits starting at the zero-based least significant bit."""
+        props = _supplied(
+            input_bits=input_bits,
+            bits=bits,
+            lsb=lsb,
+            facing=facing,
+            label=label,
+            color=color,
+            font=font,
+        )
+        return self.add_component(
+            "Bit Slice", position, alias=alias, owner=owner, properties=cast(BitSliceProperties, props)
+        )
+
+    def add_reduction_gate(
+        self,
+        position: Position,
+        *,
+        bits: int = 8,
+        op: ReductionOp = "or",
+        facing: Facing | None = None,
+        label: str | None = None,
+        color: RGBA | None = None,
+        font: FontFields | None = None,
+        alias: str | None = None,
+        owner: Owner | None = None,
+    ) -> PatchBuilder:
+        """Reduce a bus to a single bit using the selected operation."""
+        props = _supplied(
+            bits=bits,
+            op=op,
+            facing=facing,
+            label=label,
+            color=color,
+            font=font,
+        )
+        return self.add_component(
+            "Reduction Gate", position, alias=alias, owner=owner, properties=cast(ReductionGateProperties, props)
+        )
+
+    def add_reset_pulse(
+        self,
+        position: Position,
+        *,
+        ticks: int = 2,
+        active_high: bool = True,
+        facing: Facing | None = None,
+        label_facing: Facing | None = None,
+        label: str | None = None,
+        color: RGBA | None = None,
+        font: FontFields | None = None,
+        alias: str | None = None,
+        owner: Owner | None = None,
+    ) -> PatchBuilder:
+        """Place a pulse source that reloads on reset or trigger."""
+        props = _supplied(
+            ticks=ticks,
+            active_high=active_high,
+            facing=facing,
+            label_facing=label_facing,
+            label=label,
+            color=color,
+            font=font,
+        )
+        return self.add_component(
+            "Reset Pulse", position, alias=alias, owner=owner, properties=cast(ResetPulseProperties, props)
+        )
+
+    def add_led_bar(
+        self,
+        position: Position,
+        *,
+        bits: int = 8,
+        bit_order: LedBarOrder = "msb_first",
+        active_high: bool = True,
+        on_color: RGBA | None = None,
+        off_color: RGBA | None = None,
+        background: RGBA | None = None,
+        facing: Facing | None = None,
+        label_facing: Facing | None = None,
+        label: str | None = None,
+        color: RGBA | None = None,
+        font: FontFields | None = None,
+        alias: str | None = None,
+        owner: Owner | None = None,
+    ) -> PatchBuilder:
+        """Display one light per bit, first bit at the left or top."""
+        props = _supplied(
+            bits=bits,
+            bit_order=bit_order,
+            active_high=active_high,
+            on_color=on_color,
+            off_color=off_color,
+            background=background,
+            facing=facing,
+            label_facing=label_facing,
+            label=label,
+            color=color,
+            font=font,
+        )
+        return self.add_component(
+            "LED Bar", position, alias=alias, owner=owner, properties=cast(LedBarProperties, props)
+        )
+
+    def add_hex_display(
+        self,
+        position: Position,
+        *,
+        digits: HexDigits = 1,
+        show_dp: bool | None = None,
+        on_color: RGBA | None = None,
+        off_color: RGBA | None = None,
+        background: RGBA | None = None,
+        alias: str | None = None,
+        owner: Owner | None = None,
+    ) -> PatchBuilder:
+        """Display one to eight digits. Decimal points default on for one digit only."""
+        props = _supplied(
+            digits=digits,
+            show_dp=show_dp,
+            on_color=on_color,
+            off_color=off_color,
+            background=background,
+        )
+        return self.add_component(
+            "Hex Digit Display", position, alias=alias, owner=owner, properties=cast(HexDisplayProperties, props)
+        )
+
+    def add_breakpoint(
+        self,
+        position: Position,
+        *,
+        mode: BreakpointMode = "trigger",
+        bits: int = 1,
+        active_high: bool = True,
+        enabled: bool = True,
+        message: str = "",
+        facing: Facing | None = None,
+        label_facing: Facing | None = None,
+        label: str | None = None,
+        color: RGBA | None = None,
+        font: FontFields | None = None,
+        alias: str | None = None,
+        owner: Owner | None = None,
+    ) -> PatchBuilder:
+        """Stop on a new active trigger or an enabled inequality."""
+        props = _supplied(
+            mode=mode,
+            bits=bits,
+            active_high=active_high,
+            enabled=enabled,
+            message=message,
+            facing=facing,
+            label_facing=label_facing,
+            label=label,
+            color=color,
+            font=font,
+        )
+        return self.add_component(
+            "Breakpoint", position, alias=alias, owner=owner, properties=cast(BreakpointProperties, props)
+        )
+
+    def add_callout(
+        self,
+        position: Position,
+        *,
+        dx: int = 80,
+        dy: int = 0,
+        elbow: CalloutElbow = "straight",
+        arrow: CalloutArrow = "end",
+        label: str | None = None,
+        color: Color | str | None = None,
+        font: FontFields | None = None,
+        alias: str | None = None,
+        owner: Owner | None = None,
+    ) -> PatchBuilder:
+        """Place a tail label and draw a leader to the relative endpoint."""
+        props = _supplied(
+            dx=dx,
+            dy=dy,
+            elbow=elbow,
+            arrow=arrow,
+            label=label,
+            color=color,
+            font=font,
+        )
+        return self.add_component(
+            "Callout", position, alias=alias, owner=owner, properties=cast(CalloutProperties, props)
+        )
+
     def add_frame(
         self,
         position: Position,
@@ -8949,11 +9313,18 @@ class PatchBuilder:
         position: Position,
         *,
         alias: str | None = None,
-        properties: DocumentProperties | None = None,
+        properties: ComponentProperties | None = None,
         owner: Owner | None = None,
         child: Owner | None = None,
     ) -> PatchBuilder:
         """Place a built-in with protocol properties. A Subcircuit also needs a child selector."""
+        if kind.casefold() in {"hexdisplay", "hex display", "hex digit display"}:
+            fields_to_check: Mapping[str, object] = properties or {}
+            digits = fields_to_check.get("digits", 1)
+            if type(digits) is not int or not 1 <= digits <= 8:
+                raise ValueError("Hex display digits must be an integer from 1 to 8.")
+            if type(fields_to_check.get("show_dp", True)) is not bool:
+                raise ValueError("Hex display show_dp must be a boolean.")
         if (kind.casefold() == "subcircuit") != (child is not None):
             raise ValueError("Only a Subcircuit requires a child selector.")
         fields = {}
@@ -9637,7 +10008,7 @@ class PatchBuilder:
 
     def update_component(
         self,
-        properties: DocumentProperties | PlaProgram,
+        properties: ComponentProperties | PlaProgram,
         *,
         owner: Owner | None = None,
         target: Target | Owner,
@@ -10579,6 +10950,224 @@ class CircuitBuilder:
             guard=guard,
         )
 
+    def add_bit_slice(
+        self,
+        position: Position,
+        *,
+        input_bits: int = 32,
+        bits: int = 8,
+        lsb: int = 0,
+        facing: Facing | None = None,
+        label: str | None = None,
+        color: RGBA | None = None,
+        font: FontFields | None = None,
+        alias: str | None = None,
+    ) -> ComponentRef:
+        """Copy a range of bits starting at the zero-based least significant bit."""
+        if alias is None:
+            alias = self._patch._alias()
+        self._patch.add_bit_slice(
+            position,
+            input_bits=input_bits,
+            bits=bits,
+            lsb=lsb,
+            facing=facing,
+            label=label,
+            color=color,
+            font=font,
+            alias=alias,
+            owner=self.selector,
+        )
+        return ComponentRef(self, alias)
+
+    def add_reduction_gate(
+        self,
+        position: Position,
+        *,
+        bits: int = 8,
+        op: ReductionOp = "or",
+        facing: Facing | None = None,
+        label: str | None = None,
+        color: RGBA | None = None,
+        font: FontFields | None = None,
+        alias: str | None = None,
+    ) -> ComponentRef:
+        """Reduce a bus to a single bit using the selected operation."""
+        if alias is None:
+            alias = self._patch._alias()
+        self._patch.add_reduction_gate(
+            position,
+            bits=bits,
+            op=op,
+            facing=facing,
+            label=label,
+            color=color,
+            font=font,
+            alias=alias,
+            owner=self.selector,
+        )
+        return ComponentRef(self, alias)
+
+    def add_reset_pulse(
+        self,
+        position: Position,
+        *,
+        ticks: int = 2,
+        active_high: bool = True,
+        facing: Facing | None = None,
+        label_facing: Facing | None = None,
+        label: str | None = None,
+        color: RGBA | None = None,
+        font: FontFields | None = None,
+        alias: str | None = None,
+    ) -> ComponentRef:
+        """Place a pulse source that reloads on reset or trigger."""
+        if alias is None:
+            alias = self._patch._alias()
+        self._patch.add_reset_pulse(
+            position,
+            ticks=ticks,
+            active_high=active_high,
+            facing=facing,
+            label_facing=label_facing,
+            label=label,
+            color=color,
+            font=font,
+            alias=alias,
+            owner=self.selector,
+        )
+        return ComponentRef(self, alias)
+
+    def add_led_bar(
+        self,
+        position: Position,
+        *,
+        bits: int = 8,
+        bit_order: LedBarOrder = "msb_first",
+        active_high: bool = True,
+        on_color: RGBA | None = None,
+        off_color: RGBA | None = None,
+        background: RGBA | None = None,
+        facing: Facing | None = None,
+        label_facing: Facing | None = None,
+        label: str | None = None,
+        color: RGBA | None = None,
+        font: FontFields | None = None,
+        alias: str | None = None,
+    ) -> ComponentRef:
+        """Display one light per bit, first bit at the left or top."""
+        if alias is None:
+            alias = self._patch._alias()
+        self._patch.add_led_bar(
+            position,
+            bits=bits,
+            bit_order=bit_order,
+            active_high=active_high,
+            on_color=on_color,
+            off_color=off_color,
+            background=background,
+            facing=facing,
+            label_facing=label_facing,
+            label=label,
+            color=color,
+            font=font,
+            alias=alias,
+            owner=self.selector,
+        )
+        return ComponentRef(self, alias)
+
+    def add_hex_display(
+        self,
+        position: Position,
+        *,
+        digits: HexDigits = 1,
+        show_dp: bool | None = None,
+        on_color: RGBA | None = None,
+        off_color: RGBA | None = None,
+        background: RGBA | None = None,
+        alias: str | None = None,
+    ) -> ComponentRef:
+        """Display one to eight digits. Decimal points default on for one digit only."""
+        if alias is None:
+            alias = self._patch._alias()
+        self._patch.add_hex_display(
+            position,
+            digits=digits,
+            show_dp=show_dp,
+            on_color=on_color,
+            off_color=off_color,
+            background=background,
+            alias=alias,
+            owner=self.selector,
+        )
+        return ComponentRef(self, alias)
+
+    def add_breakpoint(
+        self,
+        position: Position,
+        *,
+        mode: BreakpointMode = "trigger",
+        bits: int = 1,
+        active_high: bool = True,
+        enabled: bool = True,
+        message: str = "",
+        facing: Facing | None = None,
+        label_facing: Facing | None = None,
+        label: str | None = None,
+        color: RGBA | None = None,
+        font: FontFields | None = None,
+        alias: str | None = None,
+    ) -> ComponentRef:
+        """Stop on a new active trigger or an enabled inequality."""
+        if alias is None:
+            alias = self._patch._alias()
+        self._patch.add_breakpoint(
+            position,
+            mode=mode,
+            bits=bits,
+            active_high=active_high,
+            enabled=enabled,
+            message=message,
+            facing=facing,
+            label_facing=label_facing,
+            label=label,
+            color=color,
+            font=font,
+            alias=alias,
+            owner=self.selector,
+        )
+        return ComponentRef(self, alias)
+
+    def add_callout(
+        self,
+        position: Position,
+        *,
+        dx: int = 80,
+        dy: int = 0,
+        elbow: CalloutElbow = "straight",
+        arrow: CalloutArrow = "end",
+        label: str | None = None,
+        color: Color | str | None = None,
+        font: FontFields | None = None,
+        alias: str | None = None,
+    ) -> ComponentRef:
+        """Place a tail label and draw a leader to the relative endpoint."""
+        if alias is None:
+            alias = self._patch._alias()
+        self._patch.add_callout(
+            position,
+            dx=dx,
+            dy=dy,
+            elbow=elbow,
+            arrow=arrow,
+            label=label,
+            color=color,
+            font=font,
+            alias=alias,
+            owner=self.selector,
+        )
+        return ComponentRef(self, alias)
+
     def add_frame(
         self,
         position: Position,
@@ -10699,7 +11288,7 @@ class CircuitBuilder:
         kind: str,
         at: Position,
         alias: str | None,
-        properties: DocumentProperties,
+        properties: ComponentProperties,
         child: Owner | None = None,
     ) -> ComponentRef:
         if alias is None:
@@ -10724,19 +11313,22 @@ class CircuitBuilder:
         facing: Facing | None = None,
         output: bool | None = None,
         value: int | None = None,
-        props: DocumentProperties | None = None,
+        props: ComponentProperties | None = None,
+        properties: ComponentProperties | None = None,
         alias: str | None = None,
     ) -> ComponentRef:
-        """Place a component at (x, y) within ±1000000. Explicit keywords override props.
+        """Place a component within ±1000000. Supply properties or props. Explicit keywords win.
 
         Use add("Pin", (40, 40), bits=8, label="A"). The host validates kind-specific
         properties, including widths (usually 1–32) and Constant values.
         """
-        properties = dict(props or {})
-        properties.update(
+        if props is not None and properties is not None:
+            raise ValueError("Supply either props or properties.")
+        fields = dict(properties or props or {})
+        fields.update(
             _supplied(label=label, bits=bits, facing=facing, output=output, value=value)
         )
-        return self._add(kind, at, alias, cast(DocumentProperties, properties))
+        return self._add(kind, at, alias, cast(ComponentProperties, fields))
 
     def add_subcircuit(
         self,
@@ -10883,7 +11475,7 @@ class CircuitBuilder:
         """Move a component and let the host reroute surviving connections."""
         self._patch.move_component(at, owner=self.selector, target=self._target(ref))
 
-    def update(self, ref: ComponentRef, props: DocumentProperties | PlaProgram) -> None:
+    def update(self, ref: ComponentRef, props: ComponentProperties | PlaProgram) -> None:
         """Update a group of component properties together."""
         self._patch.update_component(
             props, owner=self.selector, target=self._target(ref)
@@ -11633,6 +12225,12 @@ class UnknownInput(_TargetStep):
 InputStep: TypeAlias = KnownInput | UnknownInput
 
 
+class TriggerResetPulseStep(TypedDict):
+    """Reload a pulse by component identity and optional instance path."""
+
+    target: Selector | ComponentTarget
+
+
 class _ActionFields(TypedDict, total=False):
     """Optional plugin action argument."""
 
@@ -11736,6 +12334,7 @@ class EmptyStep(TypedDict):
 
 
 SetInputOp = TypedDict("SetInputOp", {"set_input": InputStep})
+TriggerResetPulseOp = TypedDict("TriggerResetPulseOp", {"trigger_reset_pulse": TriggerResetPulseStep})
 PluginActionOp = TypedDict("PluginActionOp", {"plugin_action": ActionStep})
 MemoryWriteOp = TypedDict("MemoryWriteOp", {"memory_write": MemoryWriteStep})
 StepOp = TypedDict("StepOp", {"step": CountStep})
@@ -11747,6 +12346,7 @@ AssertMemoryOp = TypedDict("AssertMemoryOp", {"assert_memory": MemoryAssertStep}
 ResetOp = TypedDict("ResetOp", {"reset": EmptyStep})
 TestStep: TypeAlias = (
     SetInputOp
+    | TriggerResetPulseOp
     | PluginActionOp
     | MemoryWriteOp
     | StepOp
@@ -11828,6 +12428,11 @@ class step:
                 InputStep, _supplied(target=target, value=value, unknown=unknown)
             )
         }
+
+    @staticmethod
+    def trigger_reset_pulse(target: Selector | ComponentTarget) -> TriggerResetPulseOp:
+        """Reload the selected pulse and settle before the next test operation."""
+        return {"trigger_reset_pulse": {"target": target}}
 
     @staticmethod
     def plugin_action(
@@ -12179,6 +12784,21 @@ class Simulation:
             ),
         )
 
+    def trigger_reset_pulse(
+        self,
+        target: Selector | ComponentTarget,
+        *,
+        report: bool = False,
+        observe: ObserveRequest | None = None,
+    ) -> ControlResult:
+        """Reload a pulse, settle it and return the state of its instance."""
+        return cast(
+            ControlResult,
+            self._call(
+                "trigger_reset_pulse", target=target, report=report or None, observe=observe
+            ),
+        )
+
     def plugin_action(
         self,
         action: str,
@@ -12245,6 +12865,7 @@ class Simulation:
         watch: Sequence[Watch] | None = None,
         until: Condition | None = None,
         require_match: bool | None = None,
+        stop_on_breakpoint: bool = True,
         path: Sequence[Selector] | None = None,
         sample_every: int | None = None,
         trace_window: int | None = None,
@@ -12259,6 +12880,7 @@ class Simulation:
         run(6, watch=[3], sample_every=2) returns three trace samples.
         capture and its edge_summary work independently of trace sampling.
         Supply ticks with until. Unmatched deadlines raise CliError by default.
+        A new breakpoint returns its hits before the deadline unless stop_on_breakpoint=False.
         With include_state, the full state follows path unless state_scope="root".
         Supplying capture starts a new window that continues after the run.
         """
@@ -12277,6 +12899,7 @@ class Simulation:
                 watch=watch,
                 until=until,
                 require_match=require_match,
+                stop_on_breakpoint=stop_on_breakpoint,
                 path=path,
                 sample_every=sample_every,
                 trace_window=trace_window,

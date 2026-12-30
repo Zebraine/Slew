@@ -221,6 +221,50 @@ with managed() as ctx, ctx.client.create("logic.lrs", main="Top", id_seed="logic
 - Explicit aliases share a batch namespace and expire on exit. The host resolves references after preceding edits. Reuse the same `ComponentRef` only on its owning sheet and patch. For low-level operations, use `batch.patch` or submit a standalone `PatchBuilder` with `project.patch`.
 - A clean exit sends one atomic `project_patch` and stores the reply in `batch.result`. A Python exception skips submission. A rejected operation rolls back the whole batch. Applied edits invalidate the current runtime. Saving remains explicit.
 
+### Build and run a board with breakpoints
+
+The constant drives eight hex digits. Its low byte lights the LED bar and a reduction gate tests whether any bit is set. A two-tick pulse releases the active-low breakpoint. Run this script once in a new directory using the [standalone SDK](#start-with-a-working-circuit).
+
+```python
+# instruments.py
+from slew import Client
+
+with Client() as client, client.create("instruments.lrs") as project:
+    with project.edit() as batch:
+        sheet = batch.circuit(1)
+        data = sheet.add("Constant", (40, 180), bits=32, value=0x12345678)
+        display = sheet.add("Hex Display", (120, 100),
+                            properties={"digits": 8, "show_dp": False})
+        low = sheet.add_bit_slice((220, 180), input_bits=32, bits=8, lsb=0)
+        bar = sheet.add_led_bar((340, 180), bits=8, bit_order="msb_first")
+        any_bit = sheet.add_reduction_gate((380, 260), bits=8, op="or")
+        lamp = sheet.add("LED", (480, 260))
+        reset = sheet.add_reset_pulse((40, 340), ticks=2, label="Boot")
+        stop = sheet.add_breakpoint((220, 340), active_high=False,
+                                    label="Ready", message="Reset released")
+        sheet.add_callout((340, 360), dx=-80, dy=-20, elbow="hv", label="Stop here")
+        sheet.connect_net([data[0], display["value"], low["in"]])
+        sheet.connect_net([low["out"], bar["in"], any_bit["in"]])
+        sheet.connect(any_bit["out"], lamp["in"])
+        sheet.connect(reset["out"], stop["trigger"])
+    project.save()
+    sim = project.simulation
+    sim.open()
+    result = sim.run(10)
+    assert result["stop_reason"] == "breakpoint" and result["fault"] is None
+    assert result["ticks_advanced"] == 2
+    assert result["breakpoint_hits"][0]["message"] == "Reset released"
+    assert sim.tick()["breakpoint_hits"] == []
+    sim.trigger_reset_pulse("Boot")
+    assert sim.run(10)["breakpoint_hits"][0]["hit_count"] == 2
+```
+
+Both builders support `add_bit_slice`, `add_reduction_gate`, `add_reset_pulse`, `add_led_bar`, `add_hex_display`, `add_breakpoint` and `add_callout`. Each takes a position followed by keyword options and an optional alias. `PatchBuilder` accepts `owner=` and returns itself. `CircuitBuilder` returns a `ComponentRef`. For generic `add`, pass either `properties=` or `props=`. The matching TypedDicts are `BitSliceProperties`, `ReductionGateProperties`, `ResetPulseProperties`, `LedBarProperties`, `HexDisplayProperties`, `BreakpointProperties` and `CalloutProperties`. See [property ranges and port names](cli.md#inspect-native-v4-devices).
+
+Use `sheet.add_breakpoint((400, 200), mode="assert_equal", bits=8)` for an eight-bit comparison. Connect `actual` and `expected`, and optionally `enable`. A low enable suppresses comparison. The simulator compares all four states. Both modes report a list of `BreakpointHit` records including `instance_path`, `component`, `label`, `message`, `mode`, `actual`, `expected` and `hit_count`. Each word has `bits`, `binary` and nullable `number`.
+
+A live run returns `stop_reason == "breakpoint"` on a new hit, including at the initial settled boundary. A held condition stays visible in `sim.state()["active_breakpoints"]`. Control replies such as `sim.tick()` and `sim.step()` return `stop_reason` equal to `"breakpoint"` or `None` and a possibly empty `breakpoint_hits` list. Use `sim.run(10, stop_on_breakpoint=False)` to ignore hits. For a nested pulse, call `sim.trigger_reset_pulse({"path": ["Unit"], "label": "Boot"})` and inspect `sim.state(path=["Unit"])["reset_pulse_remaining"]` by string component ID. Tests and batches ignore stops and accept `step.trigger_reset_pulse("Unit/Boot")`.
+
 ### Add a Frame
 
 Use `PatchBuilder.add_frame(position, ...)` to place a labeled rectangle behind a circuit. The position is its top-left `(x, y)` on the 10-unit grid. The helper accepts the same `alias` and `owner` selectors as `add_text` and returns the builder for chaining.
@@ -244,7 +288,7 @@ with Client() as client, client.create("frames.lrs") as project:
 
 `width` and `height` default to 200 and 140. Each accepts integers from 20 to 10,000. Both corners must stay within ±1,000,000 on each axis. A nonempty `label` adds a badge. Supply any of `family`, `size` (1–255), `bold` and `italic` in `font`. The default is Dialog 12 regular.
 
-For `color`, pass RGB or RGBA bytes, `#RRGGBB` or `#RRGGBBAA`. The default is `#1758CB`. The `fill_alpha` byte multiplies color opacity for the interior only. It defaults to 41, with 0 for an outline and 255 for full color opacity. The same properties work with `sheet.add("Frame", (40, 60), props=...)` and `patch.update_component(...)`. A Frame has no ports and selects [native v3](formats.md#native-projects) on save.
+For `color`, pass RGB or RGBA bytes, `#RRGGBB` or `#RRGGBBAA`. The default is `#1758CB`. The `fill_alpha` byte multiplies color opacity for the interior only. It defaults to 41, with 0 for an outline and 255 for full color opacity. The same properties work with `sheet.add("Frame", (40, 60), props=...)` and `patch.update_component(...)`. A Frame has no ports and requires at least [native v3](formats.md#native-projects) on save.
 
 `CircuitBuilder.add_frame(position, ...)` returns a `ComponentRef` for an explicit Frame. Both builders also offer `frame_around(project, components, *, wires=(), padding=20, label=None, color=None, fill_alpha=None, font=None, alias=None, labels="measured", guard=None) -> ComponentRef`. The patch form accepts `owner=`. Choose component and optional wire refs from one sheet in this patch. The helper previews the prefix, includes body bounds, static labels and surviving wire segments, allows room for the title pill above the top edge and rounds the enclosure outward on the 10-unit grid. Use `labels="estimated"` for host-independent construction. Call it after placement and routing since later moves leave the Frame fixed.
 
@@ -1175,7 +1219,7 @@ assert preview["changes"][-1] == plan["proposal"]
 
 `CircuitBuilder.layout` accepts component handles and `LayoutColumn` dictionaries. Explicit keywords override matching fields of the frozen `LayoutConfig`. Use `PatchBuilder.layout_circuit` with `Target` selectors and `PartialColumn` dictionaries for low-level operations. On missing column assignments, inspect `CliError.details["omitted"]` for every missing ID, kind and label, including Text and Frame. Read `details["hint"]` for alternatives. Choose either exhaustive `columns` or ordered prefixes in `partial_columns` with distinct indices from 0 to 4095. `lock_x` and `lock_y` preserve current anchor axes. `pinned` fixes both axes and facing outside flow. `keep_facing` blocks rotation independently.
 
-The default origin is `(40, 40)`. Column and row gaps default to 100 and 60 and accept multiples of 10 from 20 to 1000. Unlisted Text and Frame annotations stay fixed unless you request `text="header"` or `"flow"`. Single-use Constant, Power and Ground sources stay in flow unless you request `single_fanout="nearby"` or `"nearby_or_flow"`. Required nearby placement fails if no offset fits. The second mode allows fallback. See [placement constraints](cli.md#constrain-placement) for grid limits, option defaults and failure evidence.
+The default origin is `(40, 40)`. Column and row gaps default to 100 and 60 and accept multiples of 10 from 20 to 1000. Unlisted Text, Frame and Callout annotations stay fixed unless you request `text="header"` or `"flow"`. Single-use Constant, Power and Ground sources stay in flow unless you request `single_fanout="nearby"` or `"nearby_or_flow"`. Required nearby placement fails if no offset fits. The second mode allows fallback. See [placement constraints](cli.md#constrain-placement) for grid limits, option defaults and failure evidence.
 
 ### Review automatic partitions
 
@@ -1390,7 +1434,7 @@ for hit in layout.get("wire_label_collisions", []):
 print(layout.get("self_width_caption_collisions"), layout.get("unrelated_wire_label_collisions"))
 ```
 
-With labels enabled, `totals` includes counts for `wire_label_collisions` and `label_overlaps`. The default `text_scope="document"` keeps the original document inventory. Use `text_scope="static"` for Splitter branch captions, Frame title badges, subcircuit pin text and static plugin text as well. Inspect `included`, `excluded` and `incomplete_kinds` in the label report. Measured static comparisons use clipped fractional scene bounds before rounding. The pass needs no PNG or simulation. For deterministic construction use estimates, then check the candidate with measured static text on a known font set.
+With labels enabled, `totals` includes counts for `wire_label_collisions` and `label_overlaps`. The default `text_scope="document"` keeps the original document inventory. Use `text_scope="static"` for Splitter branch captions, Frame and Callout badges, slice ranges, reduction operators, comparison captions, subcircuit pin text and static plugin text as well. Inspect `included`, `excluded` and `incomplete_kinds` in the label report. Measured static comparisons use clipped fractional scene bounds before rounding. The pass needs no PNG or simulation. For deterministic construction use estimates, then check the candidate with measured static text on a known font set.
 
 For a Splitter caption, only the owner's specific `port_index` (one plus `branch_index`) counts as `"self_branch_caption"`. Wires on a different branch net are `"unrelated"`, as are hits on unbound artwork text of multiport devices. For document labels, a hit on a net connected to the label owner has relation `"self_width_caption"` for its width or `"self_label"` for other text. All other hits are `"unrelated"`. The renderer rounds each ink box outward to integer world coordinates. A box may cover whitespace in a multiline annotation. See the [layout contract](cli.md#inspect-layout) for inclusion, clipping and comparison rules.
 
@@ -1680,7 +1724,7 @@ if not report["passed"]:
     print(report["failure"])
 ```
 
-`step` builds ordinary mappings. Raw dictionaries still work. Use exactly one operation per step, including `step.tick()`, `step.step()` for pending batches, `step.settle()`, `step.set_input(...)`, `step.plugin_action(...)`, `step.memory_write(...)`, `step.assert_memory(...)` or `step.reset()`. A run step requires `ticks`. With `until`, missing the deadline fails the step by default. Inspect `failure` for the `TestFailure` and its `deadline`. Set `require_match=False` to continue after recording an expired deadline. Initial settled values count. Live `sim.run` returns `deadline` for a predicate. Test `deadlines` contains executed predicate outcomes, observed operands, `matched_leaves` indices and elapsed ticks.
+`step` builds ordinary mappings. Raw dictionaries still work. Use exactly one operation per step, including `step.tick()`, `step.step()` for pending batches, `step.settle()`, `step.set_input(...)`, `step.trigger_reset_pulse(...)`, `step.plugin_action(...)`, `step.memory_write(...)`, `step.assert_memory(...)` or `step.reset()`. A run step requires `ticks`. With `until`, missing the deadline fails the step by default. Inspect `failure` for the `TestFailure` and its `deadline`. Set `require_match=False` to continue after recording an expired deadline. Initial settled values count. Live `sim.run` returns `deadline` for a predicate unless a breakpoint or fault interrupts it. Test `deadlines` contains executed predicate outcomes, observed operands, `matched_leaves` indices and elapsed ticks.
 
 A live `watch` alone returns final values. Opt into a periodic `trace` with `sample_every`. Capture and `edge_summary` operate independently. Use `sim.run(..., trace_window=16)` or `sim.test(..., trace_window=16)` with a watch list to retain recent samples in `trace`. Live `sample_every` keeps periodic samples there and the window in `recent_trace`. Each record includes absolute simulator `tick`, `relative_tick`, `batch`, `settled`, watch `values` and `step_index` (None for live or initial samples). Several unsettled records can share a tick. The window accepts zero to disable capture, up to 4096 samples and 65536 values. Failure traces default to 16 samples in tests.
 

@@ -60,6 +60,7 @@ fn standalone_guide_recipes_run_with_the_exported_sdk() {
     for name in [
         "storage.py",
         "frames.py",
+        "instruments.py",
         "fields.py",
         "phase.py",
         "store.py",
@@ -286,6 +287,8 @@ assert runtime.keys() == stubs.keys(), runtime.keys() ^ stubs.keys()
 for name, signature in runtime.items():
     assert signature == stubs[name], (name, signature, stubs[name])
 for layer in ("PatchBuilder", "CircuitBuilder"):
+    for helper in ("bit_slice", "reduction_gate", "reset_pulse", "led_bar", "hex_display", "breakpoint", "callout"):
+        assert f"{layer}.add_{helper}" in runtime
     assert len(runtime[f"{layer}.disconnect_net"]) == 2
     assert len(runtime[f"{layer}.reroute_nets"]) == 3
     assert len(runtime[f"{layer}.route_nets"]) == 2
@@ -341,7 +344,7 @@ with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", m
     assert preview["settings"]["simulation"]["tick_hz"] == 0
     assert settings("settings_get", config=config) == saved
     assert set(sys.argv[3:]) == tools, set(sys.argv[3:]) ^ tools
-    assert len(tools) == 50
+    assert len(tools) == 51
     names = {kind["name"] for kind in client.call("component_catalog")["kinds"]}
     assert set(typing.get_args(sdk.BuiltinKind)) == names
     raw = client.call("component_geometry", wasm="input.wasm", tool="keyboard")
@@ -2649,6 +2652,34 @@ assert tags(s.PlanOp) == plans, tags(s.PlanOp) ^ plans
     let positive = r#"import slew as s
 import json
 from typing import cast
+def instruments(p:s.PatchBuilder, c:s.CircuitBuilder, sim:s.Simulation)->None:
+    select:s.BitSliceProperties={"input_bits":32,"bits":8,"lsb":24}
+    gate:s.ReductionGateProperties={"op":"xor","bits":8}
+    reset:s.ResetPulseProperties={"ticks":16,"active_high":False}
+    bar:s.LedBarProperties={"bit_order":"lsb_first","bits":8}
+    display:s.HexDisplayProperties={"digits":8,"show_dp":False}
+    bp:s.BreakpointProperties={"mode":"assert_equal","bits":32,"message":"Bus mismatch"}
+    note:s.CalloutProperties={"dx":-40,"dy":20,"elbow":"vh","arrow":"both"}
+    p.add_bit_slice((0,0),**select).add_reduction_gate((100,0),**gate)
+    p.add_reset_pulse((0,50),**reset).add_led_bar((100,50),**bar)
+    p.add_breakpoint((0,100),**bp).add_callout((100,100),**note)
+    p.add_hex_display((0,200),**display)
+    c.add("Hex Display",(0,0),properties={"digits":8,"show_dp":False})
+    c.add("Hex Display",(0,100),properties=display)
+    slice_ref:s.ComponentRef=c.add_bit_slice((0,0),lsb=2)
+    c.add_reduction_gate((0,0),op="nand")
+    c.add_led_bar((0,0),bit_order="msb_first")
+    c.add_hex_display((0,0),digits=4)
+    c.add_callout((0,0),elbow="hv",arrow="none")
+    c.add_reset_pulse((0,0),active_high=True)
+    c.add_breakpoint((0,0),mode="trigger")
+    tr:s.ControlResult=sim.trigger_reset_pulse({"label":"Boot","path":[1]})
+    run:s.SimRunResult=sim.run(ticks=10,stop_on_breakpoint=True)
+    reason:str=run["stop_reason"]
+    hits:list[s.BreakpointHit]=tr["breakpoint_hits"]+sim.tick()["breakpoint_hits"]+sim.step()["breakpoint_hits"]+run["breakpoint_hits"]
+    sample:s.SignalValue=hits[0]["actual"]
+    remaining:int=sim.state()["reset_pulse_remaining"]["1"]
+    sim.test([s.step.trigger_reset_pulse("Unit/Boot")])
 def author(p:s.PatchBuilder, source:s.PortRef, target:s.Endpoint)->None:
     color:s.Color = (10, 20, 30, 40)
     rgb:s.RGB = s.color_rgb(color)
@@ -3045,6 +3076,18 @@ if "diff" in result:
 "#;
     let negative = r#"import slew as s
 p=s.PatchBuilder()
+p.add_bit_slice((0,0),lsb="4")
+p.add_reduction_gate((0,0),op="plus")
+p.add_reset_pulse((0,0),ticks="2")
+p.add_led_bar((0,0),bit_order="descending")
+p.add_breakpoint((0,0),mode="assert")
+p.add_callout((0,0),elbow="diagonal")
+p.add_callout((0,0),arrow="start")
+p.add_hex_display((0,0),digits=9)
+def bad_hex(c:s.CircuitBuilder)->None: c.add("Hex Display",(0,0),properties={"digits":0})
+def bad_dots(c:s.CircuitBuilder)->None: c.add("Hex Display",(0,0),properties={"show_dp":1})
+def bad_pulse(sim:s.Simulation)->None: sim.trigger_reset_pulse({"port":0})
+def bad_hit(hit:s.BreakpointHit)->None: hit["mode"]="disabled"
 p.set_circuit_visibility("internal")
 def bad_mode(c:s.Client)->None: c.import_bundle("a.lrsb",".",mode="external")
 def bad_kind(c:s.Client)->None: c.library_catalog("wasm")
@@ -4269,4 +4312,91 @@ with s.managed() as ctx:
 "#).unwrap();
     let result = fixture.run(&["run", "orient.py"]);
     assert_eq!(result["ok"], true, "{result}");
+}
+
+#[test]
+fn native_devices_run_in_managed_and_standalone_clients() {
+    let fixture = Fixture::new();
+    let script = r##"
+import sys
+import slew as s
+
+def check(client, path):
+    with client.create(path) as project:
+        p=s.PatchBuilder()
+        p.add_reset_pulse((0,0),ticks=2,label="Boot")
+        p.add_breakpoint((0,0),active_high=False,label="End",message="ready")
+        p.add_bit_slice((0,100),input_bits=16,bits=4,lsb=8)
+        p.add_reduction_gate((40,100),bits=4,op="xor")
+        p.add_led_bar((0,200),bits=8,bit_order="lsb_first",on_color=(0,255,0,255))
+        p.add_hex_display((0,300),digits=4)
+        p.add_callout((0,400),dx=-50,dy=30,elbow="hv",arrow="none",color="#102030")
+        project.patch(p)
+        with project.edit() as batch:
+            c=batch.circuit(1)
+            c.add_reset_pulse((500,0),ticks=10,active_high=False)
+            c.add_breakpoint((500,0),mode="assert_equal",bits=8,enabled=False)
+            c.add_bit_slice((500,100),bits=8,lsb=16)
+            c.add_reduction_gate((540,100),op="and")
+            c.add_led_bar((500,200),bits=32,active_high=False)
+            c.add_hex_display((500,300),digits=2,show_dp=True)
+            c.add_callout((500,400),elbow="vh",arrow="both",label="Observe")
+            c.add("Hex Display",(500,500),properties={"digits":8,"show_dp":False})
+            for props in ({"digits":9},{"show_dp":1},{"digits":True}):
+                try:
+                    c.add("Hex Display",(0,0),properties=props)
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError(props)
+        parts=project.snapshot()["circuits"][0]["components"]
+        assert len(parts)==15 and parts[5]["show_dp"] is False
+        assert parts[6]["color"]==[16,32,48,255] and parts[12]["show_dp"]
+        assert parts[-1]["ports"][0]["bits"]==32 and len(parts[-1]["ports"])==1
+        project.save()
+    with client.open(path) as project:
+        sim=project.simulation
+        assert sim.open()["reset_pulse_remaining"]["1"]==2
+        first=sim.run(8)
+        assert first["stop_reason"]=="breakpoint" and first["fault"] is None
+        assert first["ticks_advanced"]==2 and first["breakpoint_hits"][0]["message"]=="ready"
+        assert sim.step()["breakpoint_hits"]==sim.tick()["breakpoint_hits"]==[]
+        assert sim.state()["active_breakpoints"]==[2]
+        assert sim.trigger_reset_pulse("Boot")["state"]["reset_pulse_remaining"]["1"]==2
+        assert sim.run(4)["breakpoint_hits"][0]["hit_count"]==2
+        assert sim.reset()["state"]["reset_pulse_remaining"]["1"]==2
+        assert sim.run(3,stop_on_breakpoint=False)["stop_reason"]=="tick_limit"
+        assert sim.test([s.step.tick(3),s.step.trigger_reset_pulse("Boot"),s.step.tick()])["passed"]
+
+if len(sys.argv)>1:
+    with s.Client(binary=sys.argv[1]) as client:
+        check(client,"standalone.lrs")
+else:
+    with s.managed() as ctx:
+        check(ctx.client,"managed.lrs")
+"##;
+    fs::write(fixture.0.join("native.py"), script).unwrap();
+    let reply = fixture.run(&["run", "native.py"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(
+        fixture.run(&["python", "sdk", "--output", "slew.py"])["ok"],
+        true
+    );
+    let output = Command::new(if cfg!(windows) { "python" } else { "python3" })
+        .current_dir(&fixture.0)
+        .args(["-E", "-B", "native.py", BIN])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for file in ["managed.lrs", "standalone.lrs"] {
+        assert!(
+            fs::read(fixture.0.join(file))
+                .unwrap()
+                .starts_with(b"LRS\0\0\x04")
+        );
+    }
 }
