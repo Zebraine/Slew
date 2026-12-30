@@ -14,8 +14,8 @@ fn catalog_names_are_unique_and_all_statically_addable_kinds_can_be_placed_by_na
         .unwrap();
     assert_eq!(catalog["schema"], 1);
     let kinds = catalog["kinds"].as_array().unwrap();
-    assert_eq!(kinds.len(), 68);
-    assert_eq!(kinds.iter().filter(|c| c["addable"] == true).count(), 67);
+    assert_eq!(kinds.len(), 74);
+    assert_eq!(kinds.iter().filter(|c| c["addable"] == true).count(), 73);
     let mut names = BTreeSet::new();
     let mut dynamic = BTreeSet::new();
     let mut ops = vec![json!({"op":"add_circuit","name":"child"})];
@@ -84,7 +84,15 @@ fn catalog_names_are_unique_and_all_statically_addable_kinds_can_be_placed_by_na
             assert_eq!(c["property_types"][key], *canonical);
             assert_schema_value(spec, &c[key]);
         }
-        assert!(keys.is_disjoint(&BTreeSet::from(["stored", "ticks", "ports", "circuit_id"])));
+        assert!(keys.is_disjoint(&BTreeSet::from([
+            "stored",
+            "remaining_ticks",
+            "active",
+            "hit_count",
+            "ports",
+            "circuit_id"
+        ])));
+        assert_eq!(keys.contains("ticks"), c["kind"] == "Reset Pulse");
         assert_eq!(keys.contains("value"), c["kind"] == "Constant");
         assert!(
             entry["name"] == op["kind"]

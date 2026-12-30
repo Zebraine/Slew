@@ -78,6 +78,16 @@ fn live_png_and_state_preserve_initial_hits_and_show_all_instruments() {
         {"assert":{"target":1,"op":"eq","value":1}},{"assert":{"target":6,"op":"eq","value":8}},
         {"assert":{"target":7,"op":"eq","value":1}},{"assert":{"target":{"id":4,"port":"dp"},"op":"eq","value":128}}]})).unwrap();
     assert_eq!(test["assertions_passed"], 4);
+    let batch = b
+        .call(
+            "simulation_batch",
+            json!({"cases":[{"steps":[
+                {"tick":{"count":3}},{"trigger_reset_pulse":{"target":1}},
+                {"run":{"ticks":3}},{"assert":{"target":1,"op":"eq","value":0}}
+            ]}]}),
+        )
+        .unwrap();
+    assert_eq!(batch["passed"], true, "{batch}");
 }
 
 #[test]
@@ -144,7 +154,13 @@ fn nested_breakpoints_stop_together_once_per_transition_and_pulses_rearm() {
     assert_eq!(run(&mut b)["breakpoint_hits"], expected(2));
     b.call("simulation_reset", json!({})).unwrap();
     assert_eq!(state(&mut b)["reset_pulse_remaining"]["1"], 2);
-    assert_eq!(run(&mut b)["breakpoint_hits"], expected(1));
+    assert_eq!(
+        b.call("simulation_tick", json!({})).unwrap()["breakpoint_hits"],
+        json!([])
+    );
+    let tick = b.call("simulation_tick", json!({})).unwrap();
+    assert_eq!(tick["stop_reason"], "breakpoint");
+    assert_eq!(tick["breakpoint_hits"], expected(1));
     b.call("simulation_reset", json!({})).unwrap();
     let ignored = b
         .call(
