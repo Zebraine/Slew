@@ -32,6 +32,14 @@ Slew then tries the saved absolute fallback. For Wasm, **Settings → Advanced �
 
 The CLI reads user search paths only with `--library-config FILE` before the command. Its user store is `libraries/` beside that file. Use `slew-cli library paths` to check the effective directories and `slew-cli library list --kind plugin` to see discovered modules. [Install or remove files](cli.md#install-libraries-and-transfer-projects) with `library install` or `library remove`. For a single write you can specify `--store DIR`. To transfer a project with its modules, export a [portable bundle](formats.md#portable-bundles).
 
+## Repository verification
+
+Save sources under **Settings → Libraries → Plugin repositories** or enter a one-time reference in [**Manage Libraries… → Repositories**](desktop.md#plugin-repositories). GitHub references `owner/repo` and `owner/repo@tag` select the latest or tagged release’s `slew-plugins.json` asset. A direct HTTPS URL points to the manifest. The desktop contacts a repository only for **Fetch** (including **Enter** in the reference field) or **Download & Install**. Project loading, library discovery, dependency resolution and simulation use local files only.
+
+**Fetch** reads a [schema 1 manifest](adr/0025-external-plugin-repositories-and-split.md#repository-manifest) of at most 1 MiB. Only Wasm entries are supported. Plugins requiring an ABI other than 5 or a newer Slew release remain visible with installation disabled. Search and tab changes reuse the downloaded manifest for the current manager session.
+
+Choose sources you trust. The manifest supplies the expected hash, so a compromised publisher could change both a module and its hash. **Download & Install** checks the selected file’s size (up to 4 MiB) and SHA-256, rejects Wasm imports, then validates ABI 5 and the exact `Describe` ID and version in Wasmtime. The user store publishes verified files atomically and refuses conflicting filenames or identities. Installation refreshes local availability without editing the project. Use **Browse libraries → Add to Project** for an undoable registration.
+
 ## Resource limits and faults
 
 - Each plugin instance is capped at **16 MiB** of linear memory and **10,000,000** Wasmtime fuel units per request.

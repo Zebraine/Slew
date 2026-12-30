@@ -38,13 +38,24 @@ The left explorer separates circuits and components across its two tabs: **Proje
 2. Choose **Install Library File…** to copy a validated `.lrs` or `.wasm` file into your user store. Slew reuses an identical file and reports a conflict if the contents differ. Install any required Wasm files separately.
 3. Choose **Add to Project** on a listed library. The manager stays open and reports each result so you can add several libraries before closing with **×**. A Wasm module registers its tools under **Components → Plugins**. A circuit library adds read-only snapshots of all public exports, including the helpers they need, under **Project → Libraries**. Transitive helpers stay hidden from the explorer and public exports.
 
-Use **Ctrl+F** (**Cmd+F** on macOS) to search both tabs. Each word must occur somewhere in the library’s name, identity, status, origin, path, public circuits or tools. The search stays in place across updates and file selection. Press **Esc** to clear it.
+Use **Ctrl+F** (**Cmd+F** on macOS) to search **Project Libraries** and **Browse libraries**. Each word must occur somewhere in the library’s name, identity, status, origin, path, public circuits or tools. The search stays in place across updates and file selection. Press **Esc** to clear it.
 
 Drag a snapshot onto a local circuit to place an instance. Double-click its entry to inspect it. Its read-only banner offers **Detach to Local** to edit an independent copy, or **Open Source** to open the resolved library after handling any unsaved changes. To make all snapshots from one library editable together, choose **Detach** on its **Project Libraries** row.
 
 Choose **Remove from Project…** on a **Project Libraries** row to review the impact. Removing an unused circuit library removes its embedded exports and helpers. Removing an unused Wasm plugin clears only the selected version’s registration. Both changes support **Undo** and leave files on disk untouched. **Esc** or **×** returns to the filtered list.
 
 When circuits still use a library, the review lists the parent circuits and instance IDs. Choose **Back** to edit those instances or **Detach to Local** to keep the complete circuit library as editable local definitions with the same connections. Detaching preserves Wasm instances. Remove all instances of a plugin before removing its registration. If a plugin is missing or incompatible, use **Relink…** to locate a matching module.
+
+### Plugin repositories
+
+Under **Settings → Libraries → Plugin repositories**, use **Add official repository** for `Zebraine/slew-plugins` or enter a reference and choose **Add repository**. Use `owner/repo` for the latest GitHub release, `owner/repo@tag` for a specific release, or an HTTPS URL for the manifest itself. You can save up to 16 distinct sources in order. **Copy** copies the reference. **Remove** forgets it and leaves installed files in place.
+
+1. Open **Project → Manage Libraries… → Repositories**. Choose a saved source or the official shortcut, or type a one-time reference. Only **Fetch** or **Enter** in the reference field requests the manifest.
+2. Press **Ctrl+F** to filter the results by localized or original name, plugin ID, version or filename. This search runs locally. **Incompatible** explains the required ABI or minimum Slew version.
+3. For a trusted source, choose **Download & Install** on an **Available** or **Update available** row. **Cancel** stops a pending request. Slew verifies the module before saving it in `$CONFIG/slew/libraries/`. A matching digest shows **Installed**. A different version or digest for the same ID shows **Update available**. Conflicting files are never overwritten.
+4. The manager stays open. Already registered dependencies can become available immediately. To register a new module, switch to **Browse libraries** and choose **Add to Project**. Installation alone leaves the document and undo history unchanged.
+
+Opening a project or the manager, switching tabs, checking local sources, searching, resolving dependencies and running a simulation all work offline. See [repository verification](plugins.md#repository-verification) for compatibility and trust checks.
 
 ### Delete a file from the user store
 
@@ -116,7 +127,7 @@ Slew stores `slew/preferences.json` under the user configuration directory. On L
 - In **Settings → Editor → Default font family**, choose **System default** or an installed font for new labels. Remembered templates retain edited fonts. Use **Font family** in the Inspector to change text, component labels, circuit labels or appearance text. If a font is missing, the canvas and PNG exports use a fallback while the project keeps the original name.
 - **Settings → Files & Recovery → File dialog** offers **Built-in** (default) and **System**. If the operating system cannot open its picker, Slew opens the built-in picker for that request. Both pickers support open, save and folder selection. The memory editor imports and exports standalone `.hex` images in `v2.0 raw` format.
 - **Settings → Libraries** shows the **Global Library Store** beside `preferences.json`. Use **Add Directory…** and **Remove** to manage up to 16 distinct additional search directories. Slew searches them in order after the user store. Relative paths start at the preferences file’s directory.
-- Desktop and CLI preferences use **v22**. The host keeps `libraries.directories` on this machine and excludes it from settings exports. `simulation.tick_hz` stores **Unlimited** as `0`.
+- Desktop and CLI preferences use **v23**. Portable exports omit `libraries.directories` and `libraries.repositories`. Imports preserve both lists on this machine. `simulation.tick_hz` stores **Unlimited** as `0`.
 
 ## Performance Overlay
 
