@@ -105,6 +105,7 @@ impl Simulator {
         self.has_clocks()
     }
     pub(crate) fn tick_clocks(&mut self) {
+        self.tick_pulses();
         self.display_ticks = self.display_ticks.saturating_add(1);
         self.update_displays(None);
         for i in 0..self.plan.clocks.len() {

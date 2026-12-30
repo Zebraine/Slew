@@ -22,6 +22,7 @@ const FORMAT: &str = "slew-project";
 const VERSION_V1: u16 = 1;
 const VERSION_V2: u16 = 2;
 const VERSION_V3: u16 = 3;
+const VERSION_V4: u16 = 4;
 
 // Keep omitted v1 fields distinct from v2 defaults, including an explicit null origin.
 fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
@@ -168,7 +169,7 @@ impl Native {
             return Err(Error("Unsupported native payload format or version".into()));
         }
         for part in self.circuits.iter().flat_map(|d| &d.components) {
-            part.check_frame(version)?;
+            part.check_schema(version)?;
         }
         let libraries = version >= VERSION_V2;
         if self.circuit_libraries.is_some() != libraries
@@ -188,7 +189,9 @@ impl Native {
     }
     fn encode_with(project: &Project, context: &mut slew_core::ValidationContext) -> Result<Self> {
         project.validate_with(context).map_err(Error)?;
-        let version = if project.has_frames() {
+        let version = if project.has_v4_primitives() {
+            VERSION_V4
+        } else if project.has_frames() {
             VERSION_V3
         } else if project.uses_v2_features() {
             VERSION_V2

@@ -21,6 +21,8 @@ pub(super) enum Operation {
     Controlled(ControlledLogic),
     Switch(u8, Option<slew_core::TransistorType>),
     Extend(u8, Extension),
+    Slice(u8, u8),
+    Reduction(slew_core::ReductionOp),
 }
 
 impl Operation {
@@ -58,6 +60,8 @@ impl Operation {
             Kind::ControlledBuffer | Kind::ControlledInverter => {
                 Self::Controlled(c.controlled_logic().expect("matched component kind"))
             }
+            Kind::BitSlice => Self::Slice(c.bit_slice.lsb, c.bits),
+            Kind::ReductionGate => Self::Reduction(c.reduction.op),
             Kind::BitExtender => Self::Extend(c.bits.clamp(1, 32), c.extension),
             _ => unreachable!("analysis admits only supported pure operations"),
         }
@@ -105,6 +109,12 @@ impl Operation {
                 ports.get(3).map_or(Bit::Unknown, |p| p.bit(0)),
             ),
             Self::Controlled(c) => bus::evaluate(c, ports[1], ports[2].bit(0)),
+            Self::Slice(lsb, width) => {
+                return emit(1, super::Packed::from(ports[0]).slice(*lsb, *width).into());
+            }
+            Self::Reduction(op) => {
+                return emit(1, super::Packed::from(ports[0]).reduce(*op).into());
+            }
             Self::Extend(width, extension) => {
                 let input = ports[1];
                 let extra = match extension {

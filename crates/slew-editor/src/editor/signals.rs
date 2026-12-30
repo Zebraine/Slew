@@ -227,6 +227,12 @@ fn port_name(c: &Component, index: usize, libraries: &[Library]) -> String {
         | Kind::Ground
         | Kind::Probe
         | Kind::Splitter
+        | Kind::BitSlice
+        | Kind::ReductionGate
+        | Kind::ResetPulse
+        | Kind::LedBar
+        | Kind::Breakpoint
+        | Kind::Callout
         | Kind::BitExtender => tr(c.kind.name()).to_owned(),
     }
 }

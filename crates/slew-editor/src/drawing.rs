@@ -888,6 +888,27 @@ fn body_graphics(
                 true,
             );
         }
+        Kind::Callout => path(
+            vec![Vec2F::ZERO, vec2(c.callout.dx as f32, c.callout.dy as f32)],
+            false,
+        ),
+        Kind::BitSlice
+        | Kind::ReductionGate
+        | Kind::ResetPulse
+        | Kind::LedBar
+        | Kind::Breakpoint => {
+            let rect = bounds(c);
+            p.rect(
+                RectF::from_min_max(
+                    canvas.screen_vec(rect.min.to_vec()),
+                    canvas.screen_vec(rect.max.to_vec()),
+                ),
+                2.,
+                fill,
+                stroke,
+                Placement::Inside,
+            );
+        }
         Kind::Frame => frame::draw(p, canvas, c, color),
         Kind::Text => {}
     }

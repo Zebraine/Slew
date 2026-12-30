@@ -536,6 +536,9 @@ fn toolbar_catalogue_and_thumbnail_emit_their_own_scaled_strokes() {
     doc.add_component(frame);
     let with_frame: Vec<_> = thumbnails::Thumbnail::new(&doc).lines(p.palette).collect();
     assert_eq!(with_frame, baseline);
+    doc.add_component(Component::new(Kind::Callout, Point::new(750, 500)));
+    let with_callout: Vec<_> = thumbnails::Thumbnail::new(&doc).lines(p.palette).collect();
+    assert_eq!(with_callout, baseline);
 }
 
 fn markers(c: &Circuit) -> Vec<(Point, Option<Id>)> {

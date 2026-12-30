@@ -54,7 +54,7 @@ pub fn report(p: &Project, runs: usize) -> Result<Value> {
     if !(1..=10000).contains(&runs) {
         return Err(Error("Expected 1..10000 samples".into()));
     }
-    if p.has_frames() || p.uses_v2_features() {
+    if p.has_v4_primitives() || p.has_frames() || p.uses_v2_features() {
         return Err(Error(
             "Legacy JSON and Postcard comparisons require a v1 project".into(),
         ));

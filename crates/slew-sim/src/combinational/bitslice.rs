@@ -550,6 +550,12 @@ impl Operation {
             Self::Parity(c, present) => logic::parity(c, present, p),
             Self::Plexer(c) => logic::plexer(c, p),
             Self::Arithmetic(c) if !self.scalar() => arithmetic::evaluate(c, p),
+            Self::Slice(lsb, width) => {
+                let (input, output) = p.split_at_mut(1);
+                let start = usize::from(*lsb);
+                output[0].copy_from_slice(&input[0][start..start + usize::from(*width)]);
+            }
+            Self::Reduction(op) => p[1][0] = logic::reduction(*op, &p[0]),
             Self::Extend(_, kind) => {
                 let high = match kind {
                     Extension::Zero => Plane::ZERO,

@@ -101,7 +101,14 @@ impl Pen<'_> {
                     .rect_filled(self.bounds((1, 1), (9, 4)), 1., self.stroke.color);
             }
             Kind::Text => self.symbol(Icon::Text, (2, 2), (14, 14)),
-            Kind::Subcircuit(_) | Kind::Plugin => self.symbol(Icon::Chip, (0, 0), (16, 16)),
+            Kind::BitSlice
+            | Kind::ReductionGate
+            | Kind::ResetPulse
+            | Kind::LedBar
+            | Kind::Breakpoint
+            | Kind::Callout
+            | Kind::Subcircuit(_)
+            | Kind::Plugin => self.symbol(Icon::Chip, (0, 0), (16, 16)),
             Kind::Splitter => {
                 self.line((1, 8), (15, 8));
                 self.path([(5, 8), (10, 3), (15, 3)]);

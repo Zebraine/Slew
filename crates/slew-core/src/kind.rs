@@ -46,17 +46,24 @@ pub enum Kind {
     Plexer(Plexer),
     Arithmetic(Arithmetic),
     Frame,
+    BitSlice,
+    ReductionGate,
+    ResetPulse,
+    LedBar,
+    Breakpoint,
+    Callout,
 }
 
 impl Kind {
     pub fn is_annotation(self) -> bool {
-        matches!(self, Self::Text | Self::Frame)
+        matches!(self, Self::Text | Self::Frame | Self::Callout)
     }
     pub fn rotatable(self) -> bool {
         !matches!(
             self,
             Self::Text
                 | Self::Frame
+                | Self::Callout
                 | Self::Keyboard
                 | Self::Tty
                 | Self::SevenSegment
@@ -80,6 +87,12 @@ impl Kind {
             self,
             Self::Text
                 | Self::Frame
+                | Self::BitSlice
+                | Self::ReductionGate
+                | Self::ResetPulse
+                | Self::LedBar
+                | Self::Breakpoint
+                | Self::Callout
                 | Self::Tunnel
                 | Self::Button
                 | Self::Switch
@@ -123,6 +136,12 @@ impl Kind {
             Self::Tunnel => "Tunnel",
             Self::Text => "Text",
             Self::Frame => "Frame",
+            Self::Callout => "Callout",
+            Self::BitSlice => "Bit Slice",
+            Self::ReductionGate => "Reduction Gate",
+            Self::ResetPulse => "Reset Pulse",
+            Self::LedBar => "LED Bar",
+            Self::Breakpoint => "Breakpoint",
             Self::Constant => "Constant",
             Self::Power => "Power",
             Self::Ground => "Ground",

@@ -378,8 +378,8 @@ impl<'a> Layout<'a> {
             .map(|c| (c.id, Rect::body(c)))
             .collect();
         for (i, (_, body)) in bodies.iter().enumerate() {
-            // Frames are underlays. Text still reserves space for legibility.
-            if circuit.components[i].kind != Kind::Frame {
+            // Frames and callouts allow routes through their bounds. Text still reserves space for legibility.
+            if !matches!(circuit.components[i].kind, Kind::Frame | Kind::Callout) {
                 body_index.insert(i, *body);
             }
         }

@@ -42,7 +42,10 @@ fn input(p: &Component) -> bool {
 }
 
 fn output(p: &Component) -> bool {
-    matches!(p.kind, Kind::Probe | Kind::Led | Kind::HexDisplay) || p.kind == Kind::Pin && p.output
+    matches!(
+        p.kind,
+        Kind::Probe | Kind::Led | Kind::LedBar | Kind::Breakpoint | Kind::HexDisplay
+    ) || p.kind == Kind::Pin && p.output
 }
 
 // Iterative Kosaraju avoids recursion even on a full sheet of chained gates.

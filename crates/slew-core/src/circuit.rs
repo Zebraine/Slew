@@ -206,6 +206,8 @@ impl Circuit {
                 c.position = c.position + delta;
                 if c.kind == crate::Kind::Frame {
                     c.position = c.frame.clamp_position(c.position);
+                } else if c.kind == crate::Kind::Callout {
+                    c.position = c.callout.clamp_position(c.position);
                 }
             }
         }

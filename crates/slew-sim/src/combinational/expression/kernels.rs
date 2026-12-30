@@ -68,6 +68,8 @@ impl Operation {
                 );
             }
             Self::Constant(v) => return emit(0, (*v).into()),
+            Self::Slice(lsb, width) => return emit(1, ports[0].slice(*lsb, *width)),
+            Self::Reduction(op) => return emit(1, ports[0].reduce(*op)),
             Self::Extend(width, kind) => {
                 let a = ports[1];
                 let high = match kind {

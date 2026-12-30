@@ -42,7 +42,7 @@ impl Simulator {
             self.pending.insert(port, value);
         }
     }
-    pub(crate) fn single_output(&self, entry: &Entry) -> (Id, Value) {
+    pub(crate) fn single_output(&self, entry: &Entry) -> (network::Port, Value) {
         let c = &self.circuit.components[entry.component];
         let read = |index| entry.port(index, &self.values);
         let output = match c.kind {
@@ -75,6 +75,22 @@ impl Simulator {
             Kind::Constant => Value::known(c.bits, c.constant),
             Kind::Power => Value::filled(c.bits, Bit::One),
             Kind::Ground => Value::known(c.bits, 0),
+            Kind::BitSlice => {
+                return (
+                    (c.id, 1),
+                    crate::packed::Packed::from(read(0))
+                        .slice(c.bit_slice.lsb, c.bits)
+                        .into(),
+                );
+            }
+            Kind::ReductionGate => {
+                return (
+                    (c.id, 1),
+                    crate::packed::Packed::from(read(0))
+                        .reduce(c.reduction.op)
+                        .into(),
+                );
+            }
             Kind::BitExtender => {
                 let input = read(1);
                 let extra = match c.extension {
@@ -93,7 +109,7 @@ impl Simulator {
             }
             _ => unreachable!("compiled single-output component"),
         };
-        (c.id, output)
+        ((c.id, 0), output)
     }
     pub(crate) fn multiple_outputs(&self, entry: &Entry) -> Vec<(network::Port, Value)> {
         let c = &self.circuit.components[entry.component];

@@ -81,7 +81,7 @@ impl Thumbnail {
     fn component(&mut self, c: &Component) {
         let world = |v| local(c, v).to_point();
         match c.kind {
-            Kind::Text | Kind::Frame => (),
+            Kind::Frame | Kind::Text | Kind::Callout => (),
             Kind::Plugin => {
                 let Some(plugin) = &c.plugin else {
                     self.missing = true;
@@ -188,6 +188,11 @@ impl Thumbnail {
             | Kind::Ground
             | Kind::Probe
             | Kind::Splitter
+            | Kind::BitSlice
+            | Kind::ReductionGate
+            | Kind::ResetPulse
+            | Kind::LedBar
+            | Kind::Breakpoint
             | Kind::BitExtender
             | Kind::Clock
             | Kind::FlipFlop(_)

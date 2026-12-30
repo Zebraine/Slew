@@ -45,6 +45,9 @@ fn builtin(c: &Component, port: usize) -> ReleaseCapability {
         | Kind::Power
         | Kind::Ground
         | Kind::Arithmetic(_)
+        | Kind::BitSlice
+        | Kind::ReductionGate
+        | Kind::ResetPulse
         | Kind::BitExtender
         | Kind::Clock
         | Kind::FlipFlop(_)
@@ -62,6 +65,9 @@ fn builtin(c: &Component, port: usize) -> ReleaseCapability {
         | Kind::Tunnel
         | Kind::Text
         | Kind::Frame
+        | Kind::Callout
+        | Kind::LedBar
+        | Kind::Breakpoint
         | Kind::Probe
         | Kind::Splitter
         | Kind::Tty

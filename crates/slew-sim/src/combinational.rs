@@ -338,11 +338,14 @@ pub(crate) fn classify(c: &Component) -> Classification {
         | Kind::TransmissionGate
         | Kind::ControlledBuffer
         | Kind::ControlledInverter
+        | Kind::BitSlice
+        | Kind::ReductionGate
         | Kind::BitExtender
         | Kind::Rom
         | Kind::PlaRom => Pure,
         Kind::Pin if !c.output => Boundary(B::ExternalInput),
         Kind::Clock
+        | Kind::ResetPulse
         | Kind::FlipFlop(_)
         | Kind::Latch(_)
         | Kind::Register
@@ -364,6 +367,9 @@ pub(crate) fn classify(c: &Component) -> Classification {
         | Kind::Tunnel
         | Kind::Text
         | Kind::Frame
+        | Kind::Callout
+        | Kind::LedBar
+        | Kind::Breakpoint
         | Kind::Probe
         | Kind::Splitter
         | Kind::Led

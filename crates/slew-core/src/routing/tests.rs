@@ -651,7 +651,7 @@ fn keepouts_cover_unsnapped_steps_shortcuts_and_only_exempt_own_terminals() {
 }
 
 #[test]
-fn frames_never_obstruct_routes_or_create_body_findings() {
+fn frames_and_callouts_never_obstruct_routes_or_create_body_findings() {
     for y in [0, -70] {
         let mut c = Circuit::default();
         let ports = [
@@ -660,6 +660,9 @@ fn frames_never_obstruct_routes_or_create_body_findings() {
         ];
         let direct = route(&c, &ports, RouteStyle::Wire, None).unwrap();
         c.add_component(Component::new(Kind::Frame, Point::new(-10, y)));
+        let mut callout = Component::new(Kind::Callout, Point::new(80, -20));
+        callout.callout.dy = 40;
+        c.add_component(callout);
         let plan = route(&c, &ports, RouteStyle::Wire, None).unwrap();
         assert_eq!(plan.wires, direct.wires);
         apply(&mut c, plan);

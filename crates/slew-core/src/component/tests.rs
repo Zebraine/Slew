@@ -237,6 +237,12 @@ fn all_terminal_names_are_unique_and_world_bounds_include_every_port() {
         Kind::Probe,
         Kind::Splitter,
         Kind::BitExtender,
+        Kind::BitSlice,
+        Kind::ReductionGate,
+        Kind::ResetPulse,
+        Kind::LedBar,
+        Kind::Breakpoint,
+        Kind::Callout,
         Kind::Clock,
         Kind::Register,
         Kind::Counter,
@@ -322,6 +328,138 @@ fn all_terminal_names_are_unique_and_world_bounds_include_every_port() {
         (Point::new(-230, 360), Point::new(-200, 380))
     );
     check(plugin);
+}
+
+#[test]
+fn native_bus_and_observer_ports_are_fixed_across_rotations() {
+    use Facing::*;
+    use PortRole::*;
+    let p = Point::new;
+    for (kind, input, output, height) in
+        [(Kind::BitSlice, 32, 8, 10), (Kind::ReductionGate, 8, 1, 15)]
+    {
+        let mut c = Component::new(kind, Point::ZERO);
+        assert!(kind.rotatable());
+        assert_eq!(c.grid_bounds(), (p(-40, -height), p(0, height)));
+        assert_eq!(c.local_ports(), [p(-40, 0), Point::ZERO]);
+        assert_eq!([0, 1].map(|i| c.port_name(i).unwrap()), ["in", "out"]);
+        assert_eq!([0, 1].map(|i| c.port_width(i).unwrap()), [input, output]);
+        assert_eq!(c.port_width(2), None);
+        check_ports(c.clone(), &[(Input, West), (Output, East)]);
+        for facing in Facing::ALL {
+            c.facing = facing;
+            assert_eq!(c.ports(), [facing.transform(p(-40, 0)), Point::ZERO]);
+        }
+    }
+    let mut gate = Component::new(Kind::ReductionGate, Point::ZERO);
+    assert_eq!(gate.reduction.op, ReductionOp::Or);
+    for op in [
+        ReductionOp::And,
+        ReductionOp::Nand,
+        ReductionOp::Or,
+        ReductionOp::Nor,
+        ReductionOp::Xor,
+        ReductionOp::Xnor,
+    ] {
+        gate.reduction.op = op;
+        assert_eq!(gate.grid_bounds(), (p(-40, -15), p(0, 15)));
+        assert_eq!(gate.ports(), [p(-40, 0), Point::ZERO]);
+    }
+    let pulse = Component::new(Kind::ResetPulse, Point::ZERO);
+    assert!(pulse.reset_pulse.active_high);
+    assert_eq!(pulse.reset_pulse.ticks, 2);
+    assert_eq!(pulse.grid_bounds(), (p(-20, -10), p(0, 10)));
+    assert_eq!(pulse.port_width(0), Some(1));
+    assert_eq!(pulse.port_name(0).as_deref(), Some("out"));
+    check_ports(pulse, &[(Output, East)]);
+    let mut bp = Component::new(Kind::Breakpoint, Point::ZERO);
+    assert_eq!(bp.facing, West);
+    assert!(bp.breakpoint.active_high && bp.breakpoint.enabled && bp.breakpoint.message.is_empty());
+    assert_eq!(bp.ports(), [Point::ZERO]);
+    assert_eq!(bp.port_name(0).as_deref(), Some("trigger"));
+    bp.bits = 16;
+    assert_eq!(bp.port_width(0), Some(1));
+    check_ports(bp.clone(), &[(Input, East)]);
+    bp.breakpoint.mode = BreakpointMode::AssertEqual;
+    assert_eq!(bp.local_ports(), [p(0, -10), p(0, 10), p(-10, 20)]);
+    assert_eq!(bp.grid_bounds(), (p(0, -20), p(30, 20)));
+    assert_eq!(
+        [0, 1, 2].map(|i| bp.port_name(i).unwrap()),
+        ["actual", "expected", "enable"]
+    );
+    assert_eq!([0, 1, 2].map(|i| bp.port_width(i).unwrap()), [16, 16, 1]);
+    check_ports(bp, &[(Input, East), (Input, East), (Input, South)]);
+}
+
+#[test]
+fn native_displays_preserve_anchors_and_use_declared_bus_widths() {
+    use Facing::*;
+    let p = Point::new;
+    let mut bar = Component::new(Kind::LedBar, Point::ZERO);
+    assert_eq!(bar.led_bar.bit_order, LedBarOrder::MsbFirst);
+    assert_eq!(bar.facing, West);
+    assert_eq!(bar.io, Io::for_kind(Kind::Led));
+    assert_eq!(bar.grid_bounds(), (p(0, -10), p(80, 10)));
+    assert_eq!(bar.ports(), [Point::ZERO]);
+    assert_eq!(bar.port_width(0), Some(8));
+    assert_eq!(bar.port_name(0).as_deref(), Some("in"));
+    check_ports(bar.clone(), &[(PortRole::Input, East)]);
+    bar.bits = 32;
+    bar.facing = North;
+    assert_eq!(bar.grid_bounds(), (p(-10, 0), p(10, 320)));
+    let mut hex = Component::new(Kind::HexDisplay, Point::ZERO);
+    assert_eq!(hex.port_name(0).as_deref(), Some("in"));
+    for digits in 1..=8 {
+        hex.io.set_hex_digits(digits);
+        assert_eq!(hex.io.hex_show_dp, digits == 1);
+        for dp in [true, false] {
+            hex.io.hex_show_dp = dp;
+            assert_eq!(hex.requires_v4(), digits > 1 || !dp);
+            assert_eq!(
+                hex.grid_bounds(),
+                (p(-15, -60), p(40 * i32::from(digits) - 15, 0))
+            );
+            assert_eq!(
+                hex.ports(),
+                if dp {
+                    vec![Point::ZERO, p(10, 0)]
+                } else {
+                    vec![Point::ZERO]
+                }
+            );
+            assert_eq!(hex.port_width(0), Some(4 * digits));
+            assert_eq!(hex.port_width(1), dp.then_some(digits));
+            assert_eq!(hex.port_name(1).as_deref(), dp.then_some("dp"));
+            for i in 0..hex.ports().len() {
+                assert_eq!(hex.port_side(i), Some(South));
+                assert_eq!(hex.port_role(i), Some(PortRole::Input));
+            }
+        }
+    }
+}
+
+#[test]
+fn callout_bounds_include_the_tail_label_without_creating_contacts() {
+    let p = Point::new;
+    let mut c = Component::new(Kind::Callout, p(100, 200));
+    assert!(c.kind.is_annotation() && c.kind.has_label() && !c.kind.rotatable());
+    assert_eq!(c.color, [23, 88, 203]);
+    assert_eq!(c.callout.head(c.position), p(180, 200));
+    assert_eq!(c.callout.arrow, CalloutArrow::End);
+    assert_eq!(c.callout.elbow, CalloutElbow::Straight);
+    c.callout.dx = -80;
+    c.callout.dy = -100;
+    c.label = "Control".into();
+    for elbow in [CalloutElbow::Straight, CalloutElbow::Hv, CalloutElbow::Vh] {
+        c.callout.elbow = elbow;
+        assert_eq!(c.grid_bounds(), (p(20, 100), p(100, 200)));
+        assert_eq!(c.label_bounds().unwrap().0.x, 101);
+        assert!(c.visual_bounds().1.x > 100);
+    }
+    let mut circuit = Circuit::default();
+    circuit.add_component(c);
+    assert!(circuit.connectivity().terminals.is_empty());
+    assert_eq!(circuit.connectivity().net_count, 0);
 }
 
 #[test]

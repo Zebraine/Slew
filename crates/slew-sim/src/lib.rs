@@ -2,6 +2,8 @@
 //! Bounded signal propagation and sequential state, independent of the GUI.
 pub mod analysis;
 mod budget;
+mod instruments;
+pub use instruments::BreakpointHit;
 pub mod combinational;
 mod engine;
 mod execution;
@@ -110,6 +112,7 @@ pub struct Simulator {
     matrices: BTreeMap<Id, displays::MatrixState>,
     display_decoders: BTreeMap<Id, [Value; 7]>,
     display_ticks: u64,
+    instruments: instruments::Instruments,
     storage: engine::States<sequential::State>,
     memories: engine::States<memory::State>,
     drives: BTreeMap<network::Port, Value>,
@@ -145,6 +148,7 @@ impl Default for Simulator {
             matrices: BTreeMap::new(),
             display_decoders: BTreeMap::new(),
             display_ticks: 0,
+            instruments: Default::default(),
             storage: Default::default(),
             memories: Default::default(),
             drives: BTreeMap::new(),

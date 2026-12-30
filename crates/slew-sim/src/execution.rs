@@ -15,6 +15,7 @@ pub(crate) struct Plan {
     pub matrices: Vec<Entry>,
     pub decoders: Vec<Entry>,
     pub terminals: Vec<Entry>,
+    pub breakpoints: Vec<Entry>,
     /// Ordinals in storage, including clock sources.
     pub clocks: Vec<usize>,
     pub has_clocks: bool,
@@ -104,8 +105,8 @@ impl Plan {
             if c.kind == Kind::Clock {
                 plan.clocks.push(plan.storage.len());
             }
-            plan.has_clocks |=
-                c.kind == Kind::Clock || (c.kind == Kind::DotMatrix && c.io.matrix_persistence > 0);
+            plan.has_clocks |= matches!(c.kind, Kind::Clock | Kind::ResetPulse)
+                || (c.kind == Kind::DotMatrix && c.io.matrix_persistence > 0);
             let group = match c.kind {
                 Kind::Gate(_)
                 | Kind::Parity(_)
@@ -117,6 +118,8 @@ impl Plan {
                 | Kind::Constant
                 | Kind::Power
                 | Kind::Ground
+                | Kind::BitSlice
+                | Kind::ReductionGate
                 | Kind::BitExtender => &mut plan.single,
                 Kind::Plexer(slew_core::Plexer::DisplayDecoder) => &mut plan.decoders,
                 Kind::Plexer(_) | Kind::Arithmetic(_) => &mut plan.multiple,
@@ -124,6 +127,7 @@ impl Plan {
                     &mut plan.controls
                 }
                 Kind::Plugin => &mut plan.plugins,
+                Kind::Breakpoint => &mut plan.breakpoints,
                 Kind::DotMatrix => &mut plan.matrices,
                 kind if kind.is_sequential() => &mut plan.storage,
                 kind if kind.is_memory() => &mut plan.memories,

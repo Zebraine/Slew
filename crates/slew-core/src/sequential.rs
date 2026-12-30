@@ -202,6 +202,9 @@ impl Component {
                 .is_some_and(|p| p.output);
         }
 
+        if matches!(self.kind, Kind::BitSlice | Kind::ReductionGate) {
+            return index == 1;
+        }
         if matches!(self.kind, Kind::Joystick | Kind::Keyboard) {
             return index < 2;
         }

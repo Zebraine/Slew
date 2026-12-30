@@ -57,6 +57,19 @@ impl Packed {
     pub fn difference(self, other: Self) -> u32 {
         (self.val ^ other.val) | (self.unk ^ other.unk) | (self.err ^ other.err)
     }
+    pub fn reduce(self, op: slew_core::ReductionOp) -> Self {
+        use slew_core::ReductionOp::*;
+        let zeros = mask(self.width) & !(self.val | self.unk | self.err);
+        let result = match op {
+            And | Nand if zeros != 0 => false,
+            Or | Nor if self.val != 0 => true,
+            _ if !self.defined() => return Self::filled(1, Bit::Error),
+            And | Nand => true,
+            Or | Nor => false,
+            Xor | Xnor => self.val.count_ones() % 2 == 1,
+        };
+        Self::known(1, u32::from(result ^ matches!(op, Nand | Nor | Xnor)))
+    }
     pub fn slice(self, start: u8, width: u8) -> Self {
         let m = mask(width);
         Self {

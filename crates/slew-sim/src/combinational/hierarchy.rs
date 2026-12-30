@@ -205,6 +205,7 @@ fn depends(c: &Component, port: usize, input: u8, output: u8) -> bool {
         | Kind::ControlledInverter
         | Kind::Transistor
         | Kind::TransmissionGate => port != 1 || input == output,
+        Kind::BitSlice => input == c.bit_slice.lsb + output,
         Kind::BitExtender if output < c.input_bits => port == 1 && input == output,
         Kind::BitExtender => match c.extension {
             Extension::Input => port == 2,

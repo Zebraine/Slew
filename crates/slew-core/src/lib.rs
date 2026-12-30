@@ -58,6 +58,12 @@ pub use memory::{
     MemoryTerminal,
 };
 
+mod primitives;
+pub use primitives::{
+    BitSliceOptions, BreakpointMode, BreakpointOptions, CalloutArrow, CalloutElbow, CalloutOptions,
+    LedBarOptions, LedBarOrder, ReductionOp, ReductionOptions, ResetPulseOptions,
+};
+
 mod wiring;
 pub use wiring::{Extension, Radix, SplitAppearance, Splitter};
 

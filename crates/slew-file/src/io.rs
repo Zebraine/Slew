@@ -164,6 +164,7 @@ pub(crate) fn write(out: &mut String, c: &Component) -> Result<()> {
         Kind::Switch | Kind::Slider => !(1..=32).contains(&c.bits),
         Kind::Joystick => !(2..=5).contains(&c.bits),
         Kind::HexDisplay => c.bits != 4,
+        Kind::LedBar => !(2..=32).contains(&c.bits),
         _ => c.bits != 1,
     }) || (!c.kind.rotatable() && c.facing != Facing::East)
     {

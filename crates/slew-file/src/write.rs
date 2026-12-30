@@ -6,6 +6,12 @@ use slew_core::AgentIdKind;
 use std::fmt::Write;
 
 pub fn serialize(document: &Document) -> Result<String> {
+    if document.has_v4_primitives() {
+        return Err(Error(
+            "Legacy .circ export cannot represent native v4 components or extended Hex Displays."
+                .into(),
+        ));
+    }
     if document.has_frames() {
         return Err(Error(
             "Legacy .circ export cannot represent Frame annotations.".into(),

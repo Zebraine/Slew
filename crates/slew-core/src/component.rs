@@ -91,6 +91,12 @@ pub struct Component {
     pub color_alpha: u8,
     pub gate_options: GateOptions,
     pub frame: FrameOptions,
+    pub bit_slice: crate::BitSliceOptions,
+    pub reduction: crate::ReductionOptions,
+    pub reset_pulse: crate::ResetPulseOptions,
+    pub led_bar: crate::LedBarOptions,
+    pub breakpoint: crate::BreakpointOptions,
+    pub callout: crate::CalloutOptions,
     pub text_horizontal: HorizontalAlign,
     pub text_vertical: VerticalAlign,
     pub constant: u32,
@@ -123,14 +129,17 @@ impl Component {
             facing: match kind {
                 Kind::Power => Facing::North,
                 Kind::Ground | Kind::PullResistor => Facing::South,
-                Kind::Led | Kind::RgbLed => Facing::West,
+                Kind::Led | Kind::LedBar | Kind::Breakpoint | Kind::RgbLed => Facing::West,
                 _ => Facing::East,
             },
             bits: match kind {
                 Kind::Splitter | Kind::HexDisplay | Kind::Joystick => 4,
                 Kind::BitExtender => 16,
                 Kind::Keyboard | Kind::Tty => 7,
-                Kind::Slider
+                Kind::BitSlice
+                | Kind::ReductionGate
+                | Kind::LedBar
+                | Kind::Slider
                 | Kind::Register
                 | Kind::Counter
                 | Kind::ShiftRegister
@@ -151,14 +160,17 @@ impl Component {
                 String::new()
             },
             font: ArtworkFont {
-                size: if matches!(kind, Kind::Joystick | Kind::PlaRom | Kind::Frame) {
+                size: if matches!(
+                    kind,
+                    Kind::Joystick | Kind::PlaRom | Kind::Frame | Kind::Callout
+                ) {
                     12
                 } else {
                     14
                 },
                 ..Default::default()
             },
-            color: if kind == Kind::Frame {
+            color: if matches!(kind, Kind::Frame | Kind::Callout) {
                 [23, 88, 203]
             } else if matches!(kind, Kind::Tunnel | Kind::Joystick | Kind::PlaRom) {
                 [0, 0, 0]
@@ -168,6 +180,12 @@ impl Component {
             color_alpha: 255,
             gate_options: GateOptions::default(),
             frame: FrameOptions::default(),
+            bit_slice: crate::BitSliceOptions::default(),
+            reduction: crate::ReductionOptions::default(),
+            reset_pulse: crate::ResetPulseOptions::default(),
+            led_bar: crate::LedBarOptions::default(),
+            breakpoint: crate::BreakpointOptions::default(),
+            callout: crate::CalloutOptions::default(),
             text_horizontal: HorizontalAlign::Left,
             text_vertical: VerticalAlign::Top,
             constant: 1,
@@ -179,7 +197,7 @@ impl Component {
             },
             label_center: false,
             splitter: Splitter::default(),
-            input_bits: 8,
+            input_bits: if kind == Kind::BitSlice { 32 } else { 8 },
             extension: Extension::Zero,
             sequential: Sequential::default(),
             arithmetic: ArithmeticOptions::default(),

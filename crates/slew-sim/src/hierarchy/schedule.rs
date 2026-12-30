@@ -71,6 +71,7 @@ impl Selection {
                 }
                 Kind::Text
                 | Kind::Frame
+                | Kind::Callout
                 | Kind::Probe
                 | Kind::Splitter
                 | Kind::Tunnel
@@ -108,6 +109,7 @@ pub(super) struct Schedule {
     pub inlined: BTreeMap<Path, Projection>,
     pub programs: BTreeMap<Id, Arc<Template>>,
     pub visits: Vec<Visit>,
+    pub observers: Vec<usize>,
     pub cyclic: bool,
     /// Runtime can settle these topologies, but proof tools require a DAG.
     barrier: Option<Box<Error>>,
@@ -125,6 +127,7 @@ impl Schedule {
                 .map_or(0, |e| size_of::<Error>() + size_of_val(e.path.as_slice()))
             + self.inlined.len() * size_of::<(Path, Projection)>()
             + size_of_val(self.visits.as_slice())
+            + size_of_val(self.observers.as_slice())
             + size_of_val(self.active.as_slice())
             + self
                 .inlined
@@ -202,6 +205,9 @@ impl Schedule {
                 owner
             } else {
                 let owner = schedule.active.len();
+                if !state.sim.plan.breakpoints.is_empty() {
+                    schedule.observers.push(owner);
+                }
                 schedule.active.push(Active {
                     path: path.clone(),
                     net_base,

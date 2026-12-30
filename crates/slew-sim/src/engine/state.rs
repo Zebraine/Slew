@@ -79,6 +79,7 @@ impl Simulator {
         true
     }
     pub(crate) fn adapt_state(&mut self, circuit: &Circuit) {
+        self.instruments.adapt(circuit);
         self.inputs = circuit
             .components
             .iter()
@@ -146,6 +147,8 @@ impl Simulator {
         self.plugin_states.clear();
         self.synchronize_plugins(&self.circuit.clone());
         self.reset_displays();
+        self.instruments = Default::default();
+        self.instruments.adapt(&self.circuit);
         self.terminals = self
             .circuit
             .components
@@ -203,6 +206,7 @@ impl Simulator {
             })
             .map(|(id, value)| ((*id, 0), *value))
             .collect();
+        self.initialize_pulses();
         self.resolution = match &self.initial_resolution {
             Some(initial) if self.drives.is_empty() => (**initial).clone(),
             _ => network::Resolution::new(&self.network, &self.drives),
@@ -214,7 +218,9 @@ impl Simulator {
         self.progress.reset();
         self.limited = false;
         // Publish initial device drives. Expressions and RAM reads run on the first pass.
-        self.needs_evaluation = !self.network.drivers.is_empty() || !self.plugin_states.is_empty();
+        self.needs_evaluation = !self.network.drivers.is_empty()
+            || !self.plugin_states.is_empty()
+            || !self.plan.breakpoints.is_empty();
         self.schedule_controls(None);
         self.schedule_storage(None);
         self.schedule_decoders(true, None);
@@ -242,7 +248,18 @@ fn electrically_equal(a: &Circuit, b: &Circuit) -> bool {
             ),
             (c.kind == Kind::Constant).then_some(c.constant),
             (c.kind == Kind::Splitter).then_some(c.splitter.clone()),
-            (c.kind == Kind::BitExtender).then_some((c.input_bits, c.extension)),
+            (
+                (c.kind == Kind::BitExtender).then_some((c.input_bits, c.extension)),
+                (c.kind == Kind::BitSlice).then_some((c.input_bits, c.bit_slice)),
+                (c.kind == Kind::ReductionGate).then_some(c.reduction),
+                (c.kind == Kind::HexDisplay).then_some(c.io.hex_digits),
+                (c.kind == Kind::ResetPulse).then_some(c.reset_pulse),
+                (c.kind == Kind::Breakpoint).then_some((
+                    c.breakpoint.mode,
+                    c.breakpoint.active_high,
+                    c.breakpoint.enabled,
+                )),
+            ),
             c.kind.is_sequential().then_some(c.sequential),
             (
                 (

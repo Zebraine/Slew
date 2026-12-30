@@ -34,6 +34,16 @@ pub struct Io {
     pub matrix_input: MatrixInput,
     pub matrix_circular: bool,
     pub matrix_persistence: u32,
+    #[serde(default = "one_digit")]
+    pub hex_digits: u8,
+    #[serde(default = "show_dp")]
+    pub hex_show_dp: bool,
+}
+fn one_digit() -> u8 {
+    1
+}
+fn show_dp() -> bool {
+    true
 }
 impl Default for Io {
     fn default() -> Self {
@@ -51,10 +61,19 @@ impl Default for Io {
             matrix_input: MatrixInput::Columns,
             matrix_circular: false,
             matrix_persistence: 0,
+            hex_digits: 1,
+            hex_show_dp: true,
         }
     }
 }
 impl Io {
+    /// Select a digit count with its default decimal point policy. An explicit
+    /// hex_show_dp edit may then override that policy for any width.
+    pub fn set_hex_digits(&mut self, digits: u8) {
+        self.hex_digits = digits.clamp(1, 8);
+        self.hex_show_dp = self.hex_digits == 1;
+    }
+
     pub fn for_kind(kind: Kind) -> Self {
         let mut io = Self::default();
         if matches!(
@@ -73,7 +92,7 @@ impl Io {
         if kind == Kind::DotMatrix {
             io.on_color = [0, 255, 0, 255];
         }
-        if matches!(kind, Kind::Led | Kind::DotMatrix) {
+        if matches!(kind, Kind::Led | Kind::LedBar | Kind::DotMatrix) {
             io.off_color = [64, 64, 64, 255];
         }
         io
@@ -91,6 +110,7 @@ impl Kind {
                 | Self::Keyboard
                 | Self::Tty
                 | Self::Led
+                | Self::LedBar
                 | Self::SevenSegment
                 | Self::HexDisplay
                 | Self::RgbLed
@@ -152,7 +172,14 @@ impl Component {
             }
             Kind::Switch => [Point::new(-20, -15), Point::new(0, 15)],
             Kind::SevenSegment => [Point::new(-5, 0), Point::new(35, 60)],
-            Kind::HexDisplay => [Point::new(-15, -60), Point::new(25, 0)],
+            Kind::HexDisplay => [
+                Point::new(-15, -60),
+                Point::new(40 * i32::from(self.io.hex_digits.clamp(1, 8)) - 15, 0),
+            ],
+            Kind::LedBar => [
+                Point::new(-10 * i32::from(self.bits.clamp(2, 32)), -10),
+                Point::new(0, 10),
+            ],
             _ => [Point::new(-20, -10), Point::new(0, 10)],
         }
     }
@@ -204,7 +231,8 @@ impl Component {
             Kind::SevenSegment => (0..8)
                 .map(|i| Point::new((i % 4) * 10, (i / 4) * 60))
                 .collect(),
-            Kind::HexDisplay => vec![Point::ZERO, Point::new(10, 0)],
+            Kind::HexDisplay if self.io.hex_show_dp => vec![Point::ZERO, Point::new(10, 0)],
+            Kind::HexDisplay | Kind::LedBar => vec![Point::ZERO],
             Kind::Button | Kind::Led | Kind::Slider => vec![Point::ZERO],
             Kind::Switch => vec![Point::ZERO, Point::new(-20, 0)],
             Kind::DipSwitch => (0..self.io.switch_count.clamp(1, 32))

@@ -179,6 +179,14 @@ impl ProjectSimulator {
             }
             report.state_samples += 1;
             if self.pending_drives() == 0 && !state_changed {
+                for &owner in &schedule.observers {
+                    let path = &schedule.active[owner].path;
+                    self.states
+                        .get_mut(path)
+                        .unwrap()
+                        .sim
+                        .observe_breakpoints(path);
+                }
                 self.progress.record_batch(false);
                 self.stable_active = false;
                 return Ok(());
@@ -217,6 +225,7 @@ impl ProjectSimulator {
                 (owners[dst], target),
                 &self.states[src].sim,
                 (owners[src], port),
+                0..32,
                 false,
             );
         }

@@ -50,6 +50,7 @@ struct State {
     matrices: BTreeMap<Id, displays::MatrixState>,
     display_decoders: BTreeMap<Id, [Value; 7]>,
     display_ticks: u64,
+    instruments: crate::instruments::Instruments,
     storage: engine::States<sequential::State>,
     memories: engine::States<memory::State>,
     drives: BTreeMap<network::Port, Value>,
@@ -100,6 +101,7 @@ impl State {
             matrices: sim.matrices.clone(),
             display_decoders: sim.display_decoders.clone(),
             display_ticks: sim.display_ticks,
+            instruments: sim.instruments.clone(),
             storage: sim.storage.clone(),
             memories: sim.memories.clone(),
             resolution: network::Resolution::new(&sim.network, &drives),
@@ -122,6 +124,7 @@ impl State {
 
     fn buffer_bytes(&self) -> usize {
         map_bytes(&self.inputs)
+            + self.instruments.buffer_bytes()
             + map_bytes(&self.joysticks)
             + map_bytes(&self.drives)
             + map_bytes(&self.pending)
@@ -173,6 +176,7 @@ impl State {
         sim.matrices.clone_from(&self.matrices);
         sim.display_decoders.clone_from(&self.display_decoders);
         sim.display_ticks = self.display_ticks;
+        sim.instruments.clone_from(&self.instruments);
         sim.storage.clone_from(&self.storage);
         sim.memories.clone_from(&self.memories);
         sim.drives.clone_from(&self.drives);
@@ -206,6 +210,7 @@ impl ProjectCheckpoint {
 impl Simulator {
     fn private_bytes(&self) -> usize {
         map_bytes(&self.inputs)
+            + self.instruments.buffer_bytes()
             + map_bytes(&self.joysticks)
             + map_bytes(&self.drives)
             + map_bytes(&self.pending)

@@ -514,6 +514,7 @@ impl Simulator {
                     report.state_samples += 1;
                     let changed = sim.commit_stable_plugins();
                     if sim.pending_count() == 0 && !changed && !state_changed {
+                        sim.observe_breakpoints(&[]);
                         return Ok(report);
                     }
                 }

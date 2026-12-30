@@ -311,6 +311,12 @@ impl Project {
         }
         false
     }
+    pub fn has_v4_primitives(&self) -> bool {
+        self.circuits
+            .iter()
+            .any(|d| d.circuit.components.iter().any(Component::requires_v4))
+    }
+
     pub fn has_frames(&self) -> bool {
         self.circuits
             .iter()
@@ -365,6 +371,8 @@ impl Project {
                 )?;
             }
             for component in &c.circuit.components {
+                context.at(Some(c.id), Some(component.id), "properties");
+                component.validate_primitives()?;
                 if component.kind == Kind::Frame {
                     context.at(Some(c.id), Some(component.id), "frame");
                     if !component.frame.valid_at(component.position) {

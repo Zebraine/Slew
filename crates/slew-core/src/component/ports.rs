@@ -144,6 +144,14 @@ impl Component {
             }
             return ports;
         }
+        if matches!(self.kind, Kind::BitSlice | Kind::ReductionGate) {
+            return vec![Point::new(-40, 0), Point::ZERO];
+        }
+        if self.kind == Kind::Breakpoint
+            && self.breakpoint.mode == crate::BreakpointMode::AssertEqual
+        {
+            return vec![Point::new(0, -10), Point::new(0, 10), Point::new(-10, 20)];
+        }
         if self.kind == Kind::BitExtender {
             let mut ports = vec![Point::ZERO, Point::new(-40, 0)];
             if self.extension == Extension::Input {

@@ -38,6 +38,26 @@ fn reduce(gate: Gate, odd: bool, inputs: impl Iterator<Item = Plane>) -> Plane {
     }
 }
 
+pub(super) fn reduction(op: slew_core::ReductionOp, bus: &Word) -> Plane {
+    use slew_core::ReductionOp::*;
+    let gate = match op {
+        And => Gate::And,
+        Nand => Gate::Nand,
+        Or => Gate::Or,
+        Nor => Gate::Nor,
+        Xor => Gate::Xor,
+        Xnor => Gate::Xnor,
+    };
+    // A single-bit reduction still converts X to E. Include the identity
+    // so the ordinary gate's single-connected-terminal bypass never applies.
+    let identity = if matches!(op, And | Nand) {
+        Plane::ONE
+    } else {
+        Plane::ZERO
+    };
+    reduce(gate, true, bus.iter().copied().chain([identity]))
+}
+
 fn inputs<'a>(
     p: &'a [Word],
     present: &'a [bool],

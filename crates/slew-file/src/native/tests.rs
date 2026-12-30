@@ -1,4 +1,5 @@
 use super::*;
+mod primitives;
 
 fn snapshot_project() -> Project {
     use slew_core::{Component, Kind};
@@ -561,10 +562,10 @@ fn binary_header_versions_keys_types_and_limits_are_checked_before_open() {
     assert!(parse_native(&vec![0; MAX_BYTES + 1]).is_err());
     assert!(parse_native(b"LRS\0\0").is_err());
     assert!(
-        parse_native(b"LRS\0\0\x04")
+        parse_native(b"LRS\0\0\x05")
             .unwrap_err()
             .0
-            .contains("version 4")
+            .contains("version 5")
     );
     // Allow deliberately ill-typed values in an otherwise valid envelope.
     use serde_json::json;

@@ -147,7 +147,29 @@ impl Component {
             }
             Kind::Joystick => (index < 2).then_some(self.bits.clamp(2, 5)),
             Kind::Button | Kind::DipSwitch | Kind::Led | Kind::SevenSegment => Some(1),
-            Kind::HexDisplay => Some(if index == 0 { 4 } else { 1 }),
+            Kind::HexDisplay => {
+                let digits = self.io.hex_digits.clamp(1, 8);
+                match index {
+                    0 => Some(4 * digits),
+                    1 if self.io.hex_show_dp => Some(digits),
+                    _ => None,
+                }
+            }
+            Kind::BitSlice => [self.input_bits, self.bits]
+                .get(index)
+                .map(|&v| v.clamp(1, 32)),
+            Kind::ReductionGate => [self.bits.clamp(1, 32), 1].get(index).copied(),
+            Kind::ResetPulse => (index == 0).then_some(1),
+            Kind::LedBar => (index == 0).then_some(self.bits.clamp(2, 32)),
+            Kind::Breakpoint if self.breakpoint.mode == crate::BreakpointMode::AssertEqual => {
+                (index < 3).then_some(if index == 2 {
+                    1
+                } else {
+                    self.bits.clamp(1, 32)
+                })
+            }
+            Kind::Breakpoint => (index == 0).then_some(1),
+            Kind::Callout => None,
             Kind::RgbLed => (index < 3).then_some(if self.io.rgb_multibit { 8 } else { 1 }),
             Kind::DotMatrix => {
                 (index < self.io_ports().len()).then_some(match self.io.matrix_input {
@@ -237,6 +259,9 @@ impl Component {
                 | Kind::Power
                 | Kind::Ground
                 | Kind::BitExtender
+                | Kind::BitSlice
+                | Kind::ReductionGate
+                | Kind::ResetPulse
                 | Kind::Clock
                 | Kind::FlipFlop(_)
                 | Kind::Latch(_)

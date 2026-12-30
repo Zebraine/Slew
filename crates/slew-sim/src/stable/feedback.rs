@@ -3,7 +3,7 @@
 //! single-source unary paths, preserving floating, conflicting and externally
 //! driven inputs as well as storage loops with even polarity.
 use super::*;
-use slew_core::Gate;
+use slew_core::{Gate, ReductionOp};
 
 type Signal = (usize, Port, u8);
 
@@ -15,14 +15,38 @@ pub(crate) struct UnaryPaths {
 impl UnaryPaths {
     pub(crate) fn add_instance(&mut self, owner: usize, sim: &Simulator) {
         for c in &sim.circuit.components {
-            let inverted = match c.kind {
-                Kind::Gate(gate) if gate.unary() => {
-                    (gate == Gate::Not) ^ c.gate_logic().unwrap().input_negated(0)
+            let (input, output, bits, inverted) = match c.kind {
+                Kind::Gate(gate) if gate.unary() => (
+                    1,
+                    0,
+                    0..c.bits,
+                    (gate == Gate::Not) ^ c.gate_logic().unwrap().input_negated(0),
+                ),
+                Kind::Switch if sim.input(c.id).and_then(Value::number) == Some(1) => {
+                    (1, 0, 0..c.bits, false)
                 }
-                Kind::Switch if sim.input(c.id).and_then(Value::number) == Some(1) => false,
+                Kind::BitSlice => {
+                    let start = c.bit_slice.lsb;
+                    (0, 1, start..start.saturating_add(c.bits), false)
+                }
+                Kind::ReductionGate if c.bits == 1 => (
+                    0,
+                    1,
+                    0..1,
+                    matches!(
+                        c.reduction.op,
+                        ReductionOp::Nand | ReductionOp::Nor | ReductionOp::Xnor
+                    ),
+                ),
                 _ => continue,
             };
-            self.connect((owner, (c.id, 0)), sim, (owner, (c.id, 1)), inverted);
+            self.connect(
+                (owner, (c.id, output)),
+                sim,
+                (owner, (c.id, input)),
+                bits,
+                inverted,
+            );
         }
     }
 
@@ -31,6 +55,7 @@ impl UnaryPaths {
         (dest, output): (usize, Port),
         source: &Simulator,
         (owner, input): (usize, Port),
+        input_bits: std::ops::Range<u8>,
         inverted: bool,
     ) {
         let mut sources = source.network.port_sources(input).peekable();
@@ -39,8 +64,12 @@ impl UnaryPaths {
                 while sources.next_if(|s| s.0 == bit).is_some() {}
                 continue;
             }
-            self.edges
-                .insert((dest, output, bit), ((owner, port, source_bit), inverted));
+            if input_bits.contains(&bit) {
+                self.edges.insert(
+                    (dest, output, bit - input_bits.start),
+                    ((owner, port, source_bit), inverted),
+                );
+            }
         }
     }
 

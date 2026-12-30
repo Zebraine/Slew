@@ -90,10 +90,7 @@ impl Simulator {
                 continue;
             }
             match reader {
-                Reader::Single(_) => {
-                    let (id, value) = self.single_output(entry);
-                    outputs.push(((id, 0), value));
-                }
+                Reader::Single(_) => outputs.push(self.single_output(entry)),
                 Reader::Multiple(_) => outputs.extend(self.multiple_outputs(entry)),
                 Reader::Rom(_) => {
                     let c = &self.circuit.components[entry.component];

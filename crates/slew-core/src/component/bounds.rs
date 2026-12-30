@@ -97,6 +97,10 @@ impl Component {
                 self.kind,
                 Kind::Text
                     | Kind::Frame
+                    | Kind::Callout
+                    | Kind::BitSlice
+                    | Kind::ReductionGate
+                    | Kind::Breakpoint
                     | Kind::Probe
                     | Kind::PullResistor
                     | Kind::Splitter
@@ -203,13 +207,21 @@ impl Component {
             | Kind::DipSwitch
             | Kind::Slider
             | Kind::Led
+            | Kind::LedBar
+            | Kind::Breakpoint
+            | Kind::ResetPulse
             | Kind::RgbLed => self.label_facing,
             _ => Facing::North,
         })
     }
 
     fn label_bounds_for(&self, (min, max): (Point, Point)) -> Option<(Point, Point)> {
-        if self.kind == Kind::Frame && !self.label.is_empty() {
+        if matches!(self.kind, Kind::Frame | Kind::Callout) && !self.label.is_empty() {
+            let min = if self.kind == Kind::Callout {
+                self.position
+            } else {
+                min
+            };
             return Some((
                 min + Point::new(1, -6 - self.text_height().ceil() as i32),
                 min + Point::new(5 + self.text_width().ceil() as i32, -2),
@@ -234,6 +246,14 @@ impl Component {
     }
 
     pub(super) fn bounds_with_ports(&self, ports: &[Point]) -> (Point, Point) {
+        if self.kind == Kind::Callout {
+            let a = self.position;
+            let b = self.callout.head(a);
+            return (
+                Point::new(a.x.min(b.x), a.y.min(b.y)),
+                Point::new(a.x.max(b.x), a.y.max(b.y)),
+            );
+        }
         if self.kind == Kind::Frame {
             return (
                 self.position,
@@ -306,6 +326,12 @@ impl Component {
             Kind::Gate(_) => rect(self.gate_depth(), self.gate_half_height(ports)),
             Kind::Probe => rect(self.probe_width(), 20),
             Kind::BitExtender => rect(40, 20),
+            Kind::BitSlice => rect(40, 10),
+            Kind::ReductionGate => rect(40, 15),
+            Kind::Breakpoint if self.breakpoint.mode == crate::BreakpointMode::AssertEqual => {
+                rect(30, 20)
+            }
+            Kind::ResetPulse | Kind::Breakpoint => rect(20, 10),
             Kind::Tunnel => rect(
                 (self.text_width() + 22.0).ceil() as i32,
                 (f32::from(self.font.size) * 0.7 + 5.0).max(16.0).ceil() as i32,

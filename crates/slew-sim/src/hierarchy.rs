@@ -537,7 +537,9 @@ impl ProjectSimulator {
     /// True for actual clock sources in the active hierarchy. A persistence display can
     /// consume desktop ticks on its own, but is not a clock source for headless controls.
     pub fn has_clock_source(&self) -> bool {
-        self.states.values().any(|s| !s.sim.plan.clocks.is_empty())
+        self.states
+            .values()
+            .any(|s| !s.sim.plan.clocks.is_empty() || s.sim.instruments.has_pulses())
     }
     pub fn has_clocks(&self) -> bool {
         self.states.values().any(|s| s.sim.has_clocks())

@@ -67,6 +67,31 @@ impl ProjectSimulator {
         }
         replaced
     }
+    pub fn trigger_reset_pulse(&mut self, path: &[Id], id: Id) -> bool {
+        let triggered = self
+            .states
+            .get_mut(path)
+            .is_some_and(|state| state.sim.trigger_reset_pulse(id));
+        if triggered {
+            self.progress.restart();
+        }
+        triggered
+    }
+
+    /// Unconsumed hits in instance-path order, chronological within each instance.
+    pub fn breakpoint_hits(&self) -> impl Iterator<Item = &crate::BreakpointHit> {
+        self.states
+            .values()
+            .flat_map(|state| state.sim.breakpoint_hits())
+    }
+
+    pub fn take_breakpoint_hits(&mut self) -> Vec<crate::BreakpointHit> {
+        self.states
+            .values_mut()
+            .flat_map(|state| state.sim.take_breakpoint_hits())
+            .collect()
+    }
+
     pub fn poke_clock(&mut self, path: &[Id], id: Id) {
         if let Some(state) = self.states.get_mut(path) {
             state.sim.poke_clock(id);

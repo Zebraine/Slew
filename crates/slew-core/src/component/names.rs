@@ -37,7 +37,14 @@ impl Component {
                     "split",
                 );
             }
-            Kind::Text | Kind::Frame => &[],
+            Kind::Text | Kind::Frame | Kind::Callout => &[],
+            Kind::BitSlice | Kind::ReductionGate => &["in", "out"],
+            Kind::ResetPulse => &["out"],
+            Kind::LedBar => &["in"],
+            Kind::Breakpoint => match self.breakpoint.mode {
+                crate::BreakpointMode::Trigger => &["trigger"],
+                crate::BreakpointMode::AssertEqual => &["actual", "expected", "enable"],
+            },
             Kind::Pin | Kind::Tunnel | Kind::PullResistor => &["io"],
             Kind::Constant
             | Kind::Power
@@ -149,6 +156,8 @@ impl Component {
             Kind::Keyboard => &["data", "available", "clk", "read", "clr"],
             Kind::Tty => &["data", "clk", "write", "clr"],
             Kind::SevenSegment => &["g", "f", "a", "b", "e", "d", "c", "dp"],
+            Kind::HexDisplay if !self.io.hex_show_dp => &["value"],
+            Kind::HexDisplay if self.io.hex_digits > 1 => &["value", "dp"],
             Kind::HexDisplay => &["in", "dp"],
             Kind::RgbLed => &["red", "green", "blue"],
             Kind::DipSwitch => return indexed(index, self.io.switch_count, "bit"),

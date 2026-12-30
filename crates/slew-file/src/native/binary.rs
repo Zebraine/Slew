@@ -5,6 +5,66 @@ use super::*;
 use serde::{Deserializer, Serializer};
 use slew_core::plugin::api;
 
+// Keep the packed v1 I/O map unchanged. Only extended displays emit
+// the two trailing fields. The positional study uses the ordinary Io type.
+pub(super) mod io_field {
+    use super::*;
+    use slew_core::{Io, MatrixInput};
+
+    macro_rules! io_fields {
+        ($($field:ident: $ty:ty),+ $(,)?) => {
+            #[derive(Serialize, Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Record {
+                $($field: $ty,)+
+                #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+                hex_digits: Option<u8>,
+                #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+                hex_show_dp: Option<bool>,
+            }
+
+            impl From<Io> for Record {
+                fn from(io: Io) -> Self {
+                    let extended = io.hex_digits != 1 || !io.hex_show_dp;
+                    Self {
+                        $($field: io.$field,)+
+                        hex_digits: extended.then_some(io.hex_digits),
+                        hex_show_dp: extended.then_some(io.hex_show_dp),
+                    }
+                }
+            }
+            impl From<Record> for Io {
+                fn from(r: Record) -> Self {
+                    let hex_digits = r.hex_digits.unwrap_or(1);
+                    Self {
+                        $($field: r.$field,)+
+                        hex_digits,
+                        hex_show_dp: r.hex_show_dp.unwrap_or(hex_digits == 1),
+                    }
+                }
+            }
+        }
+    }
+    io_fields! {
+        on_color: [u8;4], off_color: [u8;4], background: [u8;4], active_high: bool,
+        switch_count: u8, slider_reverse: bool, slider_value: u32, rgb_multibit: bool,
+        matrix_columns: u8, matrix_rows: u8, matrix_input: MatrixInput,
+        matrix_circular: bool, matrix_persistence: u32,
+    }
+
+    pub(in crate::native) fn serialize<S: Serializer>(
+        io: &Option<Io>,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        io.map(Record::from).serialize(serializer)
+    }
+    pub(in crate::native) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Option<Io>, D::Error> {
+        Ok(Option::<Record>::deserialize(deserializer)?.map(Io::from))
+    }
+}
+
 macro_rules! wire_enum {
     ($name:ident { $($variant:ident $( { $($field:ident: $ty:ty),+ } )?),+ }) => {
         #[derive(Serialize, Deserialize)]

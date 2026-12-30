@@ -51,8 +51,8 @@ part_kinds!(Plugin, ControlledBuffer, ControlledInverter, PullResistor, Transist
     BitExtender, Clock, Register, Counter, ShiftRegister, Random, Button, Switch,
     DipSwitch, Slider, Joystick, Keyboard, Tty, Led, SevenSegment, HexDisplay,
     RgbLed, DotMatrix, Rom, PlaRom, Ram; Gate, FlipFlop, Parity, Latch, Plexer, Arithmetic;
-    // Append after Subcircuit to keep v1 and v2 packed CBOR discriminants.
-    Frame);
+    // Append only. All earlier packed CBOR discriminants are frozen.
+    Frame, BitSlice, ReductionGate, ResetPulse, LedBar, Breakpoint, Callout);
 
 macro_rules! properties {
     ($($(#[$meta:meta])* $field:ident: $ty:ty => $kinds:pat),+ $(,)?) => {
@@ -97,14 +97,27 @@ properties!(
     gate_options: GateOptions => Kind::Gate(_) | Kind::Parity(_),
     text_horizontal: HorizontalAlign => Kind::Text, text_vertical: VerticalAlign => Kind::Text,
     constant: u32 => Kind::Constant, radix: Radix => Kind::Pin | Kind::Probe,
-    splitter: slew_core::Splitter => Kind::Splitter, input_bits: u8 => Kind::BitExtender, extension: Extension => Kind::BitExtender,
+    splitter: slew_core::Splitter => Kind::Splitter, input_bits: u8 => Kind::BitExtender | Kind::BitSlice, extension: Extension => Kind::BitExtender,
     sequential: Sequential => Kind::FlipFlop(_) | Kind::Latch(_) | Kind::Register | Kind::Counter | Kind::ShiftRegister | Kind::Random | Kind::Clock,
     plexing: Plexing => Kind::Plexer(_), arithmetic: ArithmeticOptions => Kind::Arithmetic(_),
-    io: Io => Kind::Button | Kind::Switch | Kind::DipSwitch | Kind::Slider | Kind::Joystick | Kind::Keyboard | Kind::Tty | Kind::Led | Kind::SevenSegment | Kind::HexDisplay | Kind::RgbLed | Kind::DotMatrix,
+    #[serde(default, with = "super::binary::io_field")]
+    io: Io => Kind::Button | Kind::Switch | Kind::DipSwitch | Kind::Slider | Kind::Joystick | Kind::Keyboard | Kind::Tty | Kind::Led | Kind::LedBar | Kind::SevenSegment | Kind::HexDisplay | Kind::RgbLed | Kind::DotMatrix,
     terminal: TerminalOptions => Kind::Keyboard | Kind::Tty, bus: BusControl => Kind::ControlledBuffer | Kind::ControlledInverter | Kind::PullResistor,
     transistor: TransistorOptions => Kind::Transistor | Kind::TransmissionGate, parity: ParityOptions => Kind::Parity(_), latch_enable: LatchEnable => Kind::Latch(_),
     #[serde(default, deserialize_with = "present")]
     frame: FrameOptions => Kind::Frame,
+    #[serde(default, deserialize_with = "present")]
+    bit_slice: BitSliceOptions => Kind::BitSlice,
+    #[serde(default, deserialize_with = "present")]
+    reduction: ReductionOptions => Kind::ReductionGate,
+    #[serde(default, deserialize_with = "present")]
+    reset_pulse: ResetPulseOptions => Kind::ResetPulse,
+    #[serde(default, deserialize_with = "present")]
+    led_bar: LedBarOptions => Kind::LedBar,
+    #[serde(default, deserialize_with = "present")]
+    breakpoint: BreakpointOptions => Kind::Breakpoint,
+    #[serde(default, deserialize_with = "present")]
+    callout: CalloutOptions => Kind::Callout,
 );
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
@@ -226,7 +239,29 @@ impl PlaData {
     }
 }
 impl Part {
-    pub(super) fn check_frame(&self, version: u16) -> Result<()> {
+    pub(super) fn check_schema(&self, version: u16) -> Result<()> {
+        let p = &self.properties;
+        let v4_fields = [
+            (self.kind == PartKind::BitSlice, p.bit_slice.is_some()),
+            (self.kind == PartKind::ReductionGate, p.reduction.is_some()),
+            (self.kind == PartKind::ResetPulse, p.reset_pulse.is_some()),
+            (self.kind == PartKind::LedBar, p.led_bar.is_some()),
+            (self.kind == PartKind::Breakpoint, p.breakpoint.is_some()),
+            (self.kind == PartKind::Callout, p.callout.is_some()),
+        ];
+        let extended_hex = p.io.is_some_and(|io| io.hex_digits != 1 || !io.hex_show_dp);
+        if version < VERSION_V4
+            && (extended_hex || v4_fields.iter().any(|(kind, field)| *kind || *field))
+        {
+            return Err(Error(
+                "Component or properties require native version 4".into(),
+            ));
+        }
+        if (extended_hex && self.kind != PartKind::HexDisplay)
+            || v4_fields.iter().any(|(kind, field)| kind != field)
+        {
+            return Err(Error("Missing or unexpected native v4 properties".into()));
+        }
         let frame = self.kind == PartKind::Frame;
         if (frame || self.properties.frame.is_some()) && version < VERSION_V3 {
             return Err(Error("Frame requires native version 3".into()));
