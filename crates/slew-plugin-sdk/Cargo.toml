@@ -1,5 +1,7 @@
 [package]
 name = "slew-plugin-sdk"
+description = "Guest SDK for building standalone Slew WebAssembly plugins"
+repository = "https://github.com/Zebraine/Slew"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

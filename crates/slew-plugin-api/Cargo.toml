@@ -1,5 +1,7 @@
 [package]
 name = "slew-plugin-api"
+description = "Versioned Wasm ABI and Stable simulation contracts for Slew plugins"
+repository = "https://github.com/Zebraine/Slew"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
