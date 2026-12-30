@@ -16,6 +16,8 @@ mod pla;
 mod plexers;
 mod plugins;
 mod sequential;
+mod static_text;
+pub use static_text::{StaticText, static_labels};
 mod terminal;
 pub mod thumbnails;
 mod transistors;
@@ -514,6 +516,20 @@ fn body(
     canvas: &Viewport,
     c: &Component,
     ghost: bool,
+    ink: ComponentInk<'_>,
+    color: Rgba8,
+) {
+    body_graphics(p, canvas, c, ghost, ink, color);
+    if c.kind != Kind::Frame {
+        component_labels(c, canvas, color, p.compact, |_, op| p.add(DrawOp::Text(op)));
+    }
+}
+
+fn body_graphics(
+    p: &Painter,
+    canvas: &Viewport,
+    c: &Component,
+    ghost: bool,
     ComponentInk {
         simulation,
         contrast,
@@ -802,25 +818,8 @@ fn body(
             );
             for (branch, port) in ports.iter().skip(1).enumerate() {
                 p.line_segment([at(10.0, port.y as f32), at(20.0, port.y as f32)], stroke);
-                let bits = c.splitter.branch_bits(c.bits, branch as u8);
-                let text = bits
-                    .chunk_by(|a, b| *b == *a + 1)
-                    .map(|range| {
-                        if range.len() == 1 {
-                            range[0].to_string()
-                        } else {
-                            format!("{}-{}", range[0], range[range.len() - 1])
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(",");
-                p.text(
-                    at(23.0, port.y as f32),
-                    Align::LeftBottom,
-                    format!("{branch}:{}", if text.is_empty() { "—" } else { &text }),
-                    Font::proportional(8.0 * canvas.camera.zoom),
-                    color,
-                );
+                let caption = static_text::branch_caption(canvas, c, color, branch, port.y);
+                p.add(DrawOp::Text(caption.op));
             }
         }
         Kind::BitExtender => {
@@ -888,24 +887,16 @@ fn body(
                 true,
             );
         }
-        Kind::Frame => return frame::draw(p, canvas, c, color),
+        Kind::Frame => frame::draw(p, canvas, c, color),
         Kind::Text => {}
     }
-    let compact = p.compact;
-    component_labels(c, canvas, color, compact, |_, op| p.add(DrawOp::Text(op)));
 }
 
 /// Full-detail document text in world units, using the canvas anchors, font
 /// styles and rotations. Skip the localized placeholder for an unnamed tunnel.
 pub fn document_labels(c: &Component) -> Vec<(&'static str, TextOp)> {
     let mut ops = Vec::new();
-    let canvas = Viewport {
-        camera: crate::Camera {
-            zoom: 1.,
-            offset: Vec2F::ZERO,
-        },
-        rect: RectF::from_min_size(PointF::ZERO, Vec2F::ZERO),
-    };
+    let canvas = static_text::viewport();
     let [r, g, b] = c.color;
     let color = Rgba8::new(r, g, b, c.color_alpha);
     if c.kind == Kind::PlaRom {

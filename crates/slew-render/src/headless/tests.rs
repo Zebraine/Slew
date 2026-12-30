@@ -321,3 +321,115 @@ fn frame_underlay_preserves_wire_and_component_ink_and_uses_measured_badge() {
         assert_eq!(outline[xy], original[xy]);
     }
 }
+
+#[test]
+fn static_labels_follow_full_detail_hex_rows_and_frame_pills_without_replay() {
+    use slew_core::Facing;
+    use slew_editor::scene::{CanvasSink, DrawOp};
+    let sink = SceneSink::new(1.);
+    let view = Viewport {
+        camera: Camera {
+            offset: Vec2F::ZERO,
+            zoom: 1.,
+        },
+        rect: RectF::from_min_size(PointF::ZERO, Vec2F::splat(8000.)),
+    };
+    let painter = sink.painter(view.rect, &Settings::default());
+    let mut fonts = std::collections::BTreeSet::new();
+    for (facing, origin) in [
+        (Facing::East, Point::new(6050, 2100)),
+        (Facing::North, Point::new(2740, 1560)),
+    ] {
+        let mut splitter = Component::new(Kind::Splitter, origin);
+        splitter.facing = facing;
+        splitter.bits = 32;
+        splitter.splitter.fanout = 8;
+        splitter.splitter.distribute(32, false);
+        let labels = sink.measure_static_labels(&splitter, &mut fonts).unwrap();
+        assert_eq!(labels.len(), 8);
+        assert!(sink.take().is_empty());
+        drawing::component(&painter, &view, &splitter, false, false, None, None);
+        let scene = sink.take();
+        let actual = scene
+            .iter()
+            .filter_map(|op| match op {
+                DrawOp::Text(t) => Some(t),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(actual.len(), 8);
+        for (i, (entry, op)) in labels.iter().zip(actual).enumerate() {
+            assert_eq!(entry.label.branch_index, Some(i));
+            assert_eq!(entry.label.port_index(), Some(i + 1));
+            assert_eq!(entry.label.op.text, format!("{i}:{}-{}", 4 * i, 4 * i + 3));
+            assert_eq!(entry.label.op.anchor, op.anchor);
+            assert_eq!(entry.bounds, sink.measure(op).ink);
+        }
+
+        let mut frame = Component::new(Kind::Frame, origin);
+        frame.label = "Hex digits".into();
+        let labels = sink.measure_static_labels(&frame, &mut fonts).unwrap();
+        assert_eq!(labels.len(), 1);
+        drawing::component(&painter, &view, &frame, false, false, None, None);
+        let scene = sink.take();
+        assert!(
+            scene
+                .iter()
+                .any(|op| matches!(op,DrawOp::Rect {rect,..} if *rect==labels[0].bounds))
+        );
+        assert!(
+            scene
+                .iter()
+                .any(|op| matches!(op,DrawOp::Text(t) if sink.measure(t).ink==labels[0].ink))
+        );
+    }
+    assert!(!fonts.is_empty());
+}
+
+#[test]
+fn static_plugin_ink_respects_rotation_alpha_and_body_clip() {
+    use slew_core::{Facing, plugin::api};
+    use slew_editor::scene::CanvasSink;
+    let component = Component::from_plugin(
+        api::Component {
+            plugin: "test.clip".into(),
+            version: "1".into(),
+            properties: Default::default(),
+            tool: api::Tool {
+                id: "clip".into(),
+                name: "Clip".into(),
+                ports: vec![],
+                actions: vec![],
+                properties: vec![],
+                bounds: [[0, 0], [40, 30]],
+                graphics: [255, 0]
+                    .map(|alpha| api::Shape::Text {
+                        at: [20, 5],
+                        text: "A long label".into(),
+                        size: 12,
+                        color: [0, 0, 0, alpha],
+                    })
+                    .into(),
+            },
+        },
+        Point::new(100, 100),
+    );
+    let sink = SceneSink::new(1.);
+    for facing in [Facing::North, Facing::South] {
+        let mut c = component.clone();
+        c.facing = facing;
+        let labels = sink
+            .measure_static_labels(&c, &mut Default::default())
+            .unwrap();
+        assert_eq!(labels.len(), 1);
+        let t = &labels[0];
+        assert_eq!(t.label.kind, "plugin_text");
+        assert!(t.ink.height() < sink.measure(&t.label.op).ink.height());
+        assert_eq!(t.ink, t.bounds);
+        if facing == Facing::South {
+            assert_eq!(t.bounds.bottom(), 142.);
+        } else {
+            assert_eq!(t.bounds.top(), 58.);
+        }
+    }
+}

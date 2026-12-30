@@ -42,11 +42,13 @@ pub(super) fn badge(
         return None;
     }
     let text = title(canvas, c, color);
-    let metrics = p.measure(&text);
-    let pill = RectF::from_min_size(text.origin(metrics.size), metrics.size)
+    Some((badge_bounds(&text, p.measure(&text), zoom), text))
+}
+
+pub(super) fn badge_bounds(text: &TextOp, metrics: TextMetrics, zoom: f32) -> RectF {
+    RectF::from_min_size(text.origin(metrics.size), metrics.size)
         .union(metrics.ink)
-        .expand(2. * zoom);
-    Some((pill, text))
+        .expand(2. * zoom)
 }
 
 pub(super) fn draw(p: &Painter, canvas: &Viewport, c: &Component, color: Rgba8) {

@@ -1064,3 +1064,31 @@ fn frame_badge_and_handles_follow_zoom_contrast_and_selection_policy() {
     assert_eq!(ops.len(), 1);
     assert!(matches!(&ops[0],DrawOp::Rect { stroke,.. } if stroke.width == 0.75));
 }
+
+#[test]
+fn static_splitter_ranges_follow_sparse_port_identity_and_scene_anchors() {
+    let sink = RecordingCanvasSink::default();
+    let mut c = Component::new(Kind::Splitter, Point::new(100, 200));
+    c.bits = 6;
+    c.splitter.fanout = 3;
+    c.splitter.mapping[..6].copy_from_slice(&[Some(0), Some(0), None, Some(2), Some(0), Some(2)]);
+    for facing in Facing::ALL {
+        c.facing = facing;
+        component(&painter(&sink), &viewport(), &c, false, false, None, None);
+        let scene = sink.take();
+        let labels = static_labels(&c, &sink);
+        assert_eq!(labels.len(), 3);
+        for (i, text) in ["0:0-1,4", "1:—", "2:3,5"].into_iter().enumerate() {
+            let label = &labels[i];
+            assert_eq!(label.op.text, text);
+            assert_eq!(label.port_index(), Some(i + 1));
+            assert_eq!(
+                label.op.anchor,
+                viewport().screen(c.ports()[i + 1] + facing.transform(Point::new(3, 0)))
+            );
+            assert!(scene.iter().any(
+                |op| matches!(op,DrawOp::Text(t) if t.text==text && t.anchor==label.op.anchor)
+            ));
+        }
+    }
+}

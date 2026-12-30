@@ -111,3 +111,32 @@ pub(super) fn inspect(sink: &SceneSink, circuit: &Circuit) -> VisualInspection {
         report.text_overlap_count > SAMPLE_LIMIT || report.wire_text_collision_count > SAMPLE_LIMIT;
     report
 }
+
+/// Exact unit-zoom scene enclosures, including transformed artwork and clips.
+/// No viewport, raster tiles, framebuffer or image encoder are needed.
+pub struct StaticLabel {
+    pub label: slew_editor::drawing::StaticText,
+    pub bounds: RectF,
+    pub ink: RectF,
+}
+
+impl SceneSink {
+    pub fn measure_static_labels(
+        &self,
+        component: &slew_core::Component,
+        families: &mut std::collections::BTreeSet<String>,
+    ) -> Result<Vec<StaticLabel>, &'static str> {
+        let mut result = Vec::new();
+        for label in slew_editor::drawing::static_labels(component, self) {
+            let metrics = self.measure_with_fonts(&label.op, families)?;
+            let bounds = label.bounds(metrics);
+            if bounds.width() > 0. && bounds.height() > 0. {
+                let ink = label
+                    .clip
+                    .map_or(metrics.ink, |clip| clip.intersect(metrics.ink));
+                result.push(StaticLabel { label, bounds, ink });
+            }
+        }
+        Ok(result)
+    }
+}

@@ -13,7 +13,7 @@ use slew_editor::{
 mod overlay;
 mod visuals;
 pub use overlay::{Overlay, OverlayStyle, overlay_bounds};
-pub use visuals::{TextOverlap, VisualInspection, WireTextCollision};
+pub use visuals::{StaticLabel, TextOverlap, VisualInspection, WireTextCollision};
 
 #[derive(Clone, Debug)]
 pub struct RenderOptions {
