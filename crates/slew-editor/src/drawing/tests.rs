@@ -1081,6 +1081,7 @@ fn static_splitter_ranges_follow_sparse_port_identity_and_scene_anchors() {
         for (i, text) in ["0:0-1,4", "1:—", "2:3,5"].into_iter().enumerate() {
             let label = &labels[i];
             assert_eq!(label.op.text, text);
+            assert_eq!(label.estimated_bounds().bottom(), label.op.anchor.y);
             assert_eq!(label.port_index(), Some(i + 1));
             assert_eq!(
                 label.op.anchor,

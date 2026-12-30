@@ -4,7 +4,10 @@ use super::{Inspection, LabelMode, labels};
 use crate::{Error, Result, digest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use slew_core::{AgentIdKind, CircuitDefinition, routing::NetMetrics};
+use slew_core::{
+    AgentIdKind, CircuitDefinition,
+    routing::{NetMetrics, QualitySummary},
+};
 use slew_render::text::Fonts;
 use std::{cell::LazyCell, collections::BTreeMap, sync::OnceLock};
 
@@ -22,9 +25,40 @@ pub enum NetSort {
     #[default]
     WireLength,
     Span,
+    Bends,
+    Backtracks,
+    ForwardBacktracks,
+    NonNormalDepartures,
+    DetourRatio,
+    LengthOverSpan,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MetricsLabels {
+    None,
+    Estimated,
+    Measured,
+}
+
+#[derive(Debug, Default, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TextScope {
+    #[default]
+    Document,
+    Static,
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MetricsOptions {
+    #[serde(default, deserialize_with = "crate::supplied")]
+    pub circuit: Option<Value>,
+    #[serde(flatten)]
+    pub query: MetricsQuery,
+}
+
+#[derive(Debug, Default, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MetricsQuery {
     #[serde(default)]
@@ -36,7 +70,19 @@ pub struct MetricsQuery {
         deserialize_with = "crate::supplied",
         skip_serializing_if = "Option::is_none"
     )]
-    pub labels: Option<LabelMode>,
+    pub labels: Option<MetricsLabels>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub quality: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub text_scope: Option<TextScope>,
     #[serde(
         default,
         deserialize_with = "crate::supplied",
@@ -74,9 +120,26 @@ impl Inspection<'_> {
         let mut circuits = Vec::new();
         let mut totals = BTreeMap::<&str, u64>::new();
         let definitions = self.definitions(circuit)?;
-        let labels = query.labels.map(|mode| mode.geometry(fonts));
+        let mode = match query.labels {
+            Some(MetricsLabels::Estimated) => Some(LabelMode::Estimated),
+            Some(MetricsLabels::Measured) => Some(LabelMode::Measured),
+            _ => None,
+        };
+        if mode.is_none() && query.text_scope.is_some() {
+            return Err(Error::invalid(
+                "text_scope requires estimated or measured labels.",
+            ));
+        }
+        if !matches!(query.sort, NetSort::WireLength | NetSort::Span) {
+            if query.quality == Some(false) {
+                return Err(Error::invalid("Quality sorting requires quality metrics."));
+            }
+            query.quality = Some(true);
+        }
+        let labels = mode.map(|mode| mode.geometry(fonts));
+        let mut summary = QualitySummary::default();
         for def in definitions {
-            let mut item = self.sheet_metrics(def, &query, labels.as_ref())?;
+            let mut item = self.sheet_metrics(def, &query, labels.as_ref(), &mut summary)?;
             item["id"] = def.id.into();
             item["agent_id"] = json!(
                 def.circuit
@@ -110,10 +173,22 @@ impl Inspection<'_> {
                     .expect("layout diagnostic list")
                     .len() as u64;
             }
+            if labels.is_some() {
+                for field in ["wire_label_collisions", "label_overlaps"] {
+                    *totals.entry(field).or_default() +=
+                        item["layout"][field].as_array().unwrap().len() as u64;
+                }
+            }
             circuits.push(item);
         }
         totals.insert("circuits", circuits.len() as u64);
         let mut report = json!({"query":query,"totals":totals});
+        if query.quality == Some(true) {
+            report["totals"]
+                .as_object_mut()
+                .unwrap()
+                .append(json!(summary).as_object_mut().unwrap());
+        }
         report["circuits"] = Value::Array(circuits);
         Ok(report)
     }
@@ -123,10 +198,39 @@ impl Inspection<'_> {
         def: &CircuitDefinition,
         query: &MetricsQuery,
         labels: Option<&labels::Geometry>,
+        summary: &mut QualitySummary,
     ) -> Result<Value> {
         let c = &def.circuit;
-        let mut metrics = c.ranked_metrics(true, query.sort == NetSort::WireLength);
+        let by_length = query.sort == NetSort::WireLength;
+        let mut metrics = if query.quality == Some(true) {
+            let result = c.quality_metrics(by_length);
+            summary.include(&result.quality.as_ref().unwrap().summary);
+            result
+        } else {
+            c.ranked_metrics(true, by_length)
+        };
         let mut ranked = std::mem::take(&mut metrics.top_longest_nets);
+        if !matches!(query.sort, NetSort::WireLength | NetSort::Span) {
+            ranked.sort_unstable_by(|a, b| {
+                let (x, y) = (a.quality.as_ref().unwrap(), b.quality.as_ref().unwrap());
+                match query.sort {
+                    NetSort::Bends => y.counts.bends.cmp(&x.counts.bends),
+                    NetSort::Backtracks => y.counts.backtracks.cmp(&x.counts.backtracks),
+                    NetSort::ForwardBacktracks => y
+                        .counts
+                        .forward_backtracks
+                        .cmp(&x.counts.forward_backtracks),
+                    NetSort::NonNormalDepartures => y
+                        .counts
+                        .non_normal_departures
+                        .cmp(&x.counts.non_normal_departures),
+                    NetSort::DetourRatio => y.detour_ratio.cmp(&x.detour_ratio),
+                    NetSort::LengthOverSpan => y.length_over_span.cmp(&x.length_over_span),
+                    _ => unreachable!(),
+                }
+                .then(a.id.cmp(&b.id))
+            });
+        }
         if query.nets == NetSelection::Top10 {
             ranked.truncate(10);
         }
@@ -136,8 +240,8 @@ impl Inspection<'_> {
             let bytes = serde_json::to_vec(&(
                 "metrics-v2",
                 &self.session.sha256,
-                self.session.revision,
-                self.session.dirty.then_some(c.agent_ids.circuit),
+                self.revision,
+                self.dirty.then_some(c.agent_ids.circuit),
                 def.id,
                 &def.name,
                 query.nets,
@@ -147,7 +251,13 @@ impl Inspection<'_> {
                 &metrics.layout.crossing_points,
             ))
             .expect("serializable net ranking");
-            digest::sha256(&bytes)
+            if query.quality.is_some() || query.text_scope.is_some() {
+                let mut bytes = bytes;
+                bytes.extend(serde_json::to_vec(&(query.quality, query.text_scope)).unwrap());
+                digest::sha256(&bytes)
+            } else {
+                digest::sha256(&bytes)
+            }
         });
         let start = if let Some(token) = &query.net_cursor {
             digest::cursor_offset(&fingerprint, token)
@@ -191,9 +301,20 @@ impl Inspection<'_> {
                 let contacts = connectivity
                     .terminals
                     .iter()
-                    .map(|t| (t.component.id, t.net))
+                    .flat_map(|t| {
+                        [
+                            (t.component.id, None, t.net),
+                            (t.component.id, Some(t.index), t.net),
+                        ]
+                    })
                     .collect();
-                labels.report(c, &nets, &contacts, layout)?;
+                labels.report(
+                    c,
+                    &nets,
+                    &contacts,
+                    query.text_scope.unwrap_or_default(),
+                    layout,
+                )?;
             }
         }
         let project = |net: &NetMetrics| {

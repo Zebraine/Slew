@@ -13,6 +13,39 @@ impl StaticText {
         self.branch_index.map(|index| index + 1)
     }
 
+    /// Font-independent enclosure for text without a core rectangle.
+    /// Keep the deterministic artwork anchor, allowing extra advance for wide scripts.
+    pub fn estimated_bounds(&self) -> RectF {
+        let op = &self.op;
+        let columns = op
+            .text
+            .lines()
+            .map(|line| {
+                line.chars()
+                    .map(|ch| if ch.is_ascii() { 0.75 } else { 1. })
+                    .sum::<f32>()
+            })
+            .fold(0., f32::max);
+        let size = Vec2F::new(
+            columns * op.font.size,
+            1.35 * op.font.size * op.text.split('\n').count() as f32,
+        );
+        let slant = if op.font.italic {
+            op.font.size * 0.25
+        } else {
+            0.
+        };
+        let extent = size + Vec2F::X * (slant + op.bold_offset);
+        // Subtract the anchor offset before translation. In particular the
+        // aligned edge must stay exact when the height is fractional.
+        let offset = op.align.offset(size);
+        let ink = RectF::from_points(
+            op.anchor - op.rotation.rotate(offset),
+            op.anchor + op.rotation.rotate(extent - offset),
+        );
+        self.bounds(TextMetrics { size, ink })
+    }
+
     /// Include the visible pill behind a Frame title. All other labels use
     /// the clipped glyph enclosure, with rotation already applied by the sink.
     pub fn bounds(&self, metrics: TextMetrics) -> RectF {

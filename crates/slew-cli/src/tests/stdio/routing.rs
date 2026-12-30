@@ -472,6 +472,19 @@ fn w7_metrics_flags_continue_across_processes_and_validate_stdio() {
         "--labels",
         "measured",
     ];
+    let quality = command(&[
+        "inspect",
+        "metrics",
+        file,
+        "--quality",
+        "--labels",
+        "measured",
+        "--text-scope",
+        "static",
+        "--sort",
+        "detour_ratio",
+    ]);
+    assert_eq!(quality,peer.data("project_metrics",json!({"session":session,"quality":true,"labels":"measured","text_scope":"static","sort":"detour_ratio"})));
     let first = command(&options);
     let mut args =
         json!({"session":session,"nets":"top10","sort":"span","net_limit":1,"labels":"measured"});

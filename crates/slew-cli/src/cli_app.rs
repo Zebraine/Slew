@@ -174,6 +174,7 @@ pub fn app() -> Command {
             Guard edits with guard.revision and first publication with guard.destination_sha256.\n\
             In project_patch, use waypoints for two ports or a trunk for 2 to 64 ports.\n\
             route_nets supports bundles, request order, exact taps, hard_limits, forbid_dangling and explain.\n\
+            Use metrics_options with metrics in inspect on project_plan and project_patch.\n\
             Use align and distribute in layout_circuit. Placement and routing accept avoid_labels and keepouts.\n\
             Choose route_mode (guided or direct) and corner (auto, hv or vh).\n\
             Read committed signal bits with simulation_explain.\n\
@@ -470,12 +471,14 @@ fn inspect() -> Command {
         )
         .arg(
             option("labels", "MODE", "Inspect label collisions using estimates or host fonts")
-                .value_parser(["estimated", "measured"]),
+                .value_parser(["none", "estimated", "measured"]),
         )
+        .arg(flag("quality", "Count bends, departures and endpoint detours before pagination"))
+        .arg(option("text-scope", "SCOPE", "Inspect document labels or static scene text").value_parser(["document","static"]).requires("labels"))
         .arg(option("nets", "COUNT", "Select all nets (default) or the first ten").value_parser(["top10", "all"]))
         .arg(
-            option("sort", "KEY", "Rank by wire length (default) or span")
-                .value_parser(["span", "wire_length"]),
+            option("sort", "KEY", "Rank descending by wire length (default), span or a quality metric")
+                .value_parser(["span", "wire_length","bends","backtracks","forward_backtracks","non_normal_departures","detour_ratio","length_over_span"]),
         )
         .arg(option("net-limit", "N", "Maximum ranked nets per sheet (1 to 4096)")
              .value_parser(value_parser!(u32).range(1..=4096)))

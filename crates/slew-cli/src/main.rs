@@ -98,7 +98,10 @@ fn inspect(service: &mut Service, args: &ArgMatches) -> Result<Value> {
                     if let Some(selector) = circuit {
                         fields["circuit"] = selector;
                     }
-                    for key in ["labels", "nets", "sort", "net-cursor"] {
+                    if args.get_flag("quality") {
+                        fields["quality"] = true.into();
+                    }
+                    for key in ["labels", "nets", "sort", "net-cursor", "text-scope"] {
                         if let Some(value) = args.get_one::<String>(key) {
                             fields[key.replace('-', "_")] = value.as_str().into();
                         }

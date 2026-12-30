@@ -372,3 +372,341 @@ fn wire_label_relations_follow_the_net_beyond_the_endpoint_segment() {
         assert_eq!(layout["unrelated_wire_label_collisions"], 1);
     }
 }
+
+#[test]
+fn candidate_metrics_are_scoped_paginated_and_atomic() {
+    let mut b = Board::new();
+    let before = b.snapshot();
+    let prefix = json!([
+        {"op":"add_circuit","name":"Candidate"},
+        {"op":"add_component","kind":"Pin","circuit":2,"position":[0,0],"properties":{"label":"A"}},
+        {"op":"add_component","kind":"Pin","circuit":2,"position":[100,0],"properties":{"facing":"west","output":true}},
+        {"op":"add_component","kind":"Splitter","circuit":2,"position":[300,200]}
+    ]);
+    let op = json!({"op":"connect_ports","circuit":2,"from":{"id":1,"port":0},"to":{"id":2,"port":0},"explain":true});
+    let mut ops = prefix.clone();
+    ops.as_array_mut().unwrap().push(op.clone());
+    let options = json!({"circuit":"Candidate","quality":true,"labels":"measured","text_scope":"static","net_limit":1,"sort":"detour_ratio"});
+    let mut plan =
+        json!({"op":op,"prefix_ops":prefix,"inspect":["metrics"],"metrics_options":options});
+    let mut patch =
+        json!({"ops":ops,"inspect":["metrics"],"metrics_options":options,"dry_run":true});
+    assert!(b.service.cache.fonts.get().is_none());
+    let planned = b.call("project_plan", plan.clone()).unwrap();
+    assert!(b.service.cache.fonts.get().is_some());
+    let dry = b.call("project_patch", patch.clone()).unwrap();
+    assert_eq!(planned["metrics"], dry["metrics"]);
+    let sheet = &planned["metrics"]["circuits"][0];
+    assert_eq!(sheet["name"], "Candidate");
+    assert_eq!(sheet["nets"][0]["detour_ratio"], 1.0);
+    assert_eq!(sheet["nets"][0]["endpoint_span"], 100);
+    assert_eq!(sheet["eligible_pairs"], 1);
+    let mut first = sheet["nets"][0].clone();
+    first.as_object_mut().unwrap().remove("crossing_indices");
+    assert_eq!(planned["proposal"]["explanation"]["measured"], first);
+    let mut next = options.clone();
+    next["net_cursor"] = sheet["next_cursor"].clone();
+    plan["metrics_options"] = next.clone();
+    let continued = b.call("project_plan", plan.clone()).unwrap();
+    assert_ne!(continued["metrics"]["circuits"][0]["nets"], sheet["nets"]);
+    patch["dry_run"] = false.into();
+    for invalid in [
+        Value::Null,
+        json!([]),
+        json!({"unknown_key":true}),
+        json!({"quality":1}),
+        json!({"circuit":"Missing"}),
+        json!({"sort":"wrong"}),
+        json!({"nets":"top"}),
+        json!({"sort":"bends","quality":false}),
+        json!({"labels":"bad"}),
+        json!({"labels":"none","text_scope":"static"}),
+        json!({"text_scope":"bogus","labels":"estimated"}),
+        json!({"net_limit":0}),
+        json!({"net_cursor":"bad","circuit":1}),
+        json!({"net_limit":null}),
+    ] {
+        for (tool, request) in [("project_plan", &plan), ("project_patch", &patch)] {
+            let mut bad = request.clone();
+            bad["metrics_options"] = invalid.clone();
+            assert!(b.call(tool, bad).is_err(), "{tool} {invalid}");
+        }
+    }
+    for (tool, mut bad) in [("project_plan", plan), ("project_patch", patch.clone())] {
+        bad["inspect"] = json!([]);
+        assert!(b.call(tool, bad).is_err());
+    }
+    assert_eq!(b.snapshot(), before);
+    let applied = b.call("project_patch", patch).unwrap();
+    let actual = b.call("project_metrics", options).unwrap();
+    assert_eq!(applied["metrics"], actual);
+    assert_eq!(planned["metrics"], actual);
+    assert_eq!(
+        continued["metrics"],
+        b.call("project_metrics", next).unwrap()
+    );
+    let mut control = Board::new();
+    control.patch(ops, false).unwrap();
+    let a = b.snapshot();
+    let c = control.snapshot();
+    for key in ["revision", "circuits", "main"] {
+        assert_eq!(a[key], c[key]);
+    }
+    let extra = json!([{"op":"add_component","circuit":1,"kind":"Pin","position":[420,420]}]);
+    let a = b.patch(extra.clone(), false).unwrap();
+    let c = control.patch(extra, false).unwrap();
+    assert_eq!(a["changes"], c["changes"]);
+}
+
+#[test]
+fn quality_ranking_keeps_complete_counts_and_stable_ties() {
+    let mut b = ranked_board();
+    for sort in [
+        "bends",
+        "backtracks",
+        "forward_backtracks",
+        "non_normal_departures",
+        "detour_ratio",
+        "length_over_span",
+    ] {
+        let full = b
+            .call("project_metrics", json!({"circuit":1,"sort":sort}))
+            .unwrap();
+        assert_eq!(full["query"]["quality"], true);
+        let sheet = &full["circuits"][0];
+        let nets = sheet["nets"].as_array().unwrap();
+        assert_eq!(sheet["bends"], 2);
+        assert_eq!(full["totals"]["bends"], 2);
+        for pair in nets.windows(2) {
+            let (a, b) = (&pair[0], &pair[1]);
+            if a[sort] == b[sort] {
+                assert!(a["id"].as_u64() < b["id"].as_u64());
+            } else {
+                assert!(a[sort].as_f64() > b[sort].as_f64());
+            }
+        }
+        let mut query = json!({"circuit":1,"sort":sort,"net_limit":3,"nets":"top10"});
+        let mut rows = vec![];
+        loop {
+            let page = b.call("project_metrics", query.clone()).unwrap();
+            assert_eq!(page["totals"], full["totals"]);
+            let item = &page["circuits"][0];
+            assert_eq!(item["quality_samples"], sheet["quality_samples"]);
+            rows.extend_from_slice(item["nets"].as_array().unwrap());
+            let Some(next) = item.get("next_cursor") else {
+                break;
+            };
+            query["net_cursor"] = next.clone();
+        }
+        assert_eq!(rows, nets[..10]);
+    }
+}
+
+#[test]
+fn saved_hex_caption_findings_match_unit_scene_and_specific_branch_nets() {
+    use slew_editor::{
+        Camera, PointF, RectF, Settings, Vec2F,
+        bounds::pos,
+        drawing::{self, Viewport},
+        scene::{CanvasSink, DrawOp},
+    };
+    use std::collections::BTreeSet;
+    let sink = slew_render::SceneSink::new(1.);
+    let view = Viewport {
+        camera: Camera {
+            zoom: 1.,
+            offset: Vec2F::ZERO,
+        },
+        rect: RectF::from_min_size(PointF::ZERO, Vec2F::splat(10000.)),
+    };
+    let painter = sink.painter(view.rect, &Settings::default());
+    for name in ["pipeline-interrupt", "single-cycle"] {
+        let mut service = crate::Service::default();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../examples/{name}.lrs"));
+        let session = crate::tests::open(&mut service, &path);
+        let project = service.sessions[&session].project.clone();
+        let circuit = &project.main_circuit().circuit;
+        let connectivity = circuit.connectivity();
+        let request = |mode| {
+            Request::from_arguments("project_metrics",json!({"session":session,"circuit":project.main,"labels":mode,"text_scope":"static"})).unwrap()
+        };
+        let estimated = service.call(request("estimated")).unwrap();
+        assert!(service.cache.fonts.get().is_none());
+        let measured = service.call(request("measured")).unwrap();
+        let layout = &measured["circuits"][0]["layout"];
+        let estimated = &estimated["circuits"][0]["layout"];
+        let mut seen = false;
+        for c in circuit.components.iter().filter(|c| {
+            c.kind == slew_core::Kind::Splitter && c.bits == 32 && c.splitter.fanout == 8
+        }) {
+            seen = true;
+            drawing::component(&painter, &view, c, false, false, None, None);
+            let ops = sink.take();
+            let texts = ops
+                .iter()
+                .filter_map(|op| match op {
+                    DrawOp::Text(t) => Some(t),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let mut expected = BTreeSet::new();
+            let mut boxes = vec![];
+            for i in 0..8 {
+                let find = |l: &Value| {
+                    l["labels"]["items"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|t| t["id"] == c.id && t["branch_index"] == i)
+                        .unwrap()
+                        .clone()
+                };
+                let item = find(layout);
+                let estimate = find(estimated);
+                assert_eq!(item["port_index"], i + 1);
+                assert_eq!(item["anchor"], estimate["anchor"]);
+                assert_eq!(item["label"], estimate["label"]);
+                let op = texts.iter().find(|t| item["label"] == t.text).unwrap();
+                let ink = sink.measure(op).ink;
+                boxes.push(ink);
+                for (point, xy) in [ink.min, ink.max]
+                    .into_iter()
+                    .zip(item["ink_bounds"].as_array().unwrap())
+                {
+                    for (j, v) in [point.x, point.y].into_iter().enumerate() {
+                        assert!((xy[j].as_f64().unwrap() - f64::from(v)).abs() < 0.001);
+                    }
+                }
+                let net = connectivity
+                    .terminals
+                    .iter()
+                    .find(|t| t.component.id == c.id && t.index == i + 1)
+                    .unwrap()
+                    .net;
+                for (w, &n) in circuit.wires.iter().zip(&connectivity.wire_nets) {
+                    let line = RectF::from_points(pos(w.a), pos(w.b));
+                    let segment = ink.intersect(line);
+                    if line.intersects(ink) && segment.min != segment.max {
+                        expected.insert((
+                            w.id,
+                            i,
+                            if n == net {
+                                "self_branch_caption"
+                            } else {
+                                "unrelated"
+                            },
+                        ));
+                    }
+                }
+            }
+            let actual = layout["wire_label_collisions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|v| v["owner"]["id"] == c.id && v["owner"].get("branch_index").is_some())
+                .map(|v| {
+                    (
+                        v["wire_id"].as_u64().unwrap(),
+                        v["owner"]["branch_index"].as_u64().unwrap() as usize,
+                        v["relation"].as_str().unwrap(),
+                    )
+                })
+                .collect::<BTreeSet<_>>();
+            assert_eq!(actual, expected);
+            let overlaps = boxes
+                .iter()
+                .enumerate()
+                .map(|(i, a)| {
+                    boxes[i + 1..]
+                        .iter()
+                        .filter(|b| {
+                            let r = a.intersect(**b);
+                            r.width() > 0. && r.height() > 0.
+                        })
+                        .count()
+                })
+                .sum::<usize>();
+            let count = layout["label_overlaps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|v| {
+                    ["a", "b"]
+                        .iter()
+                        .all(|k| v[*k]["id"] == c.id && v[*k].get("branch_index").is_some())
+                })
+                .count();
+            assert_eq!(count, overlaps);
+            eprintln!(
+                "{name} splitter {} {:?} scene hits {} overlaps {overlaps}",
+                c.id,
+                c.facing,
+                actual.len()
+            );
+        }
+        assert!(seen);
+    }
+}
+
+#[test]
+fn point_contact_with_a_label_corner_is_clear() {
+    let mut b = Board::new();
+    b.patch(json!([
+        {"op":"add_component","kind":"Text","position":[100,100],"circuit":1,"properties":{"text":"Label","halign":"left","valign":"top"}},
+        {"op":"add_raw_wire","circuit":1,"from":[0,100],"to":[100,100]}
+    ]),false).unwrap();
+    let metrics = b
+        .call(
+            "project_metrics",
+            json!({"labels":"estimated","text_scope":"static"}),
+        )
+        .unwrap();
+    let first = &metrics["circuits"][0]["layout"]["labels"]["items"][0];
+    assert_eq!(first["bounds"][0], json!([100, 100]));
+    assert_eq!(metrics["totals"]["wire_label_collisions"], 0);
+}
+
+#[test]
+fn static_interface_pin_text_does_not_inherit_every_port_net() {
+    let mut b = Board::new();
+    b.patch(json!([
+        {"op":"add_circuit","name":"Child"},
+        {"op":"add_component","circuit":2,"kind":"Pin","position":[0,0],"properties":{"label":"Enable"}},
+        {"op":"add_component","circuit":2,"kind":"Pin","position":[0,60],"properties":{"label":"Clock"}},
+        {"op":"set_appearance","circuit":2,"width":100,"height":80,"title":"Cell","ports":[
+            {"pin":{"id":1},"position":[0,10]},{"pin":{"id":2},"position":[0,30]}]},
+        {"op":"add_component","circuit":1,"kind":"Subcircuit","circuit_id":2,"position":[200,100],"properties":{"facing":"south"}},
+        {"op":"add_raw_wire","circuit":1,"from":[190,100],"to":[190,120]},
+        {"op":"add_raw_wire","circuit":1,"from":[190,120],"to":[160,120]}
+    ]),false).unwrap();
+    for mode in ["estimated", "measured"] {
+        let doc = b
+            .call("project_metrics", json!({"circuit":1,"labels":mode}))
+            .unwrap();
+        assert_eq!(doc["circuits"][0]["layout"]["labels"]["items"], json!([]));
+        let data = b
+            .call(
+                "project_metrics",
+                json!({"circuit":1,"labels":mode,"text_scope":"static"}),
+            )
+            .unwrap();
+        let layout = &data["circuits"][0]["layout"];
+        assert_eq!(layout["labels"]["incomplete_kinds"], json!([]));
+        let items = layout["labels"]["items"].as_array().unwrap();
+        for text in ["Cell", "Enable", "Clock"] {
+            assert!(
+                items
+                    .iter()
+                    .any(|l| l["label"] == text && l["object_kind"] == "interface_text")
+            );
+        }
+        assert!(
+            layout["wire_label_collisions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["owner"]["label"] == "Clock" && v["relation"] == "unrelated")
+        );
+    }
+}

@@ -171,6 +171,10 @@ fn check_arguments(tool: &str, args: &Value) -> Result<()> {
                         .map_err(|e| indexed(e, i))?;
                 }
             }
+            "metrics_options" if matches!(tool, "project_plan" | "project_patch") => {
+                named(value, key)?;
+                check(tool, value, key, key)?;
+            }
             "op" if tool == "project_plan" => {
                 let i = args["prefix_ops"].as_array().map_or(0, Vec::len);
                 named(value, key)

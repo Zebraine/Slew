@@ -89,20 +89,26 @@ pub(super) fn project(
     aliases: &Aliases,
     ids: &BatchIds,
     options: &Options,
+    fonts: &FontCache,
 ) -> Result<Value> {
     let mut result = json!({});
     let wants = |field: &str| options.inspect.iter().any(|s| s == field);
     let diff = options.dry_run || wants("diff");
-    let inspection = session.inspect_project(candidate);
+    let mut inspection = session.inspect_project(candidate);
     if wants("check") {
         result["check"] = inspection.check(None, None, crate::CheckScope::Definition)?;
     }
     if wants("metrics") {
-        result["metrics"] = inspection.metrics(
-            None,
-            crate::MetricsQuery::default(),
-            &std::sync::OnceLock::new(),
-        )?;
+        let request = options.metrics_options.clone().unwrap_or_default();
+        // A preview page must continue on a repeated preview or the applied revision.
+        if request.query.net_limit.is_some() || request.query.net_cursor.is_some() {
+            let changed = candidate != session.project.as_ref();
+            if changed || !ids.fresh.is_empty() {
+                inspection.revision = session.next_revision()?;
+            }
+            inspection.dirty |= changed;
+        }
+        result["metrics"] = inspection.metrics(request.circuit.as_ref(), request.query, fonts)?;
     }
     if wants("netlist") {
         result["netlist"] = inspection.netlist(None, &Default::default())?;

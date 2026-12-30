@@ -30,7 +30,9 @@ mod simulation;
 use project::Session;
 pub use project::{
     Guard,
-    inspection::{LabelMode, MetricsQuery, NetSelection, NetSort},
+    inspection::{
+        LabelMode, MetricsLabels, MetricsOptions, MetricsQuery, NetSelection, NetSort, TextScope,
+    },
     patch::ProjectOp,
     reference::Reference,
     scope::{NeighborhoodQuery, NetlistQuery, SnapshotDetail, SnapshotQuery},
@@ -292,6 +294,8 @@ pub enum Request {
         guard: Guard,
         #[serde(default)]
         inspect: Vec<String>,
+        #[serde(default, deserialize_with = "supplied")]
+        metrics_options: Option<MetricsOptions>,
         #[serde(default)]
         prefix_ops: Vec<ProjectOp>,
         op: Box<ProjectOp>,
@@ -754,6 +758,7 @@ impl Service {
                 session,
                 guard,
                 inspect,
+                metrics_options,
                 mut prefix_ops,
                 op,
             } => {
@@ -763,8 +768,7 @@ impl Service {
                     .ok_or_else(project::patch::missing_session)?
                     .plan(
                         &session,
-                        &guard,
-                        inspect,
+                        project::patch::Options::plan(guard, inspect, metrics_options),
                         &prefix_ops,
                         self.root.as_ref(),
                         &self.cache.fonts,

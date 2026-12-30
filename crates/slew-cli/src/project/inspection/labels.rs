@@ -1,10 +1,11 @@
-//! Document-only label geometry shared by metrics and component previews.
+//! Document and static scene label geometry shared by metrics and component previews.
 use super::super::point;
+use super::TextScope;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use slew_core::{Circuit, Component, Id, LabelEstimate, Point};
-use slew_editor::drawing;
+use slew_editor::{RectF, drawing, scene::RecordingCanvasSink};
 use slew_render::{SceneSink, text::Fonts};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -88,40 +89,105 @@ impl Geometry {
     }
 
     pub(crate) fn layout<'a>(&self, c: &'a Circuit) -> Result<LabelLayout<'a>> {
+        self.scoped_layout(c, TextScope::Document)
+    }
+
+    fn scoped_layout<'a>(&self, c: &'a Circuit, scope: TextScope) -> Result<LabelLayout<'a>> {
         let mut families = BTreeSet::new();
+        let mut incomplete = BTreeSet::new();
         let mut items = Vec::new();
         for component in &c.components {
-            for label in self.items(component, &mut families)? {
-                items.push((component, label));
+            if scope == TextScope::Document {
+                for label in self.items(component, &mut families)? {
+                    items.push(Item::new(component, label));
+                }
+                continue;
+            }
+            let mut local = component.clone();
+            local.position = Point::ZERO;
+            if let Some(sink) = &self.sink {
+                for entry in sink
+                    .measure_static_labels(&local, &mut families)
+                    .map_err(|e| Error::new("unavailable", e))?
+                {
+                    items.push(Item::scene(
+                        component,
+                        entry.label,
+                        entry.bounds,
+                        Some(entry.ink),
+                    ));
+                }
+            } else {
+                let start = items.len();
+                for mut label in component.estimated_labels() {
+                    if component.kind == slew_core::Kind::Frame {
+                        label.kind = "frame_badge";
+                    }
+                    items.push(Item::new(component, label));
+                }
+                let end = items.len();
+                // Fill any gaps in the core inventory from actual scene operations.
+                let stub = RecordingCanvasSink::default();
+                for label in drawing::static_labels(&local, &stub) {
+                    if label.op.text.trim().is_empty()
+                        || items[start..end]
+                            .iter()
+                            .any(|item| item.label.kind == label.kind)
+                    {
+                        continue;
+                    }
+                    let bounds = label.estimated_bounds();
+                    if !bounds.is_finite() {
+                        incomplete.insert(label.kind);
+                        continue;
+                    }
+                    if bounds.width() > 0. && bounds.height() > 0. {
+                        items.push(Item::scene(component, label, bounds, None));
+                    }
+                }
             }
         }
-        items.sort_by_key(|(c, l)| (l.bounds.0.x, c.id));
-        Ok(LabelLayout { c, items, families })
+        items.sort_by_key(|item| (item.label.bounds.0.x, item.component.id));
+        Ok(LabelLayout {
+            c,
+            items,
+            families,
+            incomplete,
+        })
     }
 
     pub(super) fn report(
         &self,
         c: &Circuit,
         nets: &BTreeMap<Id, usize>,
-        contacts: &BTreeSet<(Id, usize)>,
+        contacts: &BTreeSet<(Id, Option<usize>, usize)>,
+        scope: TextScope,
         layout: &mut Value,
     ) -> Result<()> {
         let source = self.source();
-        let labels = self.layout(c)?;
-        let item = |i: usize| owner(labels.items[i].0, &labels.items[i].1);
+        let labels = self.scoped_layout(c, scope)?;
+        let item = |i: usize| labels.items[i].owner();
         layout["label_overlaps"] = labels.overlaps().map(|(a, b, bounds)| {
             json!({"a":item(a),"b":item(b),"bounds":bounds,"source":source,"space":"world"})
         }).collect();
-        let (mut captions, mut unrelated) = (0usize, 0usize);
+        let (mut captions, mut unrelated, mut branches) = (0usize, 0usize, 0usize);
         layout["wire_label_collisions"] = labels
             .collisions()
             .map(|(i, wire, [from, to])| {
-                let (component, label) = &labels.items[i];
+                let hit = &labels.items[i];
                 let net = nets[&wire];
-                let relation = if !contacts.contains(&(component.id, net)) {
+                // Artwork carries no electrical pin binding. On a multiport device
+                // a coincident net alone cannot establish ownership of that text.
+                let unbound = matches!(hit.label.kind, "interface_text" | "plugin_text")
+                    && hit.component.ports().len() > 1;
+                let relation = if unbound || !contacts.contains(&(hit.component.id, hit.port, net))
+                {
                     unrelated += 1;
                     "unrelated"
-                } else if label.kind == "width_caption" {
+                } else if hit.branch.is_some() {
+                    branches += 1;
+                    "self_branch_caption"
+                } else if hit.label.kind == "width_caption" {
                     captions += 1;
                     "self_width_caption"
                 } else {
@@ -138,6 +204,30 @@ impl Geometry {
             "included":["label","text","internal","pla_internal","width_caption"],
             "excluded":["interface_artwork","interface_text","runtime_values","pin_markings","pla_dimensions","plugin_artwork","unnamed_tunnel_placeholder"]
         });
+        if scope == TextScope::Static {
+            layout["self_branch_caption_collisions"] = branches.into();
+            report["text_scope"] = json!(scope);
+            report["included"] = json!([
+                "label",
+                "text",
+                "internal",
+                "pla_internal",
+                "width_caption",
+                "frame_badge",
+                "branch_caption",
+                "interface_text",
+                "plugin_text"
+            ]);
+            report["excluded"] = json!([
+                "runtime_values",
+                "pin_markings",
+                "pla_dimensions",
+                "unnamed_tunnel_placeholder",
+                "component_symbols",
+                "dynamic_plugin_text"
+            ]);
+            report["incomplete_kinds"] = json!(labels.incomplete);
+        }
         if self.sink.is_some() {
             report["scale"] = json!(1.0);
             report["resolved_fonts"] = json!(labels.families);
@@ -152,34 +242,47 @@ impl Geometry {
 /// or build the JSON projections for every label and wire.
 pub(crate) struct LabelLayout<'a> {
     c: &'a Circuit,
-    items: Vec<(&'a Component, LabelEstimate)>,
+    items: Vec<Item<'a>>,
     families: BTreeSet<String>,
+    incomplete: BTreeSet<&'static str>,
 }
 
 type Bounds = [[i32; 2]; 2];
 
 impl LabelLayout<'_> {
     pub(crate) fn overlaps(&self) -> impl Iterator<Item = (usize, usize, Bounds)> {
-        self.items.iter().enumerate().flat_map(|(i, (_, label))| {
-            let (a, b) = label.bounds;
+        self.items.iter().enumerate().flat_map(|(i, item)| {
+            let (a, b) = item.label.bounds;
             self.items[i + 1..]
                 .iter()
-                .take_while(move |(_, rhs)| rhs.bounds.0.x < b.x)
+                .take_while(move |rhs| rhs.label.bounds.0.x < b.x)
                 .enumerate()
-                .filter_map(move |(j, (_, rhs))| {
-                    let (x, y) = rhs.bounds;
-                    intersection(a, b, x, y, false).map(|bounds| (i, i + 1 + j, bounds))
+                .filter_map(move |(j, rhs)| {
+                    let (x, y) = rhs.label.bounds;
+                    let bounds = intersection(a, b, x, y, false)?;
+                    if let (Some(l), Some(r)) = (item.exact, rhs.exact)
+                        && !intersects(l, r, false)
+                    {
+                        return None;
+                    }
+                    Some((i, i + 1 + j, bounds))
                 })
         })
     }
 
     pub(crate) fn collisions(&self) -> impl Iterator<Item = (usize, Id, Bounds)> {
-        self.items.iter().enumerate().flat_map(|(i, (_, label))| {
-            let (a, b) = label.bounds;
+        self.items.iter().enumerate().flat_map(|(i, item)| {
+            let (a, b) = item.label.bounds;
             self.c.wires.iter().filter_map(move |wire| {
                 let min = Point::new(wire.a.x.min(wire.b.x), wire.a.y.min(wire.b.y));
                 let max = Point::new(wire.a.x.max(wire.b.x), wire.a.y.max(wire.b.y));
-                intersection(a, b, min, max, true).map(|bounds| (i, wire.id, bounds))
+                let bounds = intersection(a, b, min, max, true)?;
+                if let Some(l) = item.exact
+                    && !intersects(l, world_line(min, max), true)
+                {
+                    return None;
+                }
+                Some((i, wire.id, bounds))
             })
         })
     }
@@ -192,10 +295,97 @@ pub(crate) fn union((a, b): (Point, Point), (x, y): (Point, Point)) -> (Point, P
     )
 }
 
-fn owner(c: &Component, label: &LabelEstimate) -> Value {
-    json!({"id":c.id,"kind":c.kind.name(),"label":label.text,"object_kind":label.kind,
-        "bounds":[point(label.bounds.0),point(label.bounds.1)]})
+type Box64 = [[f64; 2]; 2];
+
+fn world_line(min: Point, max: Point) -> Box64 {
+    [min, max].map(|p| [f64::from(p.x), f64::from(p.y)])
 }
+
+fn intersects(a: Box64, b: Box64, segment: bool) -> bool {
+    let [w, h] = [0, 1].map(|i| a[1][i].min(b[1][i]) - a[0][i].max(b[0][i]));
+    if segment {
+        w >= 0. && h >= 0. && w + h > 0.
+    } else {
+        w > 0. && h > 0.
+    }
+}
+
+struct Item<'a> {
+    component: &'a Component,
+    label: LabelEstimate,
+    branch: Option<usize>,
+    port: Option<usize>,
+    anchor: Option<[f64; 2]>,
+    exact: Option<Box64>,
+    ink: Option<Box64>,
+}
+
+impl<'a> Item<'a> {
+    fn new(component: &'a Component, label: LabelEstimate) -> Self {
+        Self {
+            component,
+            label,
+            branch: None,
+            port: None,
+            anchor: None,
+            exact: None,
+            ink: None,
+        }
+    }
+
+    fn scene(
+        component: &'a Component,
+        text: drawing::StaticText,
+        bounds: RectF,
+        ink: Option<RectF>,
+    ) -> Self {
+        let pos = component.position;
+        let world = |p: slew_editor::PointF| {
+            [
+                f64::from(pos.x) + f64::from(p.x),
+                f64::from(pos.y) + f64::from(p.y),
+            ]
+        };
+        let rect = |r: RectF| [world(r.min), world(r.max)];
+        let min = Point::new(bounds.min.x.floor() as i32, bounds.min.y.floor() as i32);
+        let max = Point::new(bounds.max.x.ceil() as i32, bounds.max.y.ceil() as i32);
+        Self {
+            component,
+            branch: text.branch_index,
+            port: text.port_index(),
+            anchor: Some(world(text.op.anchor)),
+            exact: ink.map(|_| rect(bounds)),
+            ink: ink.map(rect),
+            label: LabelEstimate {
+                kind: text.kind,
+                text: text.op.text,
+                bounds: (pos + min, pos + max),
+            },
+        }
+    }
+
+    fn owner(&self) -> Value {
+        let c = self.component;
+        let label = &self.label;
+        let mut result = json!({"id":c.id,"kind":c.kind.name(),"label":label.text,"object_kind":label.kind,
+            "bounds":[point(label.bounds.0),point(label.bounds.1)]});
+        if let Some(branch) = self.branch {
+            result["branch_index"] = branch.into();
+            result["port_index"] = json!(self.port);
+        }
+        if let Some(anchor) = self.anchor {
+            result["anchor"] = json!(anchor);
+        }
+        if let Some(ink) = self.ink {
+            result["ink_bounds"] = json!(ink);
+            if label.kind == "frame_badge" {
+                result["badge_bounds"] = json!(self.exact);
+            }
+        }
+        result
+    }
+}
+
 fn intersection(a: Point, b: Point, x: Point, y: Point, segment: bool) -> Option<[[i32; 2]; 2]> {
     let min = [a.x.max(x.x), a.y.max(x.y)];
     let max = [b.x.min(y.x), b.y.min(y.y)];

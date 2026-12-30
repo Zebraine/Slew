@@ -698,10 +698,16 @@ A violated contract identifies its declaring edit in `constraint_op_index`. The 
 
 `project_plan` takes one `op` and an optional `prefix_ops` array (default empty). Use native editable sessions. The prefix runs in patch order on a disposable copy. Its aliases, numeric IDs, persistent identities, scoped ports and geometry are available to the proposed operation. The reply contains `session_id`, live `dirty`, `base_revision` and `proposal`. A successful or rejected request leaves the document, issued IDs, disk baseline, revision, active simulation and checkpoints intact.
 
-Plans accept any subset of `inspect:["diff","check","metrics","netlist"]`. The optional `check` contains compact definition-scope findings. Both plans and patches report [default metrics](#inspect-layout) on the normalized candidate. Extraction and partition proposals have staged terminals and no generated routes yet, so floating inputs can be temporary. To review completed connections and lengths, dry-run `project_patch` with the prefix, the plan's `resolved_op` and the same inspections.
+Plans accept any subset of `inspect:["diff","check","metrics","netlist"]`. The optional `check` contains compact definition-scope findings. Both plans and patches report [metrics](#inspect-layout) on the normalized candidate, using the default query when no options are supplied. Extraction and partition proposals have staged terminals and no generated routes yet, so floating inputs can be temporary. To review completed connections and lengths, dry-run `project_patch` with the prefix, the plan's `resolved_op` and the same inspections.
 
 ```jsonl
 {"protocol":2,"tool":"project_plan","arguments":{"session":"SESSION","prefix_ops":[{"op":"add_component","circuit":1,"kind":"Pin","alias":"a","position":[0,100]},{"op":"add_component","circuit":1,"kind":"NOT Gate","alias":"g","position":[200,100]}],"op":{"op":"layout_circuit","circuit":1,"pinned":[{"alias":"a"}],"columns":[[{"alias":"g"}]],"keep_facing":[{"alias":"g"}]}}}
+```
+
+With `"metrics"` in `inspect`, add a sibling `metrics_options` object to `project_plan` or `project_patch` (including dry runs). It accepts the same fields as `project_metrics` except `session`. Its optional `circuit` selects a numeric ID, persistent ID or exact name in the candidate, including a sheet created by a prefix. Invalid options, a missing metrics inspection or a stale cursor reject the entire request before publication.
+
+```jsonl
+{"protocol":2,"tool":"project_plan","arguments":{"session":"SESSION","op":{"op":"layout_circuit","circuit":1},"inspect":["metrics"],"metrics_options":{"circuit":1,"quality":true,"sort":"detour_ratio","net_limit":10,"labels":"measured","text_scope":"static"}}}
 ```
 
 Choose `layout_circuit`, `synthesize_circuit`, `connect_ports`, `connect_net`, `route_nets`, `disconnect_net`, `reroute_nets`, `extract_subcircuit`, `auto_partition`, `set_appearance`, `update_appearance` or `reset_appearance`. To approve, assemble the prefix and chosen edits into ordinary `project_patch.ops`. Preview with `dry_run:true`, then submit with `guard.revision` equal to the proposal's `base_revision` both times. A stale guard returns `conflict`. There is no stored plan handle or implicit approval.
@@ -1035,6 +1041,23 @@ To trace one store from a synthesized decoder to RAM, follow the [end-to-end SDK
 
 `inspect metrics` and `project_metrics` count each selected definition once. Protocol 2 defaults to `nets="all"` and `sort="wire_length"`. Each sheet's `nets` includes isolated contacts. Rank by descending total wire length, then descending bounding-box span over terminals and wire ends, then ascending net ID. Use `sort="span"` to swap the first two keys. With `nets="top10"`, select the first ten entries of this same ranking. In both cases `top_longest_nets` gives the first ten entries independently of pagination.
 
+Enable `--quality` or `quality:true` to compare routing geometry. The following example finds large detours while checking static captions without rendering an image.
+
+```sh
+slew-cli inspect metrics examples/pipeline-interrupt.lrs --quality --sort detour_ratio --net-limit 10 --labels measured --text-scope static
+```
+
+| Net field | Measurement |
+| --- | --- |
+| `bends` | Degree-two right angles away from ports. Collinear splits, junctions and unconnected crossings do not count. |
+| `backtracks` | Departures along the outward port normal whose third straight run ends strictly behind the port plane. Walk from each contact, merge collinear runs and stop at branches or another contact. |
+| `forward_backtracks` | Backtracks on eligible pairs whose peer is strictly ahead of the starting port. |
+| `non_normal_departures` | Initial tangential or backward wire directions. |
+| `detour_ratio` | `wire_length / endpoint_span`. The denominator is the Manhattan distance between two distinct terminals on a wired, tunnel-free net. Otherwise both fields are null and `detour_ineligible_reason` gives `tunnel_island`, `unwired`, `fanout` or `coincident_endpoints`. |
+| `length_over_span` | `wire_length / span` including wire extrema and all contacts. Null when span is zero. |
+
+Each field in the table is also a descending `sort` key. These keys enable quality automatically and reject explicit `quality:false`. Ratios rank by integer cross-products, with nulls last. Ties use ascending net ID. The first four counts, `eligible_pairs`, `high_detour_pairs` (ratio at least 2), `max_detour_ratio` and `max_length_over_span` cover every net on the sheet and in `totals`, even with `top10` or pagination. A maximum with no qualifying denominator is null. Each sheet's `quality_samples` holds up to 16 examples each of bends, forward backtracks, other backtracks and non-normal departures. Each gives a net ID, component and port when applicable, kind, relation, world points and up to 32 wire IDs. Route explanations reuse the final normalized net measurements in `explanation.measured`.
+
 The result's `query` echoes the effective `nets`, `sort`, and any requested label and paging options. Omit optional arguments to choose defaults. Unknown modes and explicit nulls fail. To page the nets, start with a `net_limit` of 1 to 4096 per sheet.
 
 ```sh
@@ -1046,7 +1069,7 @@ slew-cli inspect metrics board.lrs --circuit Main --net-limit 25 --labels measur
 {"protocol":2,"tool":"project_metrics","arguments":{"session":"SESSION","circuit":"Main","net_limit":25,"labels":"measured","net_cursor":"TOKEN"}}
 ```
 
-Read the sheet's `nets_total` before pagination. Use its opaque `next_cursor` as the next request's `net_cursor` until the field is absent. A continuation requires a single `circuit`, the same revision and ranking, and matching `nets`, `sort` and `labels`. You may change the page size. Omitting it on continuation gives a limit of 4096. An initial request without a limit returns the whole selection. Malformed, stale and mismatched tokens fail with `invalid_arguments`. Count each sheet's diagnostics only once. Totals cover the selected definitions, so continuing one sheet from a multi-sheet query narrows the totals to that sheet.
+Read the sheet's `nets_total` before pagination. Use its opaque `next_cursor` as the next request's `net_cursor` until the field is absent. A continuation requires a single `circuit`, the same revision and ranking, and matching `nets`, `sort`, `quality`, `labels` and `text_scope`. You may change the page size. Omitting it on continuation gives a limit of 4096. An initial request without a limit returns the whole selection. Malformed, stale and mismatched tokens fail with `invalid_arguments`. Count each sheet's diagnostics only once. Totals cover the selected definitions, so continuing one sheet from a multi-sheet query narrows the totals to that sheet.
 
 IDs refer to one sheet and revision. Join `project_metrics` entries by `nets[].id` to `project_netlist` entries by `nets[].net_id`. Use `include_wires:true` to include wire-only nets. The [Python join example](python-sdk.md#join-nets-crossings-and-feedback) uses `net_id(entry)` for both shapes. Match persistent identities across reloads. Each ranked net's `crossing_indices` indexes the full `layout.crossing_points` list. Each point gives sorted `wire_ids` (also in `wires`) and matching `legs` with `net_id` and `wire_id`, even if a leg belongs to a different page.
 
@@ -1061,16 +1084,20 @@ IDs refer to one sheet and revision. Join `project_metrics` entries by `nets[].i
 
 The first three checks use body and port bounds, excluding Text, Frame and external labels. Wire interiors count as contacts for ends and ports. `totals` sums the first five lists by name and keeps `wire_crossings` for the sixth. After fixing overlaps and dangling ends, use crossing coordinates to choose a clear corridor for `waypoints` or a shared `trunk`.
 
-Omit `labels` to skip label analysis. Both modes add `layout.labels` with `space:"world"`, `included` categories, `excluded` decorations and `items`. Each item identifies its component (`id`, `kind`), `object_kind`, text in `label`, and integer `bounds`. Categories cover component labels, Frame titles, Text annotations, internal Button and Tunnel labels, PLA titles and separate width captions. Runtime values, pin markings, PLA dimensions, unnamed tunnel placeholders, plugin graphics and interface artwork and text are excluded.
+Omit `labels` or choose `none` to skip label analysis. Supply `text_scope` only with `estimated` or `measured` labels. Both modes add `layout.labels` with `space:"world"`, `included` categories, `excluded` decorations and `items`. Each item identifies its component (`id`, `kind`), `object_kind`, text in `label`, and integer `bounds`. The default `text_scope="document"` covers component labels, Frame titles, Text annotations, internal Button and Tunnel labels, PLA titles and separate width captions. Runtime values, pin markings, PLA dimensions, unnamed tunnel placeholders, plugin graphics and interface artwork and text are excluded.
 
 | Mode | Source | When to use it |
 | --- | --- | --- |
 | `estimated` | `core_estimate` | Compare deterministic core geometry across hosts without discovering fonts. |
 | `measured` | `renderer_measured` | Inspect shaped ink at `scale:1.0`, including multiline layout, alignment, rotation, style and Unicode fallback. The headless renderer reports `host_font_dependent:true` and the sheet's sorted `resolved_fonts`. Compare on hosts with matching fonts and versions. |
 
-Measured boxes round the ink minimum down and maximum up on each axis before adding the component position. This conservative enclosure can include empty space between glyphs or lines. `layout.label_overlaps` gives owners `a` and `b` and their positive-area box intersection. `layout.wire_label_collisions` gives `wire_id`, `net_id`, `owner` and the positive-length segment clipped to that box, including edges, as `from` and `to`. Each finding records `source` and `space`. These advisory lists leave totals and electrical severity unchanged.
+Measured boxes round the ink minimum down and maximum up on each axis before adding the component position. This conservative enclosure can include empty space between glyphs or lines. `layout.label_overlaps` gives owners `a` and `b` and their positive-area box intersection. `layout.wire_label_collisions` gives `wire_id`, `net_id`, `owner` and the positive-length segment clipped to that box, including edges, as `from` and `to`. Each finding records `source` and `space`. When labels are enabled, `totals.wire_label_collisions` and `totals.label_overlaps` count the findings. Electrical severity is unchanged.
 
 For each wire-label hit, `relation` is `self_width_caption` if the wire's net touches the owner's port and the text is a width caption, `self_label` for other text on that component, or `unrelated` otherwise. The sheet's `layout` reports `self_width_caption_collisions` and `unrelated_wire_label_collisions` in either label mode. Both modes share the same width caption anchor. A clear south edge keeps its original caption. South exits move the caption to a clear edge, above a label or beside a north port column.
+
+Choose `--text-scope static` or `text_scope:"static"` to include Splitter ranges (`branch_caption`), subcircuit artwork including pin labels (`interface_text`) and clipped static plugin graphics (`plugin_text`). Frame titles become `frame_badge` items whose bounds include the pill. Width captions remain separate. Static mode excludes runtime values, symbol markings and dynamic plugin text. Check `included`, `excluded` and `incomplete_kinds` in `layout.labels` before comparing reports.
+
+Each branch reports its world `anchor`, zero-based `branch_index` and electrical `port_index` (branch plus one). Only that port's net can produce a `self_branch_caption` hit. A different branch net is `unrelated`. Interface and plugin artwork has no electrical binding, so its hits on multiport devices are conservatively classified as `unrelated`. The layout also reports `self_branch_caption_collisions`. Estimated geometry uses core boxes and deterministic text estimates for the additional kinds. Measured static items report fractional `ink_bounds` after rotation and clipping, plus `badge_bounds` for Frames. Intersections use those fractional boxes before rounding results outward. Both scopes use text enclosures, so whitespace between glyphs can contribute to a hit.
 
 ### Guide a wire
 

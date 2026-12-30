@@ -14,12 +14,14 @@ mod metrics;
 mod release;
 use feedback::Checks;
 pub use labels::LabelMode;
-pub use metrics::{MetricsQuery, NetSelection, NetSort};
+pub use metrics::{MetricsLabels, MetricsOptions, MetricsQuery, NetSelection, NetSort, TextScope};
 use release::{ReleaseCapability, Releases};
 
 pub(crate) struct Inspection<'a> {
     project: &'a Project,
     session: &'a Session,
+    pub(super) revision: u64,
+    pub(super) dirty: bool,
 }
 
 impl Session {
@@ -30,6 +32,8 @@ impl Session {
         Inspection {
             project,
             session: self,
+            revision: self.revision,
+            dirty: self.dirty,
         }
     }
 }

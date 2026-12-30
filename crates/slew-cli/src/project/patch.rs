@@ -1033,6 +1033,13 @@ fn preview(
     options: &Options,
     fonts: &FontCache,
 ) -> Result<Preview> {
+    if options.metrics_options.is_some() && !options.inspect.iter().any(|k| k == "metrics") {
+        return Err(journal::request(
+            Error::invalid("metrics_options requires metrics in inspect."),
+            "inspection",
+            "metrics_options",
+        ));
+    }
     let original = &session.project;
     let mut edited = original.clone();
     let candidate = std::sync::Arc::make_mut(&mut edited);
@@ -1235,7 +1242,7 @@ fn preview(
             ids.moved.insert(source, target);
         }
     }
-    let mut projection = diff::project(session, candidate, &aliases, &ids, options)
+    let mut projection = diff::project(session, candidate, &aliases, &ids, options, fonts)
         .map_err(|e| journal::request(e, "inspection", "inspect"))?;
     if !options.planning {
         projection["identity"] = ids.journal.project(&aliases);
@@ -1260,21 +1267,39 @@ pub struct Options {
     guard: super::Guard,
     #[serde(default)]
     inspect: Vec<String>,
+    #[serde(default, deserialize_with = "crate::supplied")]
+    metrics_options: Option<crate::MetricsOptions>,
+}
+
+impl Options {
+    pub(crate) fn plan(
+        guard: super::Guard,
+        inspect: Vec<String>,
+        metrics_options: Option<crate::MetricsOptions>,
+    ) -> Self {
+        Self {
+            planning: true,
+            guard,
+            inspect,
+            metrics_options,
+            ..Default::default()
+        }
+    }
 }
 
 impl Session {
     pub fn plan(
         &self,
         id: &str,
-        guard: &super::Guard,
-        inspect: Vec<String>,
+        options: Options,
         ops: &[ProjectOp],
         root: Option<&Root>,
         fonts: &FontCache,
     ) -> Result<Value> {
-        self.check_guard(guard, false)
+        self.check_guard(&options.guard, false)
             .map_err(|e| journal::request(e, "precondition", "guard"))?;
-        if inspect
+        if options
+            .inspect
             .iter()
             .any(|field| !matches!(field.as_str(), "check" | "metrics" | "diff" | "netlist"))
         {
@@ -1307,19 +1332,8 @@ impl Session {
                 ops.len().saturating_sub(1),
             ));
         }
-        let mut planned = preview(
-            self,
-            id,
-            ops,
-            root,
-            &Options {
-                planning: true,
-                inspect,
-                ..Default::default()
-            },
-            fonts,
-        )
-        .map_err(|e| journal::request(e, "validation", "project"))?;
+        let mut planned = preview(self, id, ops, root, &options, fonts)
+            .map_err(|e| journal::request(e, "validation", "project"))?;
         let mut reply = planned.projection;
         reply["session_id"] = id.into();
         reply["base_revision"] = self.revision.into();
