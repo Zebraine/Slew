@@ -4,7 +4,7 @@ use crate::{
     background::support::wait_until,
     dialogs::{
         DialogState, Event, ExportPreview, HostDialog,
-        preview::{FrameMode, Op, Side},
+        preview::{Op, Side},
     },
 };
 use slew_core::{Component, Kind, Point};
@@ -40,27 +40,13 @@ fn preview(d: &mut DialogState) -> &mut ExportPreview {
     v
 }
 
-fn settle(d: &mut DialogState, jobs: &mut Service, fonts: &Fonts) {
-    wait_until(|| {
-        jobs.update(d, fonts);
-        let v = preview(d);
-        assert!(v.validate().is_ok(), "{:?}", v.message());
-        v.ready()
-    });
-}
-
-fn encode(
-    d: &mut DialogState,
-    jobs: &mut Service,
-    fonts: &Fonts,
-    m: &Workspace,
-) -> (HostDialog, Response) {
-    settle(d, jobs, fonts);
+fn encode(d: &mut DialogState, jobs: &mut Service, fonts: &Fonts) -> (HostDialog, Response) {
+    assert!(preview(d).ready());
     let v = preview(d);
-    v.apply(Op::ChoosePath, false, m, 1);
+    v.apply(Op::ChoosePath, false, fonts);
     let frozen = v.frame();
     v.edit_size(Side::Width, "4096");
-    v.apply(Op::ChoosePath, false, m, 1);
+    v.apply(Op::ChoosePath, false, fonts);
     assert_eq!(v.frame(), frozen);
     assert!(!d.enabled(&Event::Preview(Op::ChoosePath)));
     wait_until(|| jobs.update(d, fonts));
@@ -69,7 +55,7 @@ fn encode(
 }
 
 #[test]
-fn png_bytes_follow_one_proof_through_policy_edits_and_atomic_write() {
+fn png_freezes_the_displayed_signals_and_clean_frame_through_atomic_write() {
     let mut h = Harness::default();
     let m = &mut h.ws;
     m.settings.show_grid = false;
@@ -91,40 +77,48 @@ fn png_bytes_follow_one_proof_through_policy_edits_and_atomic_write() {
         }),
     );
     m.editor.display.show_wire_values = true;
-    m.editor.simulation.view.indicators.insert(led, [true; 8]);
     m.editor.simulation.view.ticks = 146;
     let mut d = DialogState::default();
     let fonts = Fonts::default();
     let mut jobs = Service::new(|| {}).unwrap();
-    let operations = [
-        Op::Background(BackgroundMode::Transparent),
-        Op::Detail(true),
-        Op::CleanOutput,
-        Op::StateMode(StateProjection::Neutral),
-    ];
-    let mut previous = None;
-    for i in 0..=operations.len() {
-        let mut v = draft(m, 0.1);
-        // Use a large enough proof for the suppressed reference label to
-        // leave visible ink in Full detail.
+    for (i, background) in [BackgroundMode::Canvas, BackgroundMode::Transparent]
+        .into_iter()
+        .enumerate()
+    {
+        m.editor.simulation.view.indicators.insert(led, [i == 0; 8]);
+        let mut v = draft(m, 1.);
         v.edit_size(Side::Width, "1280");
-        for op in &operations[..i] {
-            v.apply(*op, false, m, 1);
-        }
+        v.apply(Op::Background(background), false, &fonts);
+        assert!(!v.policy.include_selection && !v.policy.include_keyboard_focus);
+        assert!(!v.policy.include_appearance_guides && !v.policy.show_origin);
+        assert_eq!(v.policy.state, StateProjection::Captured);
+        let frame = v.frame().unwrap();
+        let render = |v: &ExportPreview| {
+            v.scene()
+                .render(frame, v.policy, fonts.clone())
+                .unwrap()
+                .png()
+                .unwrap()
+        };
+        let before = render(&v);
+        m.editor.simulation.view.indicators.insert(led, [i != 0; 8]);
+        v.follow(m, 2);
+        let expected = render(&v);
+        assert_ne!(expected, before);
         h.files.request(FileAction::ExportImage, m, &mut h.sim);
         d.present_host(HostDialog::ExportPreview(v));
-        let (host, reply) = encode(&mut d, &mut jobs, &fonts, m);
-        let HostDialog::ExportPreview(v) = &host else {
-            panic!()
-        };
-        let proof = v.proof.clone().unwrap();
+        preview(&mut d).apply(Op::ChoosePath, false, &fonts);
+        m.editor.simulation.view.indicators.insert(led, [true; 8]);
+        preview(&mut d).follow(m, 3);
+        wait_until(|| jobs.update(&mut d, &fonts));
+        let (host, reply) = d.responses.pop().unwrap();
         h.files
             .answer((host, reply), m, &mut h.sim, &mut h.preferences);
-        let Some(Dialog::ImagePicker { preview, .. }) = &h.files.dialog else {
+        let Some(Dialog::ImagePicker { preview, png, .. }) = &h.files.dialog else {
             panic!()
         };
-        assert_eq!(preview.tick, 146);
-        assert!(Arc::ptr_eq(preview.proof.as_ref().unwrap(), &proof));
+        assert_eq!(preview.frame(), Some(frame));
+        assert!(png == &expected);
         let path = h.config_dir.path(&format!("frame{i}.png"));
         let picker = h.files.dialog.take().unwrap();
         h.files
@@ -132,17 +126,6 @@ fn png_bytes_follow_one_proof_through_policy_edits_and_atomic_write() {
         let decoded = ::image::open(path).unwrap().into_rgba8();
         assert_eq!(decoded.dimensions(), (1280, 800));
         assert_eq!(decoded[(1279, 799)][3], if i == 0 { 255 } else { 0 });
-        for (pixel, raw) in decoded.pixels().zip(proof.pixels().pixels()) {
-            let c = raw.demultiply();
-            assert_eq!(pixel.0, [c.red(), c.green(), c.blue(), c.alpha()]);
-        }
-        if let Some(old) = previous.replace(decoded) {
-            assert!(
-                previous.as_ref().unwrap() != &old,
-                "no change after {:?}",
-                operations[i - 1]
-            );
-        }
         assert!(matches!(
             h.files.dialog,
             Some(Dialog::ImageMessage {
@@ -159,54 +142,29 @@ fn png_bytes_follow_one_proof_through_policy_edits_and_atomic_write() {
 }
 
 #[test]
-fn stale_results_cancelled_inspection_and_refresh_never_replace_a_newer_request() {
-    let mut m = Workspace::default();
+fn framing_does_not_start_jobs_and_cancelled_results_cannot_replace_a_newer_draft() {
+    let m = Workspace::default();
     let mut d = DialogState::default();
     let fonts = Fonts::default();
     let mut jobs = Service::new(|| {}).unwrap();
     d.present_host(HostDialog::ExportPreview(draft(&m, 1.)));
-    jobs.update(&mut d, &fonts);
-    preview(&mut d).edit_size(Side::Width, "320");
-    jobs.update(&mut d, &fonts);
-    preview(&mut d).edit_size(Side::Width, "oops");
+    for op in [Op::FitAll, Op::Zoom(true), Op::Grid, Op::Pan(-1, 0)] {
+        preview(&mut d).apply(op, false, &fonts);
+        assert!(preview(&mut d).ready());
+        assert!(!jobs.update(&mut d, &fonts));
+    }
+    preview(&mut d).apply(Op::ChoosePath, false, &fonts);
     assert!(!jobs.update(&mut d, &fonts));
-    assert!(!d.enabled(&Event::Preview(Op::ChoosePath)));
-    d.present_host(HostDialog::ExportPreview(draft(&m, 1.)));
-    settle(&mut d, &mut jobs, &fonts);
-    let v = preview(&mut d);
-    let proof = v.proof.clone().unwrap();
-    let frame = v.frame();
-    v.apply(Op::Inspect, false, &m, 1);
-    settle(&mut d, &mut jobs, &fonts);
-    let v = preview(&mut d);
-    assert_eq!(v.display().unwrap().dimensions(), (240, 120));
-    let before = v.sample();
-    v.apply(Op::Pan(-1, 0), false, &m, 1);
-    assert_ne!(before, v.sample());
-    v.resize_slot(Vec2F::new(100., 100.), 2.);
-    settle(&mut d, &mut jobs, &fonts);
-    let v = preview(&mut d);
-    assert_eq!(v.frame(), frame);
-    assert!(Arc::ptr_eq(&proof, v.proof.as_ref().unwrap()));
-    let display = v.display().unwrap();
-    let sample = display.sample;
-    assert_eq!(
-        display.pixels,
-        proof
-            .crop(sample.crop.unwrap(), sample.size)
-            .unwrap()
-            .data()
-    );
-    m.editor.simulation.view.ticks = 7;
-    assert_eq!(v.tick, 0);
-    v.apply(Op::Refresh, false, &m, 2);
-    assert_eq!(v.tick, 7);
-    assert!(!v.ready());
-    jobs.update(&mut d, &fonts);
     d.respond(Response::Cancel);
-    jobs.update(&mut d, &fonts);
+    d.responses.clear();
+    d.present_host(HostDialog::ExportPreview(draft(&m, 1.)));
+    preview(&mut d).edit_size(Side::Width, "320");
+    let (_, reply) = encode(&mut d, &mut jobs, &fonts);
+    let Response::Captured(png) = reply else {
+        panic!()
+    };
+    assert_eq!(::image::load_from_memory(&png.png).unwrap().width(), 320);
     jobs.shutdown();
-    assert!(d.host.is_none() && d.responses.len() == 1);
 }
 
 #[test]
@@ -216,15 +174,14 @@ fn sanitized_filename_and_changed_destination_restore_the_entire_draft() {
     let mut jobs = Service::new(|| {}).unwrap();
     let fonts = Fonts::default();
     let mut v = draft(&h.ws, 1.);
-    v.apply(Op::FrameMode(FrameMode::Fit), false, &h.ws, 1);
-    v.apply(Op::CleanOutput, false, &h.ws, 1);
+    v.apply(Op::FitAll, false, &fonts);
+    v.apply(Op::Grid, false, &fonts);
     d.present_host(HostDialog::ExportPreview(v));
-    let (host, reply) = encode(&mut d, &mut jobs, &fonts, &h.ws);
+    let (host, reply) = encode(&mut d, &mut jobs, &fonts);
     let HostDialog::ExportPreview(v) = host else {
         panic!()
     };
     let (frame, policy) = (v.frame(), v.policy);
-    assert_eq!(v.mode, FrameMode::Fit);
     let mut answer = |dialog, response| {
         h.files
             .respond_to_image(dialog, response, &h.preferences, " ../a:b? ");
@@ -252,39 +209,42 @@ fn render_and_encode_errors_keep_the_editable_draft_and_allow_retry() {
     let mut m = Workspace::default();
     let mut label = Component::new(Kind::Text, Point::new(160, 100));
     label.font.size = 16;
-    label.label = "W".into();
+    label.label = "W".repeat(300);
     m.editor.session.circuit.add_component(label);
     let mut v = draft(&m, 1.);
-    v.edit_zoom("6400");
+    let fonts = Fonts::default();
+    v.edit_size(Side::Width, "4096");
+    v.edit_zoom("1000");
+    let framed = v.frame();
+    v.apply(Op::ChoosePath, false, &fonts);
     let mut d = DialogState::default();
     let mut jobs = Service::new(|| {}).unwrap();
-    let fonts = Fonts::default();
     d.present_host(HostDialog::ExportPreview(v));
     wait_until(|| jobs.update(&mut d, &fonts));
     let v = preview(&mut d);
-    assert_eq!(v.failure.as_deref(), Some(&ExportError::LabelBudget));
     assert!(v.message().unwrap().contains("Zoom out"));
-    assert!(!d.enabled(&Event::Preview(Op::ChoosePath)));
-    assert!(d.responses.is_empty());
-
-    preview(&mut d).edit_zoom("100");
-    settle(&mut d, &mut jobs, &fonts);
-    let v = preview(&mut d);
-    let proof = v.proof.clone().unwrap();
+    assert_eq!(v.frame(), framed);
+    assert!(v.ready());
+    v.edit_zoom("10");
+    v.edit_size(Side::Width, "640");
     let frame = v.frame();
-    v.apply(Op::ChoosePath, false, &m, 1);
+    let expected = v
+        .scene()
+        .render(frame.unwrap(), v.policy, fonts.clone())
+        .unwrap()
+        .png()
+        .unwrap();
+    v.apply(Op::ChoosePath, false, &fonts);
     assert!(v.encoding());
     // The in-memory encoder has no external sink to make fail on demand.
-    // Deliver the typed error at the worker completion boundary.
     v.failed(ExportError::Encode("test failure".into()));
     assert!(v.ready());
     assert!(v.message().unwrap().contains("test failure"));
     assert_eq!(v.frame(), frame);
-    assert!(Arc::ptr_eq(v.proof.as_ref().unwrap(), &proof));
     assert!(d.responses.is_empty());
-    let (_, reply) = encode(&mut d, &mut jobs, &fonts, &m);
+    let (_, reply) = encode(&mut d, &mut jobs, &fonts);
     let Response::Captured(encoded) = reply else {
         panic!()
     };
-    assert_eq!(encoded.png, proof.png().unwrap());
+    assert!(encoded.png == expected);
 }

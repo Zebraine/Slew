@@ -1,75 +1,13 @@
-//! One parked CPU worker for the desktop session. The pending mailbox owns
-//! only the latest request. A proof is shared while inspecting and encoding.
+//! One bounded PNG job per desktop session. Interactive framing never submits work.
 use crate::{
-    background::{Cancellation, LatestWorker},
-    dialogs::{
-        DialogState, ExportPreview, HostDialog, Response,
-        preview::{Display, Encoded, Key, Sample},
-    },
+    background::LatestWorker,
+    dialogs::{DialogState, HostDialog, Response, preview::Encoded},
 };
-use slew_render::{
-    export::{ExportError, ExportFrame, ExportScene, Proof, RenderPolicy},
-    text::Fonts,
-};
-use std::{sync::Arc, time::Duration};
-
-struct Request {
-    scene: Arc<ExportScene>,
-    frame: ExportFrame,
-    policy: RenderPolicy,
-    fit: bool,
-    fonts: Fonts,
-    proof: Option<Arc<Proof>>,
-    sample: Sample,
-    encode: bool,
-}
-enum ResultImage {
-    Proof(ExportFrame, Arc<Proof>, Arc<Display>),
-    Png(Vec<u8>),
-}
-type Reply = Result<ResultImage, ExportError>;
-
-impl Request {
-    fn run(self, cancel: &Cancellation) -> Reply {
-        let mut frame = self.frame;
-        let proof = if let Some(proof) = self.proof {
-            proof
-        } else {
-            // Debounce only full-size work. A new edit cancels this request
-            // before allocation or at the next render/resize/encode boundary.
-            std::thread::sleep(Duration::from_millis(32));
-            cancel.check().map_err(ExportError::Render)?;
-            if self.fit {
-                frame = self.scene.fit(frame, self.policy, self.fonts.clone())?;
-                cancel.check().map_err(ExportError::Render)?;
-            }
-            Arc::new(self.scene.render(frame, self.policy, self.fonts)?)
-        };
-        cancel.check().map_err(ExportError::Render)?;
-        if self.encode {
-            return proof.png().map(ResultImage::Png);
-        }
-        let sample = self.sample;
-        let map = if let Some(origin) = sample.crop {
-            proof.crop(origin, sample.size)?
-        } else {
-            proof.downsample(sample.size)?
-        };
-        Ok(ResultImage::Proof(
-            frame,
-            proof,
-            Arc::new(Display {
-                sample,
-                output: frame.output(),
-                pixels: map.take(),
-            }),
-        ))
-    }
-}
+use slew_render::{export::ExportError, text::Fonts};
 
 pub(crate) struct Service {
-    worker: Option<LatestWorker<Reply>>,
-    pending: Option<(Key, Sample)>,
+    worker: Option<LatestWorker<Result<Vec<u8>, ExportError>>>,
+    pending: Option<u64>,
 }
 
 impl Service {
@@ -83,65 +21,48 @@ impl Service {
         self.worker = None;
         self.pending = None;
     }
+
     pub(crate) fn update(&mut self, dialogs: &mut DialogState, fonts: &Fonts) -> bool {
         let Some(worker) = &mut self.worker else {
             return false;
         };
-        let Some(HostDialog::ExportPreview(v)) = &mut dialogs.host else {
+        let active = match &mut dialogs.host {
+            Some(HostDialog::ExportPreview(v)) => v.encoding.map(|key| (key, v)),
+            _ => None,
+        };
+        let Some((key, v)) = active else {
             if self.pending.take().is_some() {
                 worker.cancel();
             }
             return false;
         };
-        let mut changed = false;
-        if let Some((key, sample)) = self.pending {
-            // Resize during a full render only supersedes the bounded sample.
-            // Finish the proof and reuse it instead of rendering it again.
-            if v.key != key || (v.proof.is_some() && !v.encoding && Some(sample) != v.sample()) {
-                worker.cancel();
-                self.pending = None;
-            } else if let Some(result) = worker.take() {
-                self.pending = None;
-                changed = true;
-                let reply = result
-                    .unwrap_or_else(|_| Err(ExportError::Render("Image worker stopped.".into())));
-                if let Some(encoded) = Self::accept(v, reply) {
-                    return dialogs.respond(Response::Captured(encoded));
-                }
-            }
-        }
-        if self.pending.is_none()
-            && !v.ready()
-            && v.validate().is_ok()
-            && let (Some(frame), Some(sample)) = (v.frame, v.sample())
-        {
-            let request = Request {
-                scene: v.scene.clone(),
-                frame,
-                policy: v.policy,
-                fit: v.fit_pending,
-                fonts: fonts.clone(),
-                sample,
-                proof: v.proof.clone(),
-                encode: v.encoding,
+        if self.pending != Some(key) {
+            let Some(frame) = v.frame() else {
+                v.failed(ExportError::InvalidTransform);
+                return true;
             };
-            self.pending = Some((v.key, sample));
-            worker.submit(move |cancel| request.run(cancel));
+            let scene = v.scene.clone();
+            let policy = v.policy;
+            let fonts = fonts.clone();
+            self.pending = Some(key);
+            worker.submit(move |cancel| {
+                cancel.check().map_err(ExportError::Render)?;
+                let proof = scene.render(frame, policy, fonts)?;
+                cancel.check().map_err(ExportError::Render)?;
+                proof.png()
+            });
+            return false;
         }
-        changed
-    }
-    fn accept(v: &mut ExportPreview, reply: Reply) -> Option<Encoded> {
-        match reply {
-            Ok(ResultImage::Png(png)) => return Some(Encoded { key: v.key, png }),
-            Ok(ResultImage::Proof(frame, proof, display)) => {
-                if v.fit_pending {
-                    v.fitted(frame);
-                }
-                v.proof = Some(proof);
-                v.display = Some(display);
+        let Some(reply) = worker.take() else {
+            return false;
+        };
+        self.pending = None;
+        match reply.unwrap_or_else(|_| Err(ExportError::Render("Image worker stopped.".into()))) {
+            Ok(png) => dialogs.respond(Response::Captured(Encoded { key, png })),
+            Err(error) => {
+                v.failed(error);
+                true
             }
-            Err(error) => v.failed(error),
         }
-        None
     }
 }

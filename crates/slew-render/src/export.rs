@@ -1,5 +1,5 @@
 //! Owned document input and exact CPU proof. Capture on the UI thread, share
-//! the immutable snapshot, and construct all recording caches on the worker.
+//! the immutable snapshot and keep replay caches local to each target.
 mod frame;
 mod proof;
 pub use frame::{Aspect, ExportFrame, MAX_ZOOM, MIN_ZOOM, OutputSize, SizeError};
@@ -8,20 +8,20 @@ pub use slew_editor::scene::{BackgroundMode, DetailPolicy, RenderPolicy, StatePr
 
 use crate::{
     SceneSink, cpu,
-    text::{self, Fonts, TextSystem},
+    text::{self, Fonts},
 };
 use slew_core::{Appearance, Circuit, Id, Kind};
 use slew_editor::{
     Camera, Editor, EditorDisplay, PointF, RectF, Settings, SimulationView, Vec2F,
     appearance::AppearanceEditor,
-    drawing::{self, CircuitCache, Painter, Viewport},
+    drawing::{self, Painter, Viewport},
     editor::ProjectObserver,
     i18n,
     scene::DrawOp,
 };
 use std::{collections::BTreeSet, sync::Arc};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExportError {
     InvalidTransform,
     PrecisionLoss,
@@ -29,13 +29,12 @@ pub enum ExportError {
     LabelBudget,
     GlyphBudget,
     MaskBudget,
-    InvalidPreview,
     Render(String),
     Encode(String),
 }
 
 impl ExportError {
-    fn render(message: String) -> Self {
+    pub fn render(message: String) -> Self {
         match message.as_str() {
             text::LABEL_LIMIT => Self::LabelBudget,
             text::GLYPH_LIMIT => Self::GlyphBudget,
@@ -101,6 +100,7 @@ impl ExportScene {
         view: Viewport,
         policy: RenderPolicy,
         measure: bool,
+        density: f32,
     ) -> Result<Vec<DrawOp>, ExportError> {
         if let DetailPolicy::Match { reference_scale } = policy.detail
             && (!reference_scale.is_finite() || reference_scale <= 0.)
@@ -114,7 +114,7 @@ impl ExportScene {
         } else {
             view.rect
         };
-        let p = Painter::new(sink, clip, sink.scale(), sink.theme(&self.settings))
+        let p = Painter::new(sink, clip, density, sink.theme(&self.settings))
             .with_policy(policy, view.camera.zoom);
         if !measure {
             drawing::background(&p, &view, policy.show_grid, policy.show_origin);
@@ -129,18 +129,39 @@ impl ExportScene {
                     &self.circuit,
                     &self.selection,
                     &self.simulation,
-                    &mut CircuitCache::default(),
+                    &mut sink.cache.borrow_mut(),
                     self.display,
                 );
             }
         });
-        let ops = sink.take();
-        for op in &ops {
+        Ok(sink.take())
+    }
+
+    /// Record at the file camera and ink density while retaining the preview's
+    /// own measurement and raster caches. Live text is sized at replay time.
+    pub fn record_into(
+        &self,
+        sink: &SceneSink,
+        frame: ExportFrame,
+        policy: RenderPolicy,
+    ) -> Result<Vec<DrawOp>, ExportError> {
+        self.draw(
+            sink,
+            frame.viewport(),
+            policy,
+            false,
+            frame.density() as f32,
+        )
+    }
+
+    fn validate_text(ops: &[DrawOp], sink: &SceneSink) -> Result<(), ExportError> {
+        for op in ops {
             if let DrawOp::Text(label) = op {
-                TextSystem::exact(label, sink.scale()).map_err(|_| ExportError::LabelBudget)?;
+                sink.validate_label(label)
+                    .map_err(|_| ExportError::LabelBudget)?;
             }
         }
-        Ok(ops)
+        Ok(())
     }
 
     /// A fresh, fully expanded display list for exact CPU or GPU replay.
@@ -151,7 +172,8 @@ impl ExportScene {
         fonts: Fonts,
     ) -> Result<(SceneSink, Vec<DrawOp>), ExportError> {
         let sink = SceneSink::with_fonts(frame.density() as f32, fonts);
-        let ops = self.draw(&sink, frame.viewport(), policy, false)?;
+        let ops = self.record_into(&sink, frame, policy)?;
+        Self::validate_text(&ops, &sink)?;
         Ok((sink, ops))
     }
 
@@ -161,11 +183,20 @@ impl ExportScene {
         policy: RenderPolicy,
         fonts: Fonts,
     ) -> Result<Proof, ExportError> {
-        let (sink, ops) = self.record(frame, policy, fonts)?;
+        let sink = Self::output_sink(frame.density() as f32, policy, fonts);
+        let ops = self.record_into(&sink, frame, policy)?;
+        Self::validate_text(&ops, &sink)?;
         let (w, h) = frame.output().dimensions();
         let map = cpu::render_sized(&sink, frame.viewport().rect, &ops, w, h, sink.scale())
             .map_err(ExportError::render)?;
         Ok(Proof(map))
+    }
+
+    fn output_sink(scale: f32, policy: RenderPolicy, fonts: Fonts) -> SceneSink {
+        match policy.detail {
+            DetailPolicy::Match { .. } => SceneSink::for_screenshot(scale, fonts),
+            DetailPolicy::Full => SceneSink::with_fonts(scale, fonts),
+        }
     }
 
     /// Unit world ink. A second pass at the fitted zoom accounts for ink
@@ -175,7 +206,7 @@ impl ExportScene {
         policy: RenderPolicy,
         fonts: Fonts,
     ) -> Result<RectF, ExportError> {
-        self.bounds_at(&SceneSink::with_fonts(1., fonts), policy, 1.)
+        self.bounds_at(&Self::output_sink(1., policy, fonts), policy, 1.)
     }
 
     fn bounds_at(
@@ -191,7 +222,8 @@ impl ExportScene {
                 offset: Vec2F::ZERO,
             },
         };
-        let ops = self.draw(sink, view, policy, true)?;
+        let ops = self.draw(sink, view, policy, true, sink.scale())?;
+        Self::validate_text(&ops, sink)?;
         let mut bounds = RectF::EMPTY;
         for op in &ops {
             let ink = op.bounds(sink);
@@ -235,7 +267,7 @@ impl ExportScene {
         policy: RenderPolicy,
         fonts: Fonts,
     ) -> Result<ExportFrame, ExportError> {
-        let sink = SceneSink::with_fonts(1., fonts);
+        let sink = Self::output_sink(1., policy, fonts);
         let mut ink = self.bounds_at(&sink, policy, 1.)?;
         sink.set_scale(frame.density() as f32);
         for _ in 0..8 {

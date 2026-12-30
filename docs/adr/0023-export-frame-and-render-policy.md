@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Extends [ADR 0013](0013-slew-render-extraction-and-headless-rendering.md) and [ADR 0020](0020-stationary-canvas.md).
+The preview and inspection decision is superseded by [ADR 0024](0024-live-image-preview.md). Extends [ADR 0013](0013-slew-render-extraction-and-headless-rendering.md) and [ADR 0020](0020-stationary-canvas.md).
 
 ## Context
 

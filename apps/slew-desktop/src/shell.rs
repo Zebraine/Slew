@@ -342,7 +342,8 @@ impl State {
     pub fn preview_op(&mut self, op: slew_app::dialogs::preview::Op, shift: bool) {
         if let Some(HostDialog::ExportPreview(v)) = &mut self.panels.host {
             slew_editor::i18n::with_language(self.m.settings.language, || {
-                v.apply(op, shift, &self.m, self.revision)
+                v.follow(&self.m, self.revision);
+                v.apply(op, shift, &self.fonts)
             });
         }
     }
@@ -488,7 +489,7 @@ impl State {
         };
         let cmd = mods.cmd || (!crate::MAC && mods.ctrl);
         let p = &mut self.panels;
-        use slew_app::dialogs::preview::{FrameMode, Op as Image};
+        use slew_app::dialogs::preview::Op as Image;
         if field.is_none()
             && p.ring.active == Some(Stop::Preview(Image::Viewport))
             && matches!(p.host, Some(HostDialog::ExportPreview(_)))
@@ -500,7 +501,7 @@ impl State {
                 "right" => Some(Image::Pan(-1, 0)),
                 "+" | "=" => Some(Image::Zoom(true)),
                 "-" | "−" => Some(Image::Zoom(false)),
-                "f" => Some(Image::FrameMode(FrameMode::Fit)),
+                "f" => Some(Image::FitAll),
                 _ => None,
             };
             if let Some(op) = op {

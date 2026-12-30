@@ -99,7 +99,7 @@ pub struct GridInstance {
     pub origin: [f32; 2],
     /// Byte 24. Center-to-center distance along both axes.
     pub spacing: f32,
-    /// Byte 28. Side length of a square dot.
+    /// Byte 28. Side length of a square dot, or zero to snap to one device pixel.
     pub dot_size: f32,
     /// Byte 32. Straight normalized RGBA.
     pub color: [f32; 4],

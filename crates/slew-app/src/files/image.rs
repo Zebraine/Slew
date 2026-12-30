@@ -109,9 +109,9 @@ impl Files {
             }
             (_, Response::Cancel) => return,
             (Dialog::ExportPreview(Some(mut preview)), Response::Captured(encoded))
-                if preview.encoding && preview.key == encoded.key && preview.proof.is_some() =>
+                if preview.encoding == Some(encoded.key) =>
             {
-                preview.encoding = false;
+                preview.encoding = None;
                 let stem = circuit_name
                     .trim()
                     .replace(|c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c), "_");

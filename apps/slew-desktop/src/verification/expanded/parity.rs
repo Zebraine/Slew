@@ -178,7 +178,7 @@ fn appearance_export_uses_an_independent_camera_and_matches_the_artwork() {
     let frame = w.image().frame().unwrap();
     let (cx, cy) = w.rt.find("preview").unwrap();
     let (x, y) = (cx + 34., cy - 25.);
-    let k = f64::from(w.image().fit_percent()) * frame.density() / 100.;
+    let k = f64::from(w.image().bounds().unwrap().width()) / frame.logical()[0];
     for button in [PointerButton::Middle, PointerButton::Primary] {
         let before = w.image().frame().unwrap();
         w.rt.button_down(x, y, button);
@@ -209,7 +209,7 @@ fn appearance_export_uses_an_independent_camera_and_matches_the_artwork() {
     w.key(Key::Left, Mods::NONE);
     w.key(Key::Text("f".into()), Mods::NONE);
     w.image_ready();
-    assert_eq!(w.image().mode, slew_app::dialogs::preview::FrameMode::Fit);
+    assert_ne!(w.image().frame().unwrap(), pinched);
     w.click("match");
     w.image_ready();
     assert_eq!(w.image().frame().unwrap(), frame);
@@ -239,18 +239,20 @@ fn export_size_guards_and_localized_compact_picker() {
     let mut w = TestWindow::new(0);
     w.act(A::File(F::ExportImage));
     w.image_ready();
-    let old = w.image().display().unwrap().clone();
+    let old = w.image().frame();
     for (key, value) in [("width", "99999"), ("width", "NaN"), ("width", "0")] {
         w.replace(key, value);
         assert!(w.rt.presented("previewError").is_some(), "{value}");
-        assert!(std::sync::Arc::ptr_eq(w.image().display().unwrap(), &old));
+        assert_eq!(w.image().frame(), old);
+        assert_eq!(w.rt.presented("safeSize").is_some(), value == "99999");
         assert!(!w.image().ready());
         w.click("capture");
         assert!(matches!(w.rt.state.panels.host, Some(H::ExportPreview(_))));
     }
-    w.click("canvasPixels");
+    w.click("hd720");
     w.replace("previewZoom", "0");
-    assert!(w.rt.presented("previewError").is_some());
+    assert!(!w.image().ready());
+    assert!(w.rt.a11y_json().contains("1000%"));
     w.click("dismiss");
     assert!(!w.rt.state.blocked(), "invalid export cancellation");
     let files = Temp::new();
@@ -269,7 +271,7 @@ fn export_size_guards_and_localized_compact_picker() {
         };
         m.apply_settings(settings);
         w.act(A::File(F::ExportImage));
-        for key in ["preview", "optionsTab", "inspect", "capture"] {
+        for key in ["preview", "optionsTab", "fit", "capture"] {
             w.visible_in("dialog", key);
         }
         assert!(w.rt.presented("previewError").is_none());
@@ -376,6 +378,131 @@ fn catalogue_defaults_survive_legacy_reopen() {
     w.close();
 }
 
+fn preview_pixels(w: &TestWindow) -> image::RgbaImage {
+    let [left, top, ..] = w.rt.presented("preview").unwrap().0;
+    let rect = w.image().bounds().unwrap();
+    let x = (left + rect.min.x).round() as u32;
+    let y = (top + rect.min.y).round() as u32;
+    let width = rect.width().round() as u32;
+    let height = rect.height().round() as u32;
+    let screen = w.pixels();
+    // The crop border is one device pixel and remains outside the image.
+    let border = screen[(x - 1, y)];
+    assert_eq!(border, screen[(x + width, y + height)]);
+    assert_ne!(border, screen[(x - 2, y)]);
+    image::imageops::crop_imm(&screen, x, y, width, height).to_image()
+}
+
+#[test]
+fn export_gpu_preview_updates_on_the_next_frame_and_keeps_grid_and_labels_visible() {
+    use slew_editor::{Camera, Settings, theme::ColorSlot};
+    let mut c = slew_core::Circuit::default();
+    let mut label = Component::new(Kind::Text, Point::ZERO);
+    label.label = "Slew 42".into();
+    label.font.size = 16;
+    c.add_component(label);
+    let mut w = fixture("preview-grid", &Project::single("Grid", c));
+    let mut settings = Settings {
+        show_grid: true,
+        show_origin_marker: false,
+        ..Default::default()
+    };
+    settings
+        .colors_mut()
+        .set(ColorSlot::Grid, Some([255, 0, 0]));
+    settings.colors_mut().set(ColorSlot::Canvas, Some([255; 3]));
+    w.rt.state.m.apply_settings(settings);
+    let view = &mut w.rt.state.view;
+    view.camera = Camera {
+        zoom: 1.,
+        offset: view.rect.size() * 0.5,
+    };
+    w.act(A::File(F::ExportImage));
+    w.image_ready();
+    let dots = |img: &image::RgbaImage| {
+        img.pixels()
+            .filter(|p| p[0] > 230 && p[1] < 150 && p[2] < 150)
+            .count()
+    };
+    let initial = preview_pixels(&w);
+    assert!(dots(&initial) > 100);
+    let (x, y) = w.rt.find("preview").unwrap();
+    w.rt.pointer_down(x, y);
+    w.rt.pointer_move(x + 26., y + 32.);
+    w.frame(None);
+    w.image_ready();
+    let panned = preview_pixels(&w);
+    assert!(panned != initial);
+    w.rt.pointer_up(x + 26., y + 32.);
+    w.rt.wheel_event(rune::WheelEvent::new(0., 40.).at(x, y));
+    w.frame(None);
+    w.image_ready();
+    assert!(preview_pixels(&w) != panned);
+    w.click("match");
+    assert!(preview_pixels(&w) == initial);
+    w.replace("previewZoom", "1000");
+    w.key(Key::Enter, Mods::NONE);
+    assert_eq!(w.image().frame().unwrap().zoom(), 10.);
+    for (key, dimensions) in [("fullHd", (1920, 1080)), ("uhd4k", (3840, 2160))] {
+        w.click(key);
+        for grid in [true, false] {
+            w.image_ready();
+            let v = w.image();
+            assert_eq!(v.policy.show_grid, grid);
+            let crop = preview_pixels(&w);
+            let frame = v.frame().unwrap();
+            let png = v
+                .scene()
+                .render(frame, v.policy, w.rt.state.fonts.clone())
+                .unwrap()
+                .png()
+                .unwrap();
+            let image = image::load_from_memory(&png).unwrap().into_rgba8();
+            assert_eq!(image.dimensions(), dimensions);
+            for img in [&crop, &image] {
+                if grid {
+                    assert!(dots(img) > 10, "missing grid at {:?}", img.dimensions());
+                } else {
+                    assert_eq!(dots(img), 0);
+                }
+            }
+            // Compare dark text interiors at corresponding file coordinates.
+            // Analytic edges and live glyph levels can differ by a pixel.
+            let mut ink = 0;
+            let mut matched = 0;
+            for (i, j, pixel) in crop.enumerate_pixels() {
+                if pixel[0] < 80 {
+                    ink += 1;
+                    let col = (i * image.width() + image.width() / 2) / crop.width();
+                    let row = (j * image.height() + image.height() / 2) / crop.height();
+                    matched += usize::from(image[(col, row)][0] < 150);
+                }
+            }
+            assert!(
+                ink > 100 && matched * 100 > ink * 90,
+                "label coverage {matched}/{ink}"
+            );
+            w.click("grid");
+        }
+    }
+    w.click("grid");
+    w.click("transparent");
+    let checker = preview_pixels(&w);
+    assert_ne!(checker[(1, 1)], checker[(10, 1)]);
+    let files = Temp::new();
+    let path = files.path("transparent.png");
+    w.click("capture");
+    assert!(w.image().encoding() && w.rt.a11y_json().contains("Exporting…"));
+    w.picker_ready();
+    w.submit_path(&path);
+    let image = image::open(path).unwrap().into_rgba8();
+    assert_eq!(image.dimensions(), (3840, 2160));
+    assert!(image[(1, 1)][3] == 0 && image[(10, 1)][3] == 0);
+    assert!(image.pixels().any(|p| p[3] == 255));
+    w.click("dismiss");
+    w.close();
+}
+
 #[test]
 fn framed_png_freezes_grid_camera_scale_and_palette_before_path_selection() {
     use slew_editor::{Settings, theme::ColorSlot};
@@ -405,12 +532,12 @@ fn framed_png_freezes_grid_camera_scale_and_palette_before_path_selection() {
     w.rt.pointer_move(x + 35., y + 66.);
     w.rt.pointer_up(x + 35., y + 66.);
     w.frame(None);
-    w.click("edge1024");
+    w.click("hd720");
     w.image_ready();
     let v = w.image();
     let frame = v.frame().unwrap();
     let (width, height) = frame.output().dimensions();
-    assert_eq!(width, 1024);
+    assert_eq!((width, height), (1280, 720));
     assert!(w.rt.a11y_json().contains(&format!("{width} × {height} px")));
     assert_eq!(frame.zoom(), 1.25);
     assert!(!v.policy.show_grid);
@@ -419,38 +546,13 @@ fn framed_png_freezes_grid_camera_scale_and_palette_before_path_selection() {
         .scene()
         .render(frame, v.policy, w.rt.state.fonts.clone())
         .unwrap();
-    w.click("inspect");
-    w.image_ready();
-    assert!(w.image().inspecting());
-    let (x, y) = w.rt.find("preview").unwrap();
-    w.rt.pointer_down(x, y);
-    w.rt.pointer_move(x + 120., y - 10.);
-    w.rt.pointer_up(x + 120., y - 10.);
-    w.frame(None);
-    w.image_ready();
-    assert_eq!(w.image().frame(), Some(frame));
-    // Inspect must land on physical pixel centers. Compare the rendered
-    // viewport to the worker's opaque CPU crop, including anti-aliased ink.
-    let [left, top, ..] = w.rt.presented("preview").unwrap().0;
-    let offset = w.image().display_bounds().unwrap().min;
-    let x = (left + offset.x).round() as u32;
-    let y = (top + offset.y).round() as u32;
-    let display = w.image().display().unwrap();
-    let (cw, ch) = display.dimensions();
-    let screen = w.pixels();
-    let mut ink = 0;
-    for j in 0..ch {
-        for i in 0..cw {
-            let k = ((j * cw + i) * 4) as usize;
-            let expected = &display.pixels[k..k + 4];
-            ink += usize::from(expected != [12, 34, 56, 255]);
-            assert_eq!(screen[(x + i, y + j)].0, expected, "crop at {i},{j}");
-        }
-    }
-    assert!(ink > 80, "empty crop");
-    w.key(Key::Escape, Mods::NONE);
-    assert!(!w.image().inspecting());
-    w.image_ready();
+    let crop = preview_pixels(&w);
+    let pos = (
+        wire.x * crop.width() as f32 / width as f32,
+        wire.y * crop.height() as f32 / height as f32,
+    );
+    assert_ne!(crop[(pos.0 as u32, pos.1 as u32)].0, [12, 34, 56, 255]);
+    assert_eq!(crop[(2, 2)].0, [12, 34, 56, 255]);
     w.click("capture");
     w.picker_ready();
     w.key(Key::Escape, Mods::NONE);
@@ -682,7 +784,7 @@ fn export_layout_keeps_controls_compact_and_output_fixed_across_displays() {
                     .contains(language.translate("Export image"))
             );
             assert!(w.rt.presented("cancel").is_none());
-            for key in ["match", "fit", "inspect", "capture"] {
+            for key in ["match", "fit", "out", "in", "capture"] {
                 w.compact_dialog_action(key);
                 w.visible_in("dialog", key);
             }
@@ -698,18 +800,47 @@ fn export_layout_keeps_controls_compact_and_output_fixed_across_displays() {
             }
             let [left, top, width, height] = w.rt.presented("imageOptions").unwrap().0;
             if !tabs {
-                assert!((280. ..=340.).contains(&width) && left >= x + pw);
+                assert!((280. ..=310.).contains(&width) && left >= x + pw);
             }
             assert!(top + height <= footer[1] + 1.);
             for key in [
-                "width",
-                "height",
                 "canvasPixels",
+                "custom",
                 "edge1024",
                 "fullDetail",
+                "matchDetail",
+                "clean",
+                "captured",
+                "stateOff",
+                "origin",
                 "refresh",
+                "previewStrip",
+                "inspect",
+                "stale",
+                "framing",
+                "density",
+                "safeSize",
             ] {
-                w.reveal("imageOptions", key);
+                assert!(w.rt.presented(key).is_none(), "obsolete control {key}");
+            }
+            let a11y = w.rt.a11y_json();
+            for name in ["1280 × 720", "1920 × 1080", "2560 × 1440", "3840 × 2160"] {
+                assert!(a11y.contains(name), "missing {name}");
+            }
+            for key in [
+                "width",
+                "height",
+                "hd720",
+                "fullHd",
+                "qhd",
+                "uhd4k",
+                "canvasBackground",
+                "transparent",
+                "grid",
+            ] {
+                if tabs {
+                    w.reveal("imageOptions", key);
+                }
                 let [a, b, c, d] = w.rt.presented(key).unwrap().0;
                 assert!(
                     a >= left - 1.
@@ -720,7 +851,7 @@ fn export_layout_keeps_controls_compact_and_output_fixed_across_displays() {
                     [a, b, c, d],
                     [left, top, width, height]
                 );
-                if key != "width" && key != "height" {
+                if !matches!(key, "width" | "height" | "grid") {
                     w.compact_dialog_action(key);
                 }
             }

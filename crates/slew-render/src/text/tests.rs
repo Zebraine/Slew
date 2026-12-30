@@ -320,3 +320,26 @@ fn w7_document_label_ink_matches_unscaled_component_replay() {
     }
     assert!(!families.is_empty());
 }
+
+#[test]
+fn oversized_live_screenshot_labels_keep_their_layout_and_reuse_bounded_tiles() {
+    let mut text = TextSystem::new(Fonts::default());
+    text.scale_large_labels = true;
+    let label = TextOp::new(
+        PointF::ZERO,
+        Align::Center,
+        "W".repeat(300),
+        Font::monospace(160.),
+        Rgba8::WHITE,
+    );
+    let expected = text.measure(&label, 1.);
+    let ink = text.label(&label, 8., RasterMode::Live).unwrap();
+    assert_eq!(ink.metrics(&label).size, expected.size);
+    assert!(!ink.tiles.is_empty());
+    let next = text.label(&label, 7., RasterMode::Live).unwrap();
+    assert!(Rc::ptr_eq(&ink, &next));
+    let span = ink
+        .destinations(&label, 8.)
+        .fold(RectF::EMPTY, |r, (tile, _)| r.union(tile));
+    assert!(span.width() > expected.size.x * 0.99);
+}

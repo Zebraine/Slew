@@ -185,6 +185,7 @@ pub(crate) struct TextSystem {
     fonts: Fonts,
     glyphs: GlyphCache,
     warned: bool,
+    pub(crate) scale_large_labels: bool,
     cache: Cache<Key<Arc<str>, StyleKey>, Ink>,
     layouts: Cache<Key<Arc<str>, Face>, Layout, 4096, LAYOUT_BYTES>,
     digits: OnceCell<Option<Strip>>,
@@ -450,6 +451,7 @@ impl TextSystem {
                 bytes: 0,
             },
             warned: false,
+            scale_large_labels: false,
             cache: Cache::default(),
             layouts: Cache::default(),
             digits: OnceCell::new(),
@@ -551,16 +553,30 @@ impl TextSystem {
         )
     }
 
-    pub(crate) fn exact(op: &TextOp, scale: f32) -> Result<f32, &'static str> {
+    fn size(op: &TextOp, scale: f32) -> Result<f32, &'static str> {
         let exact = op.font.size * scale;
-        if !(exact > 0. && exact <= 1024.) || op.text.len() > 262144 {
+        if !exact.is_finite() || exact <= 0. || op.text.len() > 262144 {
             return Err(LABEL_LIMIT);
         }
         Ok(exact)
     }
 
+    fn exact(op: &TextOp, scale: f32) -> Result<f32, &'static str> {
+        let size = Self::size(op, scale)?;
+        (size <= 1024.).then_some(size).ok_or(LABEL_LIMIT)
+    }
+
+    pub(crate) fn validate(&self, op: &TextOp, scale: f32) -> Result<f32, &'static str> {
+        if self.scale_large_labels {
+            Self::size(op, scale)
+        } else {
+            Self::exact(op, scale)
+        }
+    }
+
     pub fn measure(&mut self, op: &TextOp, scale: f32) -> TextMetrics {
-        if Self::exact(op, scale).is_err() {
+        // Screenshot layout can measure oversized glyphs in normalized units.
+        if self.validate(op, scale).is_err() {
             return TextMetrics {
                 size: Vec2F::ZERO,
                 ink: RectF::EMPTY,
@@ -601,7 +617,33 @@ impl TextSystem {
         scale: f32,
         mode: RasterMode,
     ) -> Result<Rc<Ink>, &'static str> {
-        let em = mode.em(Self::exact(op, scale)?);
+        let size = self.validate(op, scale)?;
+        // A screenshot of a small canvas at high output density can magnify
+        // a normal label beyond a full glyph or mask budget. Preserve its
+        // geometry and use a bounded tile only if exact coverage is infeasible.
+        const FALLBACK_EM: f32 = 256.;
+        let em = match mode {
+            RasterMode::Live if self.scale_large_labels => {
+                // Limit the whole label as well as each glyph. A long line can
+                // exhaust the mask budget even with modest individual glyphs.
+                // Pick a stable live level before rasterization so a pan can
+                // always reuse the tile instead of retrying a failed upload.
+                let extent = self.layout(op).geometry.size;
+                let cap = (1024. * 1024. / (extent.x * extent.y)).sqrt();
+                mode.em(size.min(FALLBACK_EM).min(cap))
+            }
+            RasterMode::Exact if self.scale_large_labels && size > 1024. => FALLBACK_EM,
+            _ => mode.em(size),
+        };
+        match self.rasterize(op, em) {
+            Err(GLYPH_LIMIT | MASK_LIMIT) if self.scale_large_labels && em > FALLBACK_EM => {
+                self.rasterize(op, FALLBACK_EM)
+            }
+            result => result,
+        }
+    }
+
+    fn rasterize(&mut self, op: &TextOp, em: f32) -> Result<Rc<Ink>, &'static str> {
         let color = op.color;
         // Fixed point keeps the fractional edge coverage while avoiding
         // distinct keys for round-off in equivalent zoomed bold offsets.

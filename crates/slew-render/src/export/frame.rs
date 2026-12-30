@@ -77,8 +77,7 @@ impl Aspect {
         // Even MAX² + MAX/2 fits u64. Saturation still fails side validation.
         ((u64::from(side) * u64::from(numerator) + d / 2) / d).clamp(1, u64::from(u32::MAX)) as u32
     }
-    /// A long-edge preset always uses the fixed ratio, even after rounding
-    /// an intermediate width or height in a locked draft.
+    /// Retain the original aspect when finding the largest safe size.
     pub fn with_long_edge(self, side: u32) -> Result<OutputSize, SizeError> {
         if self.0 >= self.1 {
             self.with_width(side)
@@ -121,7 +120,7 @@ impl Aspect {
 }
 
 pub const MIN_ZOOM: f64 = 0.0001;
-pub const MAX_ZOOM: f64 = 64.;
+pub const MAX_ZOOM: f64 = 10.;
 
 /// Immutable and independent of the preview slot. Resolution edits preserve
 /// the intent span, while gestures commit the currently visible rectangle.

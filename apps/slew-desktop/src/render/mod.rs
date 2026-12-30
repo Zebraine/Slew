@@ -23,6 +23,17 @@ struct Uniform {
     target: [f32; 2],
 }
 
+impl Uniform {
+    fn buffer(device: &gpu::Device) -> gpu::Buffer {
+        device.create_buffer(&gpu::BufferDescriptor {
+            label: Some("Slew viewport"),
+            size: size_of::<Self>() as u64,
+            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+}
+
 const _: () = assert!(
     size_of::<Uniform>() == 32
         && std::mem::offset_of!(Uniform, origin) == 16
@@ -64,12 +75,7 @@ impl Canvas {
             label: Some("Slew canvas"),
             source: gpu::ShaderSource::Wgsl(CANVAS_WGSL.into()),
         });
-        let uniform = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("Slew viewport"),
-            size: size_of::<Uniform>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let uniform = Uniform::buffer(device);
         let layouts = pipeline::Layouts::new(device, &uniform, &cache.layout(device));
         let resolve = format
             .is_srgb()

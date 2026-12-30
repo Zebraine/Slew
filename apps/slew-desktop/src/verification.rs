@@ -423,14 +423,9 @@ impl TestWindow {
         };
         v
     }
-    fn image_ready(&mut self) {
-        self.until(|s| {
-            let Some(slew_app::dialogs::HostDialog::ExportPreview(v)) = &s.panels.host else {
-                panic!("lost image dialog")
-            };
-            assert!(v.validate().is_ok(), "{:?}", v.message());
-            v.ready()
-        });
+    fn image_ready(&self) {
+        let v = self.image();
+        assert!(v.ready() && v.message().is_none(), "{:?}", v.message());
     }
     fn until(&mut self, ready: impl Fn(&State) -> bool) {
         let start = Instant::now();

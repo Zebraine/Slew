@@ -112,7 +112,7 @@ fn contain_is_reversible_and_gestures_are_anchored_in_reference_space() {
         .unwrap();
     assert_eq!(far.viewport().camera.offset.x, 1_500_002.);
     assert_eq!(far.pan([1e10, 0.]), Err(ExportError::PrecisionLoss));
-    for z in [f64::NAN, f64::INFINITY, 0., -1., 0.00009, 64.001] {
+    for z in [f64::NAN, f64::INFINITY, 0., -1., 0.00009, MAX_ZOOM + 0.001] {
         assert_eq!(
             initial.zoom_at(z, [0., 0.]),
             Err(ExportError::InvalidTransform)
@@ -134,7 +134,7 @@ fn fit_includes_rotated_ink_and_centers_empty_tiny_and_huge_regions() {
         let bounds = RectF::from_center_size(PointF::new(-50., 200.), Vec2F::new(width, 2.));
         let fit = frame().fit(bounds).unwrap();
         assert_eq!(fit.center(), [-50., 200.]);
-        assert!((fit.visible_span()[0] * 0.9 - f64::from(width)).abs() < 1e-7);
+        assert_eq!(fit.zoom(), (320. * 0.9 / f64::from(width)).min(MAX_ZOOM));
         if width > 100. {
             assert!(fit.zoom() < MIN_ZOOM);
             assert_eq!(fit.pan([1., 0.]).unwrap().zoom(), fit.zoom());
@@ -157,7 +157,7 @@ fn fit_includes_rotated_ink_and_centers_empty_tiny_and_huge_regions() {
                 fit.zoom() as f32,
             )
             .unwrap();
-        assert!((f64::from(ink.width()) / fit.visible_span()[0] - 0.9).abs() < 1e-4);
+        assert!(f64::from(ink.width()) / fit.visible_span()[0] <= 0.9001);
     }
     let mut part = Component::new(Kind::Tunnel, Point::new(-200, 500));
     part.label = "中文 rotated label".into();
@@ -190,7 +190,7 @@ fn fit_includes_rotated_ink_and_centers_empty_tiny_and_huge_regions() {
 }
 
 #[test]
-fn proof_is_the_png_source_and_inspection_never_resamples_straight_alpha() {
+fn png_demultiplies_the_exact_output_once() {
     let mut editor = Editor::default();
     let mut text = Component::new(Kind::Text, Point::new(160, 100));
     text.label = "Proof 简".into();
@@ -227,26 +227,10 @@ fn proof_is_the_png_source_and_inspection_never_resamples_straight_alpha() {
                 0
             }
         );
-        let small = OutputSize::new(7, 5).unwrap();
-        let tile = proof.crop([157, 98], small).unwrap();
-        assert_eq!(tile.pixel(6, 4), proof.pixels().pixel(163, 102));
-        assert!(proof.crop([u32::MAX, 1], small).is_err());
-        assert!(proof.downsample(OutputSize::new(318, 1).unwrap()).is_err());
         if background == BackgroundMode::Transparent {
             assert!(decoded.pixels().any(|p| (1..=129).contains(&p[3])));
-            let reduced = proof.downsample(OutputSize::new(63, 39).unwrap()).unwrap();
-            assert!(reduced.pixels().iter().any(|p| p.alpha() > 0));
         }
     }
-    let mut map = tiny_skia::Pixmap::new(3, 1).unwrap();
-    map.data_mut()[..4].copy_from_slice(&[128, 0, 0, 128]);
-    assert_eq!(
-        Proof(map)
-            .downsample(OutputSize::new(2, 1).unwrap())
-            .unwrap()
-            .data(),
-        &[85, 0, 0, 85, 0, 0, 0, 0]
-    );
 }
 
 #[test]
@@ -484,9 +468,9 @@ fn text_budget_failures_and_huge_grid_work_are_bounded() {
             .err()
     };
     assert_eq!(error(262145, 12, 1.), Some(ExportError::LabelBudget));
-    assert_eq!(error(1, 16, 64.), Some(ExportError::LabelBudget));
-    assert_eq!(error(40, 16, 16.), Some(ExportError::MaskBudget));
-    assert_eq!(error(600, 16, 16.), Some(ExportError::GlyphBudget));
+    assert_eq!(error(1, 64, MAX_ZOOM), Some(ExportError::LabelBudget));
+    assert_eq!(error(40, 26, MAX_ZOOM), Some(ExportError::MaskBudget));
+    assert_eq!(error(600, 26, MAX_ZOOM), Some(ExportError::GlyphBudget));
     let large = ExportFrame::contain([0.; 2], [1e7; 2], 1., frame().output()).unwrap();
     let proof = snapshot(&Editor::default())
         .render(
@@ -499,4 +483,41 @@ fn text_budget_failures_and_huge_grid_work_are_bounded() {
         )
         .unwrap();
     assert_eq!(proof.pixels().width(), 640);
+}
+
+#[test]
+fn max_zoom_on_a_small_canvas_keeps_large_bold_labels_in_the_png() {
+    let mut editor = Editor::default();
+    let mut label = Component::new(Kind::Text, Point::new(160, 100));
+    label.label = "Slew 中文".into();
+    label.font.size = 16;
+    label.font.bold = true;
+    editor.session.circuit.add_component(label);
+    let scene = snapshot(&editor);
+    let policy = RenderPolicy {
+        background: BackgroundMode::Transparent,
+        show_grid: false,
+        show_origin: false,
+        ..scene.matched(1.).clean()
+    };
+    let fonts = Fonts::default();
+    for (w, h) in [(1920, 1080), (3840, 2160)] {
+        let frame = frame()
+            .zoom_at(MAX_ZOOM, [160., 100.])
+            .unwrap()
+            .resized(OutputSize::new(w, h).unwrap())
+            .unwrap();
+        let png = scene
+            .render(frame, policy, fonts.clone())
+            .unwrap()
+            .png()
+            .unwrap();
+        let image = image::load_from_memory(&png).unwrap().into_rgba8();
+        assert_eq!(image.dimensions(), (w, h));
+        let ink = image.pixels().filter(|p| p[3] > 200).count();
+        assert!(
+            ink > (w * h / 25) as usize && ink < (w * h / 2) as usize,
+            "{w}x{h}: {ink}"
+        );
+    }
 }

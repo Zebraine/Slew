@@ -1,164 +1,156 @@
-//! A single, replaceable proof texture. No document recording, atlas entries,
-//! text caches, or full-size render attachments belong to this slot.
+//! The image workspace replays the export camera at display density. The
+//! surrounding matte belongs to the UI. Only the GPU draws the checkerboard.
 use super::*;
-use slew_app::dialogs::preview::Display;
-use slew_editor::RectF;
-use std::sync::{Arc, Weak};
+use slew_app::dialogs::ExportPreview;
+use slew_render::{
+    SceneSink,
+    export::{BackgroundMode, ExportError},
+    gpu_batch::GpuBatcher,
+    text::Fonts,
+};
 
-const PROOF: &str = r#"
+const BACKDROP: &str = r#"
 @vertex
-fn proof_vertex(@builtin(vertex_index) i: u32, @location(0) dest: vec4f,
-                @location(1) uv: vec4f, @location(2) exact: u32) -> Quad {
-    let t = corner(i);
-    return Quad(position(mix(dest.xy, dest.zw, t)), mix(uv.xy, uv.zw, t), exact);
+fn backdrop_vertex(@builtin(vertex_index) i: u32, @location(0) dest: vec4f,
+                   @location(1) uv: vec4f, @location(2) checker: u32) -> Quad {
+    return Quad(position(mix(dest.xy, dest.zw, corner(i))), uv.xy, checker);
 }
 
 @fragment
-fn proof_fragment(q: Quad) -> @location(0) vec4f {
+fn backdrop_fragment(q: Quad) -> @location(0) vec4f {
     let offset = q.pos.xy - frame.origin;
-    var color = vec3f(0.49,0.51,0.55);
+    var color = vec3f(0.45, 0.47, 0.51);
     if all(offset >= vec2f(0)) && all(offset < frame.viewport) {
-        let texel = textureSampleLevel(bitmap, linear_sampler, offset / frame.viewport, 0);
+        if q.exact == 0u { return vec4f(0); }
         let tile = vec2u(offset / 9.0);
-        let matte = select(0.89, 0.78, ((tile.x + tile.y) & 1u) == 1u);
-        color = texel.rgb + vec3f(matte * (1.0 - texel.a));
+        color = vec3f(select(0.89, 0.78, ((tile.x + tile.y) & 1u) == 1u));
     }
     return vec4f(select(color, srgb_to_linear(color), frame.is_srgb != 0u), 1.0);
 }
 "#;
 
-struct Image {
-    source: Weak<Display>,
-    texture: gpu::Texture,
-    binding: gpu::BindGroup,
-}
-
 pub struct Preview {
-    image: Option<Image>,
-    cache: TextureCache,
+    canvas: Canvas,
+    sink: SceneSink,
+    batcher: GpuBatcher,
+    batch: GpuFrame,
     uniform: gpu::Buffer,
     frame: gpu::BindGroup,
-    quad: Pipeline<Quad>,
+    backdrop: Pipeline<Quad>,
     srgb: bool,
 }
 
 impl Preview {
-    pub fn new(device: &gpu::Device, format: gpu::TextureFormat, canvas: &Canvas) -> Self {
-        let cache = canvas.cache.clone();
-        let uniform = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("Image preview"),
-            size: size_of::<Uniform>() as u64,
-            usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let layouts = pipeline::Layouts::new(device, &uniform, &cache.layout(device));
+    pub fn new(device: &gpu::Device, format: gpu::TextureFormat, fonts: Fonts) -> Self {
+        // An independent atlas lets closing the dialog release every preview
+        // resource without invalidating the stationary workbench frame.
+        let canvas = Canvas::new(device, format);
+        let uniform = Uniform::buffer(device);
+        let layouts = pipeline::Layouts::new(device, &uniform, &canvas.cache.layout(device));
         let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
-            label: Some("Image proof"),
-            source: gpu::ShaderSource::Wgsl(format!("{CANVAS_WGSL}\n{PROOF}").into()),
+            label: Some("Image frame"),
+            source: gpu::ShaderSource::Wgsl(format!("{CANVAS_WGSL}\n{BACKDROP}").into()),
         });
-        let quad = Pipeline::new(
+        let backdrop = Pipeline::new(
             device,
             format,
             &shader,
-            &layouts.textured,
-            "proof",
+            &layouts.solid,
+            "backdrop",
             &gpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Uint32],
         );
         Self {
-            image: None,
-            cache,
+            canvas,
+            sink: SceneSink::for_screenshot(1., fonts),
+            batcher: GpuBatcher::new(),
+            batch: GpuFrame::default(),
             uniform,
             frame: layouts.frame,
-            quad,
+            backdrop,
             srgb: format.is_srgb(),
         }
     }
 
-    pub fn prepare(
+    pub fn draw(
         &mut self,
         device: &gpu::Device,
         queue: &gpu::Queue,
+        pass: &mut gpu::RenderPass<'_>,
         target: RenderTarget,
-        display: &Arc<Display>,
-        rect: RectF,
+        draft: &ExportPreview,
         scale: f32,
-    ) -> bool {
-        let (width, height) = display.dimensions();
-        if width.max(height) > device.limits().max_texture_dimension_2d {
-            return false;
-        }
-        let size = gpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
+    ) -> Result<(), ExportError> {
+        let (Some(frame), Some(rect), Some(scissor)) =
+            (draft.frame(), draft.bounds(), target.scissor)
+        else {
+            return Ok(());
         };
-        if self.image.as_ref().is_none_or(|i| i.texture.size() != size) {
-            let texture = device.create_texture(&gpu::TextureDescriptor {
-                label: Some("Bounded CPU proof"),
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: gpu::TextureDimension::D2,
-                format: gpu::TextureFormat::Rgba8Unorm,
-                usage: gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            let binding = self
-                .cache
-                .bind_view(&texture.create_view(&Default::default()));
-            self.image = Some(Image {
-                source: Weak::new(),
-                texture,
-                binding,
-            });
+        let density = rect.width() * scale / frame.logical()[0] as f32;
+        if !density.is_finite() || density <= 0. {
+            return Ok(());
         }
-        let Some(image) = &mut self.image else {
-            return false;
-        };
-        let source = Arc::downgrade(display);
-        if !Weak::ptr_eq(&image.source, &source) {
-            queue.write_texture(
-                image.texture.as_image_copy(),
-                &display.pixels,
-                gpu::TexelCopyBufferLayout {
-                    bytes_per_row: Some(width * 4),
-                    ..Default::default()
-                },
-                size,
-            );
-            image.source = source;
+        self.sink.set_scale(density);
+        let ops = draft.scene().record_into(&self.sink, frame, draft.policy)?;
+        let result = self.batcher.record_live_into(
+            &self.sink,
+            frame.viewport().rect,
+            &ops,
+            &[],
+            false,
+            &mut self.batch,
+        );
+        self.sink.recycle(ops);
+        // Live replay retains all drawable ink even when a label exceeded a
+        // budget. Present this frame before surfacing the error to the host.
+        if density < 1. {
+            for grid in &mut self.batch.grids {
+                grid.dot_size = 0.; // one snapped device pixel
+                // Avoid merging dots into a solid fill in very narrow slots.
+                // Thin in powers of two, still anchored to the world origin.
+                if grid.spacing * density < 2. {
+                    while grid.spacing * density < 2. {
+                        grid.spacing *= 2.;
+                    }
+                    let offset = frame.viewport().camera.offset;
+                    grid.origin = [offset.x, offset.y].map(|a| a.rem_euclid(grid.spacing));
+                }
+            }
         }
         let [w, h] = [rect.width(), rect.height()].map(|v| (v * scale).round().max(1.));
+        let origin = [
+            (target.origin[0] + rect.min.x * scale).round(),
+            (target.origin[1] + rect.min.y * scale).round(),
+        ];
         let uniform = Uniform {
             viewport: [w, h],
             scale: 1.,
             is_srgb: self.srgb.into(),
-            origin: [
-                (target.origin[0] + rect.min.x * scale).round(),
-                (target.origin[1] + rect.min.y * scale).round(),
-            ],
+            origin,
             target: target.size.map(|n| n as f32),
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
-        self.quad.upload(
+        self.backdrop.upload(
             device,
             queue,
             std::iter::once(Quad {
                 dest: [-1., -1., w + 1., h + 1.],
-                uv: [0., 0., 1., 1.],
-                exact: 1,
+                uv: [0.; 4],
+                exact: u32::from(draft.policy.background == BackgroundMode::Transparent),
             }),
         );
-        true
-    }
+        pass.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3]);
+        pass.set_bind_group(0, &self.frame, &[]);
+        self.backdrop.bind(pass);
+        pass.draw(0..4, 0..1);
 
-    pub fn render(&self, pass: &mut gpu::RenderPass<'_>, [x, y, w, h]: [u32; 4]) {
-        if let Some(image) = &self.image {
-            pass.set_scissor_rect(x, y, w, h);
-            pass.set_bind_group(0, &self.frame, &[]);
-            pass.set_bind_group(1, &image.binding, &[]);
-            self.quad.bind(pass);
-            pass.draw(0..4, 0..1);
-        }
+        let slot = [origin[0] as u32, origin[1] as u32, w as u32, h as u32];
+        self.canvas.prepare(
+            device,
+            queue,
+            &self.batch,
+            RenderTarget::embedded(origin, target.size, slot, Some(scissor)),
+        );
+        self.canvas.render(pass, scissor);
+        result.map_err(ExportError::render)
     }
 }

@@ -481,6 +481,9 @@ impl State {
             }
         }
         let mut redraw = self.refresh() || scanned;
+        if let Some(HostDialog::ExportPreview(v)) = &mut self.panels.host {
+            v.follow(&self.m, self.revision);
+        }
         if with_language(self.m.language(), || {
             self.session.update_image(&mut self.panels, &self.fonts)
         }) {
@@ -811,18 +814,6 @@ impl State {
             return true;
         }
         if down && matches!(e.key, Key::Escape) {
-            if let Some(HostDialog::ExportPreview(v)) = &mut self.panels.host
-                && v.inspecting()
-                && !v.encoding()
-            {
-                v.apply(
-                    slew_app::dialogs::preview::Op::Inspect,
-                    false,
-                    &self.m,
-                    self.revision,
-                );
-                return true;
-            }
             if let Some(HostDialog::Libraries(manager)) = &self.panels.host
                 && matches!(
                     manager.page,

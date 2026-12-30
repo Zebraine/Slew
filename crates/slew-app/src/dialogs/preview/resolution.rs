@@ -9,11 +9,23 @@ pub enum Side {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preset {
-    Canvas,
-    LongEdge(u32),
-    Hd,
-    UltraHd,
-    Custom,
+    Hd720,
+    FullHd,
+    Qhd,
+    Uhd4k,
+}
+
+impl Preset {
+    pub const ALL: [Self; 4] = [Self::Hd720, Self::FullHd, Self::Qhd, Self::Uhd4k];
+
+    pub fn dimensions(self) -> (u32, u32) {
+        match self {
+            Self::Hd720 => (1280, 720),
+            Self::FullHd => (1920, 1080),
+            Self::Qhd => (2560, 1440),
+            Self::Uhd4k => (3840, 2160),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,13 +56,10 @@ impl InvalidSize {
 
 #[derive(Clone)]
 pub struct Resolution {
-    canvas: [u32; 2],
     pub width_text: String,
     pub height_text: String,
     pub locked: bool,
     aspect: Option<Aspect>,
-    pub last: Side,
-    pub preset: Preset,
 }
 
 fn pixels(text: &str) -> Result<u32, InvalidSize> {
@@ -64,13 +73,10 @@ fn pixels(text: &str) -> Result<u32, InvalidSize> {
 impl Resolution {
     pub(super) fn new([w, h]: [u32; 2]) -> Self {
         Self {
-            canvas: [w, h],
             width_text: w.to_string(),
             height_text: h.to_string(),
             locked: true,
             aspect: Aspect::new(w, h).ok(),
-            last: if w >= h { Side::Width } else { Side::Height },
-            preset: Preset::Canvas,
         }
     }
 
@@ -96,8 +102,6 @@ impl Resolution {
     }
 
     pub(super) fn edit(&mut self, side: Side, text: &str) {
-        self.last = side;
-        self.preset = Preset::Custom;
         match side {
             Side::Width => self.width_text = text.into(),
             Side::Height => self.height_text = text.into(),
@@ -125,32 +129,22 @@ impl Resolution {
         }
     }
 
-    pub(super) fn select(&mut self, preset: Preset) {
-        let [w, h] = match preset {
-            Preset::Canvas => self.canvas,
-            Preset::Hd => [1920, 1080],
-            Preset::UltraHd => [3840, 2160],
-            Preset::LongEdge(n) => {
-                let Some(size) = self.aspect.and_then(|ratio| ratio.with_long_edge(n).ok()) else {
-                    return;
-                };
-                size.dimensions().into()
-            }
-            Preset::Custom => {
-                self.preset = preset;
-                return;
-            }
-        };
-        if !matches!(preset, Preset::LongEdge(_)) {
-            self.aspect = Aspect::new(w, h).ok();
-        }
-        self.set(w, h, preset);
+    pub fn preset(&self) -> Option<Preset> {
+        let dimensions = self.raw().ok()?;
+        Preset::ALL
+            .into_iter()
+            .find(|p| p.dimensions() == dimensions)
     }
-    pub(super) fn set(&mut self, w: u32, h: u32, preset: Preset) {
+
+    pub(super) fn select(&mut self, preset: Preset) {
+        let (w, h) = preset.dimensions();
+        self.aspect = Aspect::new(w, h).ok();
+        self.set(w, h);
+    }
+
+    pub(super) fn set(&mut self, w: u32, h: u32) {
         self.width_text = w.to_string();
         self.height_text = h.to_string();
-        self.preset = preset;
-        self.last = if w >= h { Side::Width } else { Side::Height };
         if !self.locked {
             self.aspect = Aspect::new(w, h).ok();
         }

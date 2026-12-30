@@ -26,7 +26,8 @@ Record major architectural changes here. Number each record in sequence and use 
 | [0020](0020-stationary-canvas.md) | Accepted | Retain stationary circuit frames and patch live ink between simulation snapshots |
 | [0021](0021-cli-protocol-v2-and-explicit-sdk.md) | Accepted, implemented | Cut over to explicit CLI Protocol 2 and matching Python SDK contracts |
 | [0022](0022-unified-libraries-and-portable-bundles.md) | Accepted, implemented | Unify circuit snapshots and Wasm dependencies and transfer them in portable bundles |
-| [0023](0023-export-frame-and-render-policy.md) | Accepted | Resolve document ink before caching and produce exact CPU export proofs |
+| [0023](0023-export-frame-and-render-policy.md) | Partially superseded by [ADR 0024](0024-live-image-preview.md) | Resolve document ink before caching and produce exact CPU export proofs |
+| [0024](0024-live-image-preview.md) | Accepted | Replay the export frame on the GPU and encode only on request |
 
 Acceptance records a design choice. The [project README](../../README.md) describes the desktop users can run today.
 

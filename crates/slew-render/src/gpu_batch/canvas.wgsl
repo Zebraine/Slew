@@ -129,6 +129,10 @@ fn grid_fragment(g: Grid) -> @location(0) vec4f {
     if any(center < origin) || any(center > frame.viewport) {
         return vec4f(0);
     }
+    if g.dots.w == 0.0 {
+        let pixel = floor(center * frame.scale + frame.origin);
+        return select(vec4f(0), g.color, all(floor(g.pos.xy) == pixel));
+    }
     return g.color * box_coverage(p - center, vec2f(0.5 * g.dots.w));
 }
 

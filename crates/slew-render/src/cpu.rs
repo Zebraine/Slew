@@ -131,12 +131,38 @@ impl Target for Cpu {
     }
 
     fn bitmap_scaled(&mut self, dest: RectF, bitmap: &Rc<Bitmap>) {
-        // Exact mode has already rasterized one texel per output pixel.
-        self.bitmap(dest.min, bitmap);
+        let (w, h) = bitmap.rgba.dimensions();
+        let size = dest.size() * self.scale;
+        if size.x > w as f32 + 0.5 || size.y > h as f32 + 0.5 {
+            // Only oversized screenshot labels use scaled tiles. Keep fractional
+            // tile edges contiguous across a magnified line of text.
+            let offset = (dest.min - self.viewport.min) * self.scale;
+            let transform = Transform::from_row(
+                size.x / w as f32,
+                0.,
+                0.,
+                size.y / h as f32,
+                offset.x,
+                offset.y,
+            );
+            self.blit(bitmap, transform, tiny_skia::FilterQuality::Bilinear);
+        } else {
+            self.bitmap(dest.min, bitmap);
+        }
     }
 
     fn bitmap(&mut self, origin: PointF, bitmap: &Rc<Bitmap>) {
         let dest = paint::physical_origin(origin, self.viewport, self.scale);
+        self.blit(
+            bitmap,
+            Transform::from_translate(dest.x, dest.y),
+            tiny_skia::FilterQuality::Nearest,
+        );
+    }
+}
+
+impl Cpu {
+    fn blit(&mut self, bitmap: &Bitmap, transform: Transform, quality: tiny_skia::FilterQuality) {
         let (w, h) = bitmap.rgba.dimensions();
         let Some(mut src) = Pixmap::new(w, h) else {
             return;
@@ -146,11 +172,14 @@ impl Target for Cpu {
             *dst = ColorU8::from_rgba(r, g, b, a).premultiply();
         }
         self.buffer.draw_pixmap(
-            dest.x as i32,
-            dest.y as i32,
+            0,
+            0,
             src.as_ref(),
-            &PixmapPaint::default(),
-            Transform::identity(),
+            &PixmapPaint {
+                quality,
+                ..Default::default()
+            },
+            transform,
             self.mask.as_ref().filter(|_| self.clipped),
         );
     }

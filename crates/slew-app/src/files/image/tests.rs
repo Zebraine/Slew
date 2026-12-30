@@ -58,7 +58,7 @@ fn png_export_protects_changed_files_read_only_targets_and_recovery_directory() 
 
 use crate::dialogs::{
     ExportPreview,
-    preview::{FrameMode, InvalidSize, Op, Preset, Side},
+    preview::{InvalidSize, Op, Preset, Side},
 };
 use slew_editor::{Camera, PointF, RectF, Vec2F, drawing::Viewport, geometry::ZoomEvent};
 use slew_render::export::{ExportError, OutputSize, SizeError};
@@ -79,6 +79,7 @@ fn preview(m: &Workspace, physical: [u32; 2]) -> ExportPreview {
 #[test]
 fn resolution_drafts_are_bounded_before_proof_allocation() {
     let m = Workspace::default();
+    let fonts = slew_render::text::Fonts::default();
     let mut p = preview(&m, [8192, 4097]);
     assert_eq!(
         p.resolution.size(),
@@ -88,27 +89,23 @@ fn resolution_drafts_are_bounded_before_proof_allocation() {
             4097
         ))
     );
-    assert!(p.frame().is_none() && p.display().is_none() && p.proof.is_none());
+    assert!(p.frame().is_none() && !p.ready());
     assert!(p.validate().unwrap_err().contains("33562624"));
-    p.apply(Op::ChoosePath, false, &m, 44);
+    p.apply(Op::ChoosePath, false, &fonts);
     assert!(!p.encoding());
     p.edit_zoom("215");
-    p.apply(Op::UseLargestSafeSize, false, &m, 44);
+    p.apply(Op::UseLargestSafeSize, false, &fonts);
     assert_eq!(p.frame().unwrap().zoom(), 2.15);
     let safe = OutputSize::largest_safe(8192, 4097).unwrap();
     assert_eq!(p.frame().unwrap().output(), safe);
-    p.apply(Op::AspectLock, false, &m, 44);
+    p.apply(Op::AspectLock, false, &fonts);
     p.edit_size(Side::Height, "4096");
     p.edit_size(Side::Width, "8192");
     let frame = p.frame().unwrap();
     assert_eq!(frame.output().dimensions(), (8192, 4096));
     p.resize_slot(Vec2F::splat(8000.), 2.);
-    for op in [Op::Inspect, Op::Inspect] {
-        p.apply(op, false, &m, 44);
-        let (w, h) = p.sample().unwrap().size.dimensions();
-        assert!(w.max(h) <= 4096 && w * h <= 4_194_304);
-        assert_eq!(frame, p.frame().unwrap());
-    }
+    assert_eq!(frame, p.frame().unwrap());
+    assert!(p.ready());
     for text in [
         "",
         " ",
@@ -128,15 +125,16 @@ fn resolution_drafts_are_bounded_before_proof_allocation() {
         assert_eq!(p.frame(), Some(frame));
         assert!(!p.enabled(Op::ChoosePath));
     }
-    assert!(p.proof.is_none() && p.display().is_none());
+    assert!(!p.ready());
 }
 
 #[test]
 fn presets_and_lock_preserve_contain_intent_and_half_up_rounding() {
     let m = Workspace::default();
+    let fonts = slew_render::text::Fonts::default();
     let mut p = preview(&m, [640, 400]);
     let first = p.frame().unwrap();
-    p.apply(Op::Preset(Preset::Hd), false, &m, 44);
+    p.apply(Op::Preset(Preset::FullHd), false, &fonts);
     let hd = p.frame().unwrap();
     assert_eq!(hd.output().dimensions(), (1920, 1080));
     assert_eq!(hd.intent_span(), first.intent_span());
@@ -151,43 +149,48 @@ fn presets_and_lock_preserve_contain_intent_and_half_up_rounding() {
         assert_eq!(p.frame(), Some(hd));
     }
     for (preset, expected) in [
-        (Preset::LongEdge(1024), (1024, 576)),
-        (Preset::LongEdge(2048), (2048, 1152)),
-        (Preset::LongEdge(4096), (4096, 2304)),
-        (Preset::UltraHd, (3840, 2160)),
-        (Preset::Canvas, (640, 400)),
+        (Preset::Hd720, (1280, 720)),
+        (Preset::FullHd, (1920, 1080)),
+        (Preset::Qhd, (2560, 1440)),
+        (Preset::Uhd4k, (3840, 2160)),
     ] {
-        p.apply(Op::Preset(preset), false, &m, 44);
-        assert_eq!(p.resolution.preset, preset);
+        p.apply(Op::Preset(preset), false, &fonts);
+        assert_eq!(p.resolution.preset(), Some(preset));
         assert_eq!(p.frame().unwrap().output().dimensions(), expected);
     }
+    p.edit_size(Side::Width, "1280");
+    assert_eq!(p.resolution.preset(), Some(Preset::Hd720));
+    p.apply(Op::AspectLock, false, &fonts);
+    p.edit_size(Side::Height, "721");
+    assert_eq!(p.resolution.preset(), None);
+    p.edit_size(Side::Height, "720");
+    assert_eq!(p.resolution.preset(), Some(Preset::Hd720));
+    p.edit_size(Side::Height, "400");
+    p.edit_size(Side::Width, "640");
     assert_eq!(p.frame(), Some(first));
-    p.apply(Op::AspectLock, false, &m, 44);
     p.edit_size(Side::Width, "200");
     assert_eq!(p.frame().unwrap().visible_span(), [320., 640.]);
-    p.apply(Op::AspectLock, false, &m, 44);
-    p.apply(Op::Preset(Preset::LongEdge(1024)), false, &m, 44);
-    assert_eq!(p.frame().unwrap().output().dimensions(), (512, 1024));
 }
 
 #[test]
 fn framing_zoom_pan_and_inverted_wheel_use_the_file_rectangle() {
     let m = Workspace::default();
+    let fonts = slew_render::text::Fonts::default();
     let mut p = preview(&m, [640, 400]);
     let first = p.frame().unwrap();
-    for (text, z) in [("0.01%", 0.0001), ("20", 0.2), ("400", 4.), ("6400", 64.)] {
+    for (text, z) in [("0.01%", 0.0001), ("20", 0.2), ("400", 4.), ("1000", 10.)] {
         p.edit_zoom(text);
         assert!(p.validate().is_ok());
         assert_eq!(p.frame().unwrap().zoom(), z);
     }
-    for text in ["6400.1", "0.009", "-1", "NaN", "1e3", "", "0", "1,2"] {
+    for text in ["1000.1", "0.009", "-1", "NaN", "1e3", "", "0", "1,2"] {
         p.edit_zoom(text);
         assert!(p.validate().is_err());
-        assert_eq!(p.frame().unwrap().zoom(), 64.);
+        assert_eq!(p.frame().unwrap().zoom(), 10.);
     }
-    p.apply(Op::FrameMode(FrameMode::Match), false, &m, 44);
+    p.apply(Op::MatchView, false, &fonts);
     assert_eq!(p.frame().unwrap(), first);
-    let at = PointF::new(84., 45.);
+    let at = PointF::new(84.6, 45.25);
     let anchor = [100., 75.];
     assert!(!p.scroll(PointF::new(2., 10.), ZoomEvent::Lines(1.), false));
     assert!(!p.scroll(at, ZoomEvent::Pinch(0.), false));
@@ -204,22 +207,22 @@ fn framing_zoom_pan_and_inverted_wheel_use_the_file_rectangle() {
     }
     assert!(p.scroll(at, ZoomEvent::Pinch(1.5), true));
     assert_eq!(p.frame().unwrap().zoom(), wheel.zoom() * 1.5);
-    p.apply(Op::Zoom(true), true, &m, 44);
+    p.apply(Op::Zoom(true), true, &fonts);
     assert_eq!(p.frame().unwrap().zoom(), wheel.zoom() * 3.);
-    p.apply(Op::FrameMode(FrameMode::Match), false, &m, 44);
-    p.pan(Vec2F::new(900_000., 0.));
+    p.apply(Op::MatchView, false, &fonts);
+    p.pan(Vec2F::new(1_400_000., 0.));
     let far = p.frame().unwrap();
     assert!(far.center()[0] < -1e6);
     assert_eq!(far.output(), first.output());
-    p.edit_zoom("6400");
+    p.edit_zoom("1000");
     assert_eq!(p.failure.as_deref(), Some(&ExportError::PrecisionLoss));
-    p.apply(Op::Grid, false, &m, 44);
+    p.apply(Op::Grid, false, &fonts);
     assert!(p.validate().is_err());
     assert_eq!(p.frame(), Some(far));
     p.pan(Vec2F::new(1e12, 0.));
     assert_eq!(p.failure.as_deref(), Some(&ExportError::PrecisionLoss));
     assert_eq!(p.frame(), Some(far));
-    p.apply(Op::FrameMode(FrameMode::Match), false, &m, 44);
+    p.apply(Op::MatchView, false, &fonts);
     assert_eq!(p.frame(), Some(first));
 }
 
@@ -237,11 +240,8 @@ fn empty_tiny_and_huge_fit_have_nonzero_editable_zoom() {
                 .unwrap();
         }
         let mut p = preview(&m, [640, 400]);
-        let fit = p
-            .scene()
-            .fit(p.frame().unwrap(), p.policy, fonts.clone())
-            .unwrap();
-        p.fitted(fit);
+        p.apply(Op::FitAll, false, &fonts);
+        let fit = p.frame().unwrap();
         assert_eq!(fit.center(), [0., 0.]);
         if half == 0 {
             assert_eq!(fit.zoom(), 0.9);

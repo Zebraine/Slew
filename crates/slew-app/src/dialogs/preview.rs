@@ -1,84 +1,56 @@
 //! An image draft owns its document snapshot and file transform. Only the
 //! bounded presentation and its pointer mapping depend on the dialog layout.
-mod display;
 mod resolution;
-pub use display::Display;
-pub(crate) use display::Sample;
+mod viewport;
 pub use resolution::{InvalidSize, Preset, Resolution, Side};
 
 use super::{DialogState, HostDialog};
 use crate::{WorkspaceState, workspace::WorkspaceExt};
 use slew_editor::{Vec2F, drawing::Viewport, editor::Context, i18n::tr, tf};
 use slew_render::export::{
-    BackgroundMode, DetailPolicy, ExportError, ExportFrame, ExportScene, MAX_ZOOM, MIN_ZOOM, Proof,
-    RenderPolicy, StateProjection,
+    BackgroundMode, ExportError, ExportFrame, ExportScene, MAX_ZOOM, MIN_ZOOM, RenderPolicy,
 };
+use slew_render::text::Fonts;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FrameMode {
-    Match,
-    Fit,
-    Custom,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
     AspectLock,
     Preset(Preset),
     UseLargestSafeSize,
-    FrameMode(FrameMode),
+    MatchView,
+    FitAll,
     Zoom(bool),
-    Inspect,
     Viewport,
     Pan(i8, i8),
     Background(BackgroundMode),
     Grid,
-    Origin,
-    Detail(bool),
-    CleanOutput,
-    StateMode(StateProjection),
-    Refresh,
     Options(bool),
     ChoosePath,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Key {
-    session: u64,
-    serial: u64,
+#[derive(Clone)]
+pub struct ExportPreview {
+    initial_view: Viewport,
+    context: Context,
     document: u64,
     circuit: u64,
     snapshot: u64,
-}
-
-#[derive(Clone)]
-pub struct ExportPreview {
-    initial_scene: Arc<ExportScene>,
-    initial_view: Viewport,
-    initial_frame: Option<ExportFrame>,
-    scale: f32,
-    context: Context,
-    pub(crate) key: Key,
     pub(crate) scene: Arc<ExportScene>,
     pub(crate) frame: Option<ExportFrame>,
-    pub(crate) fit_pending: bool,
-    pub(crate) proof: Option<Arc<Proof>>,
-    pub(crate) encoding: bool,
+    pub(crate) encoding: Option<u64>,
     pub(crate) failure: Option<Arc<ExportError>>,
     pub(crate) warning: Option<String>,
-    slot: display::Slot,
-    pub(crate) display: Option<Arc<Display>>,
-    inspect: Option<[f64; 2]>,
+    preview_error: Option<ExportError>,
+    slot: Vec2F,
+    inset: f32,
     pub resolution: Resolution,
     pub zoom: String,
     zoom_pending: bool,
-    pub mode: FrameMode,
     pub policy: RenderPolicy,
-    pub tick: u64,
     pub options: bool,
 }
 
@@ -108,7 +80,6 @@ impl ExportPreview {
         scale: f32,
         snapshot: u64,
     ) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
         let scene = Arc::new(ExportScene::capture(
             &m.editor,
             &m.appearance,
@@ -128,84 +99,65 @@ impl ExportPreview {
                     }
                 });
         Self {
-            initial_scene: scene.clone(),
             initial_view: view,
-            initial_frame: frame,
-            policy: scene.matched(scale),
+            policy: scene.matched(scale).clean(),
             scene,
-            scale,
             context: m.editor.session.context.clone(),
-            key: Key {
-                session: NEXT.fetch_add(1, Ordering::Relaxed),
-                serial: 0,
-                document: m.document_revision(),
-                circuit: m.editor.session.circuit_revision(),
-                snapshot,
-            },
+            document: m.document_revision(),
+            circuit: m.editor.session.circuit_revision(),
+            snapshot,
             resolution,
             frame,
             zoom: percent(f64::from(view.camera.zoom)),
             zoom_pending: false,
-            mode: FrameMode::Match,
-            tick: m.editor.simulation.view.ticks,
-            slot: Default::default(),
-            display: None,
-            inspect: None,
-            proof: None,
+            preview_error: None,
+            slot: Vec2F::ZERO,
+            inset: 0.,
             failure,
             warning: None,
             options: false,
-            encoding: false,
-            fit_pending: false,
+            encoding: None,
         }
     }
+
+    /// Follow the simulation presented by the workbench until Export freezes
+    /// the scene. Never mix a different circuit or instance into this draft.
+    pub fn follow(&mut self, m: &WorkspaceState, snapshot: u64) {
+        if !self.encoding()
+            && snapshot != self.snapshot
+            && !self.context.appearance_mode
+            && self.context == m.editor.session.context
+            && self.document == m.document_revision()
+            && self.circuit == m.editor.session.circuit_revision()
+        {
+            self.scene = Arc::new(self.scene.refreshed(&m.editor.simulation.view));
+            self.snapshot = snapshot;
+        }
+    }
+
     pub fn frame(&self) -> Option<ExportFrame> {
         self.frame
     }
     pub fn scene(&self) -> &ExportScene {
         &self.scene
     }
-    pub fn appearance(&self) -> bool {
-        self.context.appearance_mode
-    }
-    pub fn inspecting(&self) -> bool {
-        self.inspect.is_some()
-    }
     pub(crate) fn failed(&mut self, error: ExportError) {
-        if self.encoding {
-            self.encoding = false;
-            self.warning = Some(error_message(&error));
-        } else {
-            self.fit_pending = false;
-            self.failure = Some(Arc::new(error));
-        }
-    }
-    pub fn display_failed(&mut self) {
-        self.display = None;
-        self.failure = Some(Arc::new(ExportError::InvalidPreview));
+        self.encoding = None;
+        self.warning = Some(error_message(&error));
     }
     pub fn encoding(&self) -> bool {
-        self.encoding
+        self.encoding.is_some()
     }
     pub fn enabled(&self, op: Op) -> bool {
-        !self.encoding
+        !self.encoding()
             && match op {
                 Op::ChoosePath => self.ready(),
-                Op::Zoom(_) => !self.inspecting(),
                 Op::UseLargestSafeSize => self.resolution.safe_size().is_some(),
-                Op::Inspect => self.frame.is_some(),
-                Op::StateMode(_) | Op::Refresh => !self.appearance(),
                 _ => true,
             }
     }
     pub fn ready(&self) -> bool {
-        !self.encoding
-            && self.proof.is_some()
-            && self.validate().is_ok()
-            && self
-                .display
-                .as_ref()
-                .is_some_and(|d| Some(d.sample) == self.sample())
+        !self.encoding() && self.validate().is_ok()
     }
     pub fn validate(&self) -> Result<(), String> {
         let size = self.resolution.size().map_err(InvalidSize::message)?;
@@ -214,8 +166,9 @@ impl ExportPreview {
         }
         if self.zoom_factor().is_none() {
             return Err(tf!(
-                "Enter a framing zoom from {}% to 6,400%.",
-                percent(self.minimum())
+                "Enter a framing zoom from {}% to {}%.",
+                percent(self.minimum()),
+                percent(MAX_ZOOM)
             ));
         }
         if self.zoom_pending || self.frame.map(ExportFrame::output) != Some(size) {
@@ -223,8 +176,18 @@ impl ExportPreview {
         }
         Ok(())
     }
+    pub fn set_preview_error(&mut self, error: Option<ExportError>) -> bool {
+        if self.preview_error == error {
+            return false;
+        }
+        self.preview_error = error;
+        true
+    }
     pub fn message(&self) -> Option<String> {
-        self.validate().err().or_else(|| self.warning.clone())
+        self.validate()
+            .err()
+            .or_else(|| self.warning.clone())
+            .or_else(|| self.preview_error.as_ref().map(error_message))
     }
     fn minimum(&self) -> f64 {
         self.frame.map_or(MIN_ZOOM, ExportFrame::min_zoom)
@@ -241,8 +204,6 @@ impl ExportPreview {
             .then_some(value)
     }
     fn invalidate(&mut self) {
-        self.key.serial = self.key.serial.wrapping_add(1);
-        self.proof = None;
         self.failure = None;
         self.warning = None;
     }
@@ -261,50 +222,35 @@ impl ExportPreview {
                 if self.zoom_pending {
                     self.apply_typed_zoom();
                 }
-                if self.inspect.is_some() {
-                    self.center_crop();
-                }
             }
             Err(e) => self.failure = Some(Arc::new(e)),
         }
     }
     pub fn edit_size(&mut self, side: Side, text: &str) {
-        if self.encoding {
+        if self.encoding() {
             return;
         }
         self.resolution.edit(side, text);
         self.resize();
     }
     pub fn edit_zoom(&mut self, text: &str) {
-        if self.encoding || self.inspecting() || self.zoom == text {
+        if self.encoding() || self.zoom == text {
             return;
         }
         self.invalidate();
-        self.fit_pending = false;
         self.zoom = text.into();
         self.zoom_pending = true;
         self.apply_typed_zoom();
     }
     fn apply_typed_zoom(&mut self) {
         if let (Some(f), Some(z)) = (self.frame, self.zoom_factor()) {
-            self.set_frame(
-                f.zoom_at(z, f.logical().map(|l| l * 0.5)),
-                FrameMode::Custom,
-                false,
-            );
+            self.set_frame(f.zoom_at(z, f.logical().map(|l| l * 0.5)), false);
         }
     }
-    fn set_frame(
-        &mut self,
-        result: Result<ExportFrame, ExportError>,
-        mode: FrameMode,
-        format: bool,
-    ) {
-        self.fit_pending = false;
+    fn set_frame(&mut self, result: Result<ExportFrame, ExportError>, format: bool) {
         match result {
             Ok(f) => {
                 self.frame = Some(f);
-                self.mode = mode;
                 self.zoom_pending = false;
                 if format {
                     self.zoom = percent(f.zoom());
@@ -313,59 +259,23 @@ impl ExportPreview {
             Err(e) => self.failure = Some(Arc::new(e)),
         }
     }
-    pub(crate) fn fitted(&mut self, frame: ExportFrame) {
-        self.set_frame(Ok(frame), FrameMode::Fit, true);
-    }
-    fn custom(&mut self, result: Result<ExportFrame, ExportError>) {
+    fn reframe(&mut self, result: Result<ExportFrame, ExportError>) {
         self.invalidate();
-        self.set_frame(result, FrameMode::Custom, true);
-    }
-    fn center_crop(&mut self) {
-        self.inspect = self.frame.map(|f| {
-            let (w, h) = f.output().dimensions();
-            [w, h].map(|n| f64::from(n) * 0.5)
-        });
+        self.set_frame(result, true);
     }
 
-    fn refresh(&mut self, m: &WorkspaceState, snapshot: u64) {
-        if self.appearance() {
-            return;
-        }
-        if self.context != m.editor.session.context
-            || self.key.document != m.document_revision()
-            || self.key.circuit != m.editor.session.circuit_revision()
-            || m.editor.simulation.view.awaiting_snapshot
-        {
-            self.warning =
-                Some(tr("Simulation is updating. Try Refresh again or reopen the image.").into());
-            return;
-        }
-        self.invalidate();
-        self.scene = Arc::new(self.initial_scene.refreshed(&m.editor.simulation.view));
-        self.key.snapshot = snapshot;
-        self.tick = m.editor.simulation.view.ticks;
-        self.policy.state = StateProjection::Captured;
-    }
-
-    pub fn apply(&mut self, op: Op, shift: bool, m: &WorkspaceState, snapshot: u64) {
+    pub fn apply(&mut self, op: Op, shift: bool, fonts: &Fonts) {
         if !self.enabled(op) {
             return;
         }
         match op {
             Op::ChoosePath => {
+                static NEXT: AtomicU64 = AtomicU64::new(1);
                 self.warning = None;
-                self.encoding = true;
+                self.encoding = Some(NEXT.fetch_add(1, Ordering::Relaxed));
             }
             Op::Options(v) => self.options = v,
-            Op::Viewport | Op::FrameMode(FrameMode::Custom) => {}
-            Op::Refresh => self.refresh(m, snapshot),
-            Op::Inspect => {
-                if self.inspect.is_some() {
-                    self.inspect = None;
-                } else {
-                    self.center_crop();
-                }
-            }
+            Op::Viewport => {}
             Op::Pan(x, y) => {
                 self.pan(Vec2F::new(f32::from(x), f32::from(y)) * if shift { 100. } else { 20. })
             }
@@ -377,92 +287,56 @@ impl ExportPreview {
             Op::UseLargestSafeSize => {
                 if let Some(size) = self.resolution.safe_size() {
                     let (w, h) = size.dimensions();
-                    self.resolution.set(w, h, Preset::Custom);
+                    self.resolution.set(w, h);
                     self.resize();
                 }
             }
-            Op::FrameMode(mode) => {
+            Op::MatchView => {
+                if let Ok(size) = self.resolution.size() {
+                    self.reframe(ExportFrame::capture(self.initial_view, size));
+                }
+            }
+            Op::FitAll => {
                 let Ok(size) = self.resolution.size() else {
                     return;
                 };
-                self.invalidate();
-                self.inspect = None;
-                if mode == FrameMode::Match {
-                    let result = match self.initial_frame {
-                        Some(f) => f.resized(size),
-                        None => ExportFrame::capture(self.initial_view, size),
-                    };
-                    self.set_frame(result, mode, true);
-                } else {
-                    // Fitting needs the extent alone. It must be possible
-                    // to recover from a center beyond pixel precision.
-                    let result = self.frame.and_then(|f| f.resized(size).ok()).map_or_else(
-                        || {
-                            ExportFrame::contain(
-                                [0.; 2],
-                                [
-                                    self.initial_view.rect.width(),
-                                    self.initial_view.rect.height(),
-                                ]
-                                .map(f64::from),
-                                1.,
-                                size,
-                            )
-                        },
-                        Ok,
-                    );
-                    match result {
-                        Ok(f) => {
-                            self.frame = Some(f);
-                            self.fit_pending = true;
-                            self.zoom_pending = false;
-                            self.zoom = percent(f.zoom());
-                        }
-                        Err(e) => self.failure = Some(Arc::new(e)),
-                    }
-                }
+                // Fit only needs the extent. Allow recovery even when the
+                // original center is beyond the requested pixel precision.
+                let base = self.frame.and_then(|f| f.resized(size).ok()).map_or_else(
+                    || {
+                        ExportFrame::contain(
+                            [0.; 2],
+                            [
+                                self.initial_view.rect.width(),
+                                self.initial_view.rect.height(),
+                            ]
+                            .map(f64::from),
+                            1.,
+                            size,
+                        )
+                    },
+                    Ok,
+                );
+                self.reframe(base.and_then(|f| self.scene.fit(f, self.policy, fonts.clone())));
             }
             Op::Zoom(inward) => {
                 if let Some(f) = self.frame {
                     let step = if shift { 2. } else { 1.1 };
                     let z = f.zoom() * if inward { step } else { 1. / step };
-                    self.custom(f.zoom_at(
+                    self.reframe(f.zoom_at(
                         z.clamp(f.min_zoom(), MAX_ZOOM),
                         f.logical().map(|l| l * 0.5),
                     ));
                 }
             }
-            Op::Background(mode) => self.change_policy(|p| p.background = mode),
-            Op::Grid => self.change_policy(|p| p.show_grid = !p.show_grid),
-            Op::Origin => self.change_policy(|p| p.show_origin = !p.show_origin),
-            Op::StateMode(mode) => self.change_policy(|p| p.state = mode),
-            Op::Detail(full) => {
-                let detail = if full {
-                    DetailPolicy::Full
-                } else {
-                    self.initial_scene.matched(self.scale).detail
-                };
-                self.change_policy(|p| p.detail = detail);
+            Op::Background(mode) => {
+                self.policy.background = mode;
+                self.warning = None;
             }
-            Op::CleanOutput => {
-                let defaults = self.initial_scene.matched(self.scale);
-                self.change_policy(|p| {
-                    if p.include_selection {
-                        *p = p.clean();
-                    } else {
-                        p.include_selection = defaults.include_selection;
-                        p.include_appearance_guides = defaults.include_appearance_guides;
-                        p.include_keyboard_focus = defaults.include_keyboard_focus;
-                    }
-                });
+            Op::Grid => {
+                self.policy.show_grid = !self.policy.show_grid;
+                self.warning = None;
             }
-        }
-    }
-    fn change_policy(&mut self, change: impl FnOnce(&mut RenderPolicy)) {
-        let old = self.policy;
-        change(&mut self.policy);
-        if self.policy != old {
-            self.invalidate();
         }
     }
 }
@@ -478,13 +352,10 @@ pub(crate) fn error_message(e: &ExportError) -> String {
         }
         ExportError::LabelBudget => tr("Text is too large. Zoom out or reduce the resolution."),
         ExportError::GlyphBudget => {
-            tr("Glyph memory limit reached. Reduce the resolution or use Match detail.")
+            tr("Glyph memory limit reached. Zoom out or reduce the resolution.")
         }
         ExportError::MaskBudget => {
             tr("Text mask limit reached. Zoom out or reduce the resolution.")
-        }
-        ExportError::InvalidPreview => {
-            tr("Cannot display the preview. Resize the window or reduce the resolution.")
         }
         ExportError::Render(detail) => {
             return tf!(
@@ -506,6 +377,6 @@ pub(crate) fn error_message(e: &ExportError) -> String {
 /// and only for the frozen draft which requested the encoding.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Encoded {
-    pub(crate) key: Key,
+    pub(crate) key: u64,
     pub(crate) png: Vec<u8>,
 }

@@ -148,7 +148,7 @@ impl PreparedFrame {
 }
 
 struct DrawOutcome {
-    preview_resized: bool,
+    preview_error: bool,
     #[cfg(any(test, feature = "verify"))]
     rendering: Instant,
     #[cfg(any(test, feature = "verify"))]
@@ -170,8 +170,8 @@ impl CanvasPass {
         if !dual {
             self.preview = None;
         }
-        // A proof has an independent texture. Both the dual frame and
-        // the first frame after closing it must refresh the entire window.
+        // Reuse the workbench batch behind the dialog. Only single-canvas
+        // frames participate in the host's partial damage tracking.
         let track_damage = !dual && !f.ui.retained_damage_policy().is_disabled();
         let mut current = None;
         let mut tick = false;
@@ -195,7 +195,7 @@ impl CanvasPass {
                 scene.clear_project_caches();
                 self.batcher.clear_caches();
             }
-            if !dual && !track_damage {
+            if !track_damage {
                 next = Some(CanvasKey::new(s, scale, slot));
             }
             let compatible = previous.filter(|_| {
@@ -246,7 +246,7 @@ impl CanvasPass {
         let recorded = prepared.start.elapsed();
         let s = &mut f.rt.state;
         self.timings = [0., recorded.as_secs_f64() * 1e3];
-        let mut preview_resized = false;
+        let mut preview_error = false;
         f.ui.draw_with(f.encoder, target, prepared.clear, &mut |pass, site| {
             let preview = site.mark == PREVIEW_SLOT;
             if site.mark != SLOT && !preview {
@@ -286,25 +286,18 @@ impl CanvasPass {
                     return;
                 };
                 self.slots |= 2;
-                preview_resized |=
-                    v.resize_slot(slew_editor::Vec2F::new(w / scale, h / scale), scale);
-                if let (Some(display), Some(rect)) = (v.display(), v.display_bounds()) {
-                    let proof = self
-                        .preview
-                        .get_or_insert_with(|| render::Preview::new(f.device, site.format, canvas));
-                    let target = slew_render::gpu_batch::RenderTarget::embedded(
-                        origin,
-                        site.size,
-                        [0; 4],
-                        Some(site.scissor),
-                    );
-                    if !proof.prepare(f.device, f.queue, target, display, rect, scale) {
-                        v.display_failed();
-                        preview_resized = true;
-                        return;
-                    }
-                    proof.render(pass, site.scissor);
-                }
+                v.resize_slot(slew_editor::Vec2F::new(w / scale, h / scale), scale);
+                let renderer = self.preview.get_or_insert_with(|| {
+                    render::Preview::new(f.device, site.format, s.fonts.clone())
+                });
+                let target = slew_render::gpu_batch::RenderTarget::embedded(
+                    origin,
+                    site.size,
+                    [0; 4],
+                    Some(site.scissor),
+                );
+                let result = renderer.draw(f.device, f.queue, pass, target, v, scale);
+                preview_error |= v.set_preview_error(result.err());
                 return;
             }
             let Some(live) = &mut self.scene else {
@@ -460,7 +453,7 @@ impl CanvasPass {
             scene.recycle(spare);
         }
         DrawOutcome {
-            preview_resized,
+            preview_error,
             #[cfg(any(test, feature = "verify"))]
             rendering: prepared.rendering,
             #[cfg(any(test, feature = "verify"))]
@@ -523,9 +516,7 @@ impl CanvasPass {
             live.after_frame(f.rt);
             f.rt.state.live = Some(live);
         }
-        // Only the preview sample and fit percentage depend on slot layout.
-        // Refresh them once after first layout and after any resize.
-        if outcome.preview_resized {
+        if outcome.preview_error {
             f.rt.invalidate();
         }
     }

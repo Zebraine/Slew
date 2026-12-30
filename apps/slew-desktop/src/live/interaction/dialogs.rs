@@ -129,9 +129,31 @@ impl Live {
             32 => act(rt, Action::Dialog(Dialog::ProjectOptions)),
             33 => key(rt, Key::Escape),
             34 => act(rt, Action::File(FileAction::ExportImage)),
-            35 => key(rt, Key::Tab),
-            36 => key(rt, Key::Escape),
-            37 => act(rt, Action::File(FileAction::Open)),
+            35 => {
+                present(rt, "preview");
+                key(rt, Key::Tab);
+                let (x, y) = rt.find("preview").unwrap();
+                rt.pointer_down(x, y);
+                rt.pointer_move(x + 24., y - 14.);
+                rt.pointer_up(x + 24., y - 14.);
+                rt.wheel_event(rune::WheelEvent::new(0., 40.).at(x, y));
+            }
+            36 => {
+                let Some(HostDialog::ExportPreview(v)) = &rt.state.panels.host else {
+                    panic!("lost export dialog");
+                };
+                assert!(v.ready() && v.message().is_none());
+                assert_ne!(
+                    v.frame().unwrap().zoom(),
+                    f64::from(rt.state.view.camera.zoom)
+                );
+                eprintln!("export preview pan and zoom passed");
+                click(rt, "dismiss");
+            }
+            37 => {
+                assert!(rt.state.panels.host.is_none());
+                act(rt, Action::File(FileAction::Open));
+            }
             38 => {
                 if !rt.state.panels.picker().is_some_and(|p| p.scanned) {
                     return false;

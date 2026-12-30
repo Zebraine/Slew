@@ -283,7 +283,7 @@ fn dense_canvas_reuses_bodies_and_invalidates_changed_ink() {
 }
 
 #[test]
-fn export_matches_live_compaction_and_can_request_full_detail() {
+fn export_matches_live_compaction_and_recreates_its_own_gpu_resources() {
     use slew_render::text::RasterMode;
     let mut w = TestWindow::new(1);
     for z in [1., 0.75, 0.74, 0.2] {
@@ -303,7 +303,7 @@ fn export_matches_live_compaction_and_can_request_full_detail() {
     let (_, matched) = record(v.policy);
     assert_eq!(
         v.policy,
-        RenderPolicy::matched(&s.m.display_settings(), s.device_scale)
+        RenderPolicy::matched(&s.m.display_settings(), s.device_scale).clean()
     );
     assert!(
         matched
@@ -587,9 +587,23 @@ fn full_redraw_reuses_only_the_same_prepared_canvas() {
     w.act(Action::File(FileAction::ExportImage));
     w.frame(None);
     assert_eq!(w.canvas.slots, 3);
-    assert!(w.canvas.prepared.is_none());
+    assert!(w.canvas.prepared.is_some());
+    // The preview owns a second atlas. Framing gestures need no additional
+    // workbench recording, batching or uploads behind the modal.
+    let prior = w.canvas.work;
+    w.click("in");
+    assert_eq!(w.canvas.work, prior);
+    assert!(w.canvas.preview.is_some());
+    let frame = w.image().frame();
+    w.canvas.release_gpu();
+    assert!(w.canvas.preview.is_none());
+    w.frame(None);
+    w.image_ready();
+    assert!(w.canvas.preview.is_some());
+    assert_eq!(w.image().frame(), frame);
     w.key(Key::Escape, Mods::NONE);
     w.frame(None);
+    assert!(w.canvas.preview.is_none());
     assert_eq!(w.canvas.slots, 1);
     assert!(w.canvas.prepared.is_some());
     w.close();

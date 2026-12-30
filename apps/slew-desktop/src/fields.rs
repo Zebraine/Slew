@@ -138,7 +138,7 @@ pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32)
     if let Edit::Panel(i) = edit
         && s.panels.trap_buttons()
         && !matches!(&s.panels.host, Some(HostDialog::ExportPreview(v))
-            if v.encoding() || (i == Input::FramingZoom && v.inspecting()))
+            if v.encoding())
     {
         s.panels
             .ring

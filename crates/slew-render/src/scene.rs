@@ -25,7 +25,7 @@ pub struct SceneSink {
     text: RefCell<TextSystem>,
     rasters: RefCell<RasterCache>,
     pub(crate) ops: RefCell<Vec<DrawOp>>,
-    cache: RefCell<CircuitCache>,
+    pub(crate) cache: RefCell<CircuitCache>,
     hover: RefCell<HoverIndex>,
 }
 
@@ -45,6 +45,18 @@ impl SceneSink {
             cache: RefCell::default(),
             hover: RefCell::default(),
         }
+    }
+
+    /// Keep label geometry even when a magnified screenshot needs a smaller
+    /// raster to stay within glyph and mask limits.
+    pub fn for_screenshot(scale: f32, fonts: Fonts) -> Self {
+        let mut sink = Self::with_fonts(scale, fonts);
+        sink.text.get_mut().scale_large_labels = true;
+        sink
+    }
+
+    pub(crate) fn validate_label(&self, op: &TextOp) -> Result<f32, &'static str> {
+        self.text.borrow().validate(op, self.scale())
     }
 
     pub fn reset_scene(&self) {

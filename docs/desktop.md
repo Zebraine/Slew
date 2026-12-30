@@ -129,13 +129,14 @@ Press **F12** or click **FPS** in the status bar to show or hide the overlay. A 
 
 ## Exporting PNG images
 
-Choose the output resolution before adjusting the frame. The preview and saved PNG use the same captured image.
+Choose **File → Export Image…** in the circuit or appearance editor. The preview starts at the current view and canvas pixel size. On narrow windows, switch between **Preview** and **Options**.
 
-1. Choose **File → Export Image…** in the circuit or appearance editor. The image starts at the canvas’s physical pixel dimensions and captures the displayed view, colors, selection, grid, origin and simulation tick. The simulator keeps running. Choose **Refresh** to capture a newer tick or **Off** to omit live state.
-2. Enter a width or height in pixels, or choose a preset. **Lock aspect ratio** keeps the ratio fixed across repeated edits. A change in aspect ratio reveals more of the circuit to contain the original region. The limits are 32,768 px per side and 33,554,432 pixels total. **Use largest safe size** reduces an oversized draft proportionally.
-3. Drag with the left or middle button to pan. Scroll or pinch over the image to zoom, or enter a framing zoom from 0.01% to 6,400%. **Fit all** can zoom out further. **Match view** restores the original region and zoom. With the preview focused, use arrows to pan, **+** and **−** to zoom (hold **Shift** for larger steps), and **F** to fit.
-4. Choose **Full** detail to include small labels and contacts. **Clean output** hides selection, focus and appearance guides. The checkerboard behind a transparent image appears only in the preview. **Inspect 1:1** displays one file pixel per device pixel. Pan to inspect and press **Esc** to leave inspection. Framing and inspection leave the file dimensions unchanged.
-5. Wait for **Ready**, then choose **Export…** to save the previewed PNG. Cancelling the picker or replacement confirmation returns to the draft. On a narrow window, switch between **Preview** and **Options**.
+1. Drag with the left or middle button to pan. Scroll or pinch to zoom around the pointer, or type a percentage from 0.01% to 1000%. **Fit all** centers the artwork and can zoom out further for large circuits. **Match view** restores the original view. With the preview focused, use the arrow keys to pan, **+** and **−** to zoom, **Shift** for larger steps and **F** to fit.
+2. Enter the width and height in pixels or choose **1280 × 720**, **1920 × 1080**, **2560 × 1440** or **3840 × 2160**. **Lock aspect ratio** adjusts the other dimension as you type. Changing the ratio reveals more of the circuit to keep the framed region in view. The limits are 32,768 px per side and 33,554,432 pixels total. **Use largest safe size** reduces an oversized image proportionally.
+3. Choose **Canvas** or **Transparent** and set **Show grid**. The grid starts with the workbench setting. The thin border marks the crop. The border and transparency checkerboard appear only in the preview.
+4. Choose **Export…** to freeze the displayed circuit and its simulation state. Slew prepares the PNG in the background, then opens the file picker. Cancelling the picker or replacement confirmation returns to the same framing and resolution.
+
+The GPU preview follows the simulation as it runs. Images use the canvas colors, detail level and origin setting, and omit selection, focus, hover and editing guides. Grid dots stay visible at preview size. The saved PNG renders at the requested resolution, so dot size and fine text edges can differ slightly.
 
 ## Platform notes
 
