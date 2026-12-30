@@ -1,6 +1,10 @@
 //! Geometry of one definition, before bit-level splitter aliases.
+mod quality;
 use super::*;
 use crate::Wire;
+pub use quality::{
+    CircuitQuality, NetQuality, QualityCounts, QualitySample, QualitySummary, Ratio,
+};
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::ops::Bound::Excluded;
@@ -15,6 +19,8 @@ pub struct NetMetrics {
     pub span: u64,
     pub wire_length: u64,
     pub crossings: usize,
+    #[serde(flatten)]
+    pub quality: Option<NetQuality>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -31,6 +37,8 @@ pub struct CircuitMetrics {
     pub bounds: Option<[[i32; 2]; 2]>,
     pub top_longest_nets: Vec<NetMetrics>,
     pub layout: LayoutDiagnostics,
+    #[serde(flatten)]
+    pub quality: Option<CircuitQuality>,
 }
 
 pub(super) fn length(a: Point, b: Point) -> u64 {
@@ -122,16 +130,27 @@ impl Circuit {
 
     /// Include even isolated contacts when requesting the complete net ranking.
     pub fn ranked_metrics(&self, all: bool, by_wire_length: bool) -> CircuitMetrics {
-        self.measure(all, by_wire_length, false)
+        self.measure(all, by_wire_length, false, false)
+    }
+
+    /// Complete net ranking and pre-pagination routing statistics.
+    pub fn quality_metrics(&self, by_wire_length: bool) -> CircuitMetrics {
+        self.measure(true, by_wire_length, false, true)
     }
 
     /// Compact physical measurements for post-route validation, indexed by local net.
     /// Exclude unrelated layout diagnostics and cap crossing witnesses per net.
     pub fn route_measurements(&self) -> CircuitMetrics {
-        self.measure(true, false, true)
+        self.measure(true, false, true, true)
     }
 
-    fn measure(&self, all: bool, by_wire_length: bool, compact: bool) -> CircuitMetrics {
+    fn measure(
+        &self,
+        all: bool,
+        by_wire_length: bool,
+        compact: bool,
+        quality: bool,
+    ) -> CircuitMetrics {
         let topology = self.connectivity();
         let layout = Layout::new(self, &topology);
         let mut nets: Vec<_> = (0..topology.net_count)
@@ -207,6 +226,9 @@ impl Circuit {
             }
             result.max_net_span = result.max_net_span.max(net.span);
             result.multi_endpoint_nets += usize::from(net.fanout >= 2);
+        }
+        if quality {
+            result.quality = Some(layout.measure_quality(&mut nets));
         }
         if compact {
             result.top_longest_nets = nets;

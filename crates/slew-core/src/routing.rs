@@ -21,7 +21,10 @@ pub use diagnostics::{
     DanglingWireEnd, LayoutDiagnostics, UnconnectedPort, WireBodyCollision,
 };
 pub use guide::{RouteCorner, RouteGuide, RouteMode, RouteTrunk, RouteWaypoint, verify_taps};
-pub use metrics::{CircuitMetrics, NetMetrics};
+pub use metrics::{
+    CircuitMetrics, CircuitQuality, NetMetrics, NetQuality, QualityCounts, QualitySample,
+    QualitySummary, Ratio,
+};
 
 #[cfg(test)]
 mod tests;
