@@ -3,11 +3,7 @@ use slew_core::{Component, Point, plugin::api::interaction::Key};
 use slew_plugin::Plugin;
 
 fn setup() -> (Engine, Context, Box<PluginInputTarget>, Id) {
-    let plugin = Plugin::load(include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../plugins/input/input.wasm"
-    )))
-    .unwrap();
+    let plugin = Plugin::load(slew_plugin_fixtures::keyboard()).unwrap();
     let definition = plugin.manifest().components().remove(0);
     let binding = plugin.library().interaction.keyboards.remove(0);
     let mut plugins = Registry::default();

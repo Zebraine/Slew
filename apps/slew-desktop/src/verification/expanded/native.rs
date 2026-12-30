@@ -538,10 +538,7 @@ fn project_removal_guards_keyboard_and_restores_native_and_wasm_libraries() {
     let bytes = slew_file::serialize_native(&source).unwrap();
     fs::write(&file, &bytes).unwrap();
     let plugin = root.join("tools.wasm");
-    let wasm = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../plugins/input/input.wasm"
-    ));
+    let wasm = slew_plugin_fixtures::keyboard();
     fs::write(&plugin, wasm).unwrap();
     let mut w = TestWindow::with_state(State::new(None, None));
     w.until(|s| !s.session.loading());
@@ -757,10 +754,7 @@ fn managed_store_deletion_guards_both_tabs_and_permanent_confirmation() {
         ] {
             fs::write(file, &bytes).unwrap();
         }
-        let wasm = include_bytes!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../plugins/input/input.wasm"
-        ));
+        let wasm = slew_plugin_fixtures::keyboard();
         fs::write(&module, wasm).unwrap();
 
         let mut m = slew_app::WorkspaceState::default();
@@ -854,14 +848,23 @@ fn managed_store_deletion_guards_both_tabs_and_permanent_confirmation() {
             } else {
                 w.click(how);
             }
-            w.until(|s| !s.session.loading());
+            // Completing the scan schedules focus restoration for the next
+            // Rune poll, after the replacement list has registered its rows.
+            w.until(|s| !s.session.loading() && !s.shell.library_focus);
             assert!(matches!(&w.rt.state.panels.host, Some(H::Libraries(m))
                 if m.list_key()==Some("browseList") && m.query()=="Parts.lrs"
                 && m.match_count()==usize::from(how!="confirmDelete")));
             assert_eq!(parts.exists(), how != "confirmDelete");
             assert_eq!(w.rt.state.m.project(), &before);
             if how != "confirmDelete" {
-                w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("deleteFromStore")));
+                w.rt.update(|s, tx| {
+                    assert_eq!(
+                        tx.focused(),
+                        Some("deleteFromStore"),
+                        "{language:?} {how} {:?}",
+                        s.panels.ring.target()
+                    )
+                });
             }
         }
         w.click("projectLibraries");

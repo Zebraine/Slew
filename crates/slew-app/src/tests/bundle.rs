@@ -18,18 +18,17 @@ use slew_plugin::{
     store::{resolve_bundled_wasm, validate_bundled_wasm},
 };
 use slew_plugin_api::interaction::{InputEvent, Key};
+use slew_plugin_fixtures::keyboard as keyboard_module;
 use slew_sim::ProjectSimulator;
 use std::fs;
-
-const INPUT: &[u8] = include_bytes!("../../../../plugins/input/input.wasm");
 
 fn validate(project: &Project, m: &BundledWasm) -> Result<(), String> {
     validate_bundled_wasm(m.tools(project), &m.plugin, &m.version, &m.bytes)
 }
 
 fn upstream(dir: &Temp) -> Project {
-    fs::write(dir.path("input.wasm"), INPUT).unwrap();
-    let tool = Plugin::load(INPUT)
+    fs::write(dir.path("input.wasm"), keyboard_module()).unwrap();
+    let tool = Plugin::load(keyboard_module())
         .unwrap()
         .manifest()
         .components()
@@ -97,7 +96,7 @@ fn vendored_wasm_reopens_and_drives_the_parent_in_both_bundle_modes() {
     assert_eq!(serialize_native(&project).unwrap(), original);
     assert_eq!(summary.project_version, 2);
     assert_eq!(summary.circuits.count, 2);
-    assert_eq!(summary.wasm_modules[0].sha256, sha256(INPUT));
+    assert_eq!(summary.wasm_modules[0].sha256, sha256(keyboard_module()));
     assert_eq!(
         summary.circuit_libraries[0].sha256,
         project.circuit_libraries[0].content_sha256
@@ -240,7 +239,7 @@ fn missing_mismatched_or_invalid_wasm_cannot_be_transferred() {
     fs::remove_file(dir.path("input.wasm")).unwrap();
     assert!(export(&project).unwrap_err().0.contains("Cannot bundle"));
     let destination = dir.path("untouched");
-    for wasm in [INPUT, b"\0asm\x01\0\0\0"] {
+    for wasm in [keyboard_module(), b"\0asm\x01\0\0\0"] {
         // Emulate an untrusted producer with a correct digest but the wrong
         // saved definition or no ABI entry point.
         let (bad, _) = export_bundle(&project, options(), &paths, |_, _, _| {

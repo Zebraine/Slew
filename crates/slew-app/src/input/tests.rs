@@ -74,8 +74,7 @@ fn portable_keys_include_navigation_function_and_punctuation() {
 
 #[test]
 fn wasm_held_keys_and_release_all_follow_focus_and_ignore_repeats() {
-    let plugin =
-        slew_plugin::Plugin::load(include_bytes!("../../../../plugins/input/input.wasm")).unwrap();
+    let plugin = slew_plugin::Plugin::load(slew_plugin_fixtures::keyboard()).unwrap();
     let mut m = WorkspaceState::default();
     let c = plugin.manifest().components().remove(0);
     let id = m
@@ -395,8 +394,7 @@ fn modal_text_popup_ime_and_plugin_keyboard_gate_global_shortcuts() {
     m.set_blocked(true);
     assert!(!m.key(down, false));
     m.set_blocked(false);
-    let plugin =
-        slew_plugin::Plugin::load(include_bytes!("../../../../plugins/input/input.wasm")).unwrap();
+    let plugin = slew_plugin::Plugin::load(slew_plugin_fixtures::keyboard()).unwrap();
     let id = m
         .editor
         .session

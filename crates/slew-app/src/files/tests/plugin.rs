@@ -105,17 +105,21 @@ fn browse_cancel_keeps_resolution_and_new_clears_old_catalogue() {
 #[test]
 fn reopening_a_project_checks_the_module_at_its_recorded_path() {
     let temp = Temp::new();
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let project = temp.path("examples/cli/register-file.lrs");
-    let source = temp.path("plugins/course/course.wasm");
+    let (mut document, wasm) = fixture("test.reopen", 1);
+    document.plugin_sources[0].path = "../../modules/logic.wasm".into();
+    slew_file::native::IdentityAssignments::default()
+        .complete(&mut document)
+        .unwrap();
+    let project = temp.path("examples/cli/project.lrs");
+    let source = temp.path("modules/logic.wasm");
     fs::create_dir_all(project.parent().unwrap()).unwrap();
     fs::create_dir_all(source.parent().unwrap()).unwrap();
-    let original = fs::read(root.join("examples/cli/register-file.lrs")).unwrap();
+    let original = slew_file::serialize_native(&document).unwrap();
     fs::write(&project, &original).unwrap();
 
     let mut h = super::Harness::default();
     h.files = Files::for_desktop(Some(h.config_dir.path("recovery")), &mut h.ws);
-    fs::copy(root.join("plugins/course/course.wasm"), &source).unwrap();
+    fs::write(&source, wasm).unwrap();
     assert!(h.files.load(&project, &mut h.ws, &mut h.sim));
     assert!(!h.files.busy());
     assert_eq!(h.files.plugins.manifests().next().unwrap().abi, 5);

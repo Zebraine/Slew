@@ -38,6 +38,7 @@ rune = { git = "https://github.com/anomalyco/rune.git", rev = "5cd6a1aea5cf4aabc
 rune-host = { git = "https://github.com/anomalyco/rune.git", rev = "5cd6a1aea5cf4aabc5ffedd46853a6fdda01ea62", default-features = false }
 
 [dev-dependencies]
+slew-plugin-fixtures.workspace = true
 slew-app = { workspace = true, features = ["test-support"] }
 rune = { git = "https://github.com/anomalyco/rune.git", rev = "5cd6a1aea5cf4aabc5ffedd46853a6fdda01ea62", default-features = false, features = ["headless"] }
 # Tests read accessibility JSON. Enabling host JSON as a dev dependency

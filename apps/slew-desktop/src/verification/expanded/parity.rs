@@ -663,7 +663,9 @@ fn picker_modes_keep_navigation_listing_and_footer_visible_at_maximum_scale() {
 
 #[test]
 fn plugin_import_picker_uses_the_shared_chooser() {
-    let mut w = TestWindow::open(example(0).with_file_name("register-file.lrs"));
+    let dir = slew_plugin_fixtures::ModuleDir::create();
+    let project = register_project(&dir, "registers.wasm");
+    let mut w = TestWindow::open(dir.write("register-file.lrs", &project));
     let component =
         w.rt.state
             .m

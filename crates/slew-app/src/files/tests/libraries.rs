@@ -457,10 +457,7 @@ fn plugin_dictionary_and_manifest_names_are_searchable_on_both_tabs() {
     let mut h = Harness::default();
     let dir = h.ws.library_paths().user_dir.unwrap();
     fs::create_dir(&dir).unwrap();
-    let bytes = include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../plugins/input/input.wasm"
-    ));
+    let bytes = slew_plugin_fixtures::keyboard();
     fs::write(dir.join("input.wasm"), bytes).unwrap();
     h.file(FileAction::ManageLibraries);
     h.library_op(Op::Browse);

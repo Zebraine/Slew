@@ -840,23 +840,36 @@ fn runtime_inspector_and_ram() {
     w.close()
 }
 
+fn register_project(dir: &slew_plugin_fixtures::ModuleDir, location: &str) -> Vec<u8> {
+    let bytes = slew_plugin_fixtures::registers();
+    dir.write("registers.wasm", bytes);
+    let guest = slew_plugin::Plugin::load(bytes).unwrap();
+    let tool = guest.manifest().components().remove(0);
+    let mut project = Project::default();
+    project
+        .plugin_sources
+        .push(slew_core::plugin::PluginSource {
+            plugin: tool.plugin.clone(),
+            version: tool.version.clone(),
+            path: location.into(),
+            fallback: String::new(),
+        });
+    let mut component = Component::from_plugin(tool, Point::ZERO);
+    component.label = "Register File".into();
+    project.main_circuit_mut().circuit.add_component(component);
+    slew_file::native::IdentityAssignments::default()
+        .complete(&mut project)
+        .unwrap();
+    slew_file::serialize_native(&project).unwrap()
+}
+
 #[test]
 fn relink_native_plugin() {
     let mut w = TestWindow::new(0);
-    let original = example(1);
-    let mut project = slew_file::parse_native(&fs::read(&original).unwrap()).unwrap();
-    let src = &mut project.plugin_sources[0];
-    let module = original
-        .parent()
-        .unwrap()
-        .join(&src.path)
-        .canonicalize()
-        .unwrap();
-    src.path = "missing-course.wasm".into();
-    src.fallback.clear();
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/relink.lrs");
-    let bytes = slew_file::serialize_native(&project).unwrap();
-    fs::write(&path, &bytes).unwrap();
+    let dir = slew_plugin_fixtures::ModuleDir::create();
+    let bytes = register_project(&dir, "missing-course.wasm");
+    let module = dir.path("registers.wasm");
+    let path = dir.write("relink.lrs", &bytes);
     w.act(A::File(F::Open));
     w.picker_ready();
     w.rt.update(|s, _| s.answer(R::Pick(path.clone())));

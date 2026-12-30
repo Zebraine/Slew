@@ -49,11 +49,7 @@ fn level_triggered_register_file_stays_compiled_across_edits() {
     let mut context = engine.context.clone().unwrap();
     context.language = Language::SimplifiedChinese;
     engine.command(Command::Configure(context.clone()));
-    let module = slew_plugin::Plugin::load(include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../plugins/course/course.wasm"
-    )))
-    .unwrap();
+    let module = slew_plugin::Plugin::load(slew_plugin_fixtures::registers()).unwrap();
     let mut definition = module
         .manifest()
         .components()

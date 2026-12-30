@@ -351,15 +351,13 @@ fn plugin_text_captures_shortcuts_and_yields_to_other_controls() {
     let mut w = TestWindow::with_state(State::new(None, None));
     w.until(|s| !s.session.loading() && !s.m.editor.simulation.view.awaiting_snapshot);
     w.act(Action::File(slew_editor::FileAction::LoadPlugin));
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../plugins/input/input.wasm")
-        .canonicalize()
-        .unwrap();
+    let dir = slew_plugin_fixtures::ModuleDir::create();
+    let path = dir.write("input.wasm", slew_plugin_fixtures::keyboard());
     w.rt.update(|s, _| s.answer(slew_app::dialogs::Response::Pick(path)));
     w.until(|s| !s.session.loading() && s.panels.host.is_none());
     let m: &mut WorkspaceState = &mut w.rt.state.m;
     let library = m.libraries.last_mut().unwrap();
-    // Exercise the host's text binding using the bundled keyboard fixture.
+    // Exercise the host's text binding using the synthetic keyboard.
     let binding = &mut library.interaction.keyboards[0];
     binding.keys.clear();
     binding.text = true;
