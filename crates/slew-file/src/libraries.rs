@@ -8,7 +8,9 @@ mod tests;
 
 use crate::{Error, MAX_BYTES, Result, format::relative, parse_native};
 pub use digest::sha256;
-pub use install::{InstallError, InstalledLibrary, install_library_file};
+pub use install::{
+    InstallError, InstalledLibrary, install_library_file, install_wasm_bytes, valid_wasm_filename,
+};
 pub use slew_core::plugin::api::host::{LibraryFile, LibraryTier, WasmSearch, WasmSource};
 use slew_core::{AgentIdKind, CircuitLibrarySource, InterfacePort, Project, plugin::PluginSource};
 use std::{

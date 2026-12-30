@@ -157,6 +157,35 @@ fn discovery_limits_depth_count_and_links() {
 }
 
 #[test]
+fn module_publication_cleans_staging_and_refuses_late_conflicts() {
+    let tmp = Temp::new();
+    let root = &tmp.0;
+    let path = root.join("test.wasm");
+    let staged = || {
+        fs::read_dir(root)
+            .unwrap()
+            .any(|f| extension(&f.unwrap().path(), "tmp"))
+    };
+    let install = |cancel: &dyn Fn() -> bool| {
+        install_wasm_bytes(root, "test.wasm", b"verified", |_| false, cancel)
+    };
+    assert!(matches!(
+        install(&staged),
+        Err(InstallError::Store(StoreError::Cancelled))
+    ));
+    assert!(!path.exists() && !staged());
+    let result = install(&|| {
+        if staged() {
+            fs::write(&path, b"competitor").unwrap();
+        }
+        false
+    });
+    assert!(matches!(result, Err(InstallError::Conflict(_))));
+    assert_eq!(fs::read(&path).unwrap(), b"competitor");
+    assert!(!staged());
+}
+
+#[test]
 fn install_validates_before_publish_and_rebase_preserves_original() {
     let tmp = Temp::new();
     let path = tmp.0.join("logic.lrs");
