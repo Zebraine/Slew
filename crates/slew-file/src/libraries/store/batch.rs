@@ -31,6 +31,7 @@ impl ManagedStore {
         }
         let mut names = std::collections::BTreeSet::new();
         let mut plugins = std::collections::BTreeSet::new();
+        let mut modules = vec![];
         for (path, bytes) in &batch.writes {
             let name = path
                 .file_name()
@@ -64,26 +65,28 @@ impl ManagedStore {
                 if !plugins.insert(id.clone()) {
                     return Err(InstallError::Conflict(path.clone()));
                 }
-                if exists {
-                    install::check_conflicts(
-                        &self.root,
-                        name,
-                        &batch.deletions,
-                        |other| identify(other).as_ref() == Some(&id),
-                        || false,
-                    )?;
-                }
+                modules.push(name);
             }
+        }
+        if exists && !modules.is_empty() {
+            install::check_conflicts(
+                &self.root,
+                &modules,
+                &batch.deletions,
+                |other| identify(other).is_some_and(|id| plugins.contains(&id)),
+                || false,
+            )?;
         }
         Ok(())
     }
 
-    pub fn publish_batch(
-        &self,
-        batch: &StoreBatch,
+    /// Lock only after preflight. Hosts keep this lease while checking
+    /// active dependencies again against the store they will publish to.
+    pub fn prepare_batch<'a>(
+        &'a self,
+        batch: &'a StoreBatch,
         identify: impl Fn(&[u8]) -> Option<PluginId>,
-        cancelled: impl Fn() -> bool,
-    ) -> InstallResult<StorePublication> {
+    ) -> InstallResult<BatchWriter<'a>> {
         if batch.deletions.is_empty() {
             fs::create_dir_all(&self.root)?;
         } else {
@@ -93,6 +96,27 @@ impl ManagedStore {
         }
         let writer = StoreWriter::acquire(&self.root).map_err(InstallError::Store)?;
         self.check_batch(batch, identify)?;
+        Ok(BatchWriter {
+            store: self,
+            batch,
+            writer,
+        })
+    }
+}
+
+pub struct BatchWriter<'a> {
+    store: &'a ManagedStore,
+    batch: &'a StoreBatch,
+    writer: StoreWriter,
+}
+
+impl BatchWriter<'_> {
+    pub fn publish(self, cancelled: impl Fn() -> bool) -> InstallResult<StorePublication> {
+        let Self {
+            store,
+            batch,
+            writer,
+        } = self;
         let mut publication = StorePublication {
             _writer: writer,
             staging: None,
@@ -105,12 +129,12 @@ impl ManagedStore {
                     return Err(InstallError::Store(StoreError::Cancelled));
                 }
                 publication
-                    .stage(self, entry)
+                    .stage(store, entry)
                     .map_err(InstallError::Store)?;
             }
             for (path, bytes) in &batch.writes {
                 publication.check_directory().map_err(InstallError::Store)?;
-                let added = install::publish(&self.root, path.clone(), bytes, false, &cancelled)?;
+                let added = install::publish(&store.root, path.clone(), bytes, false, &cancelled)?;
                 if added.changed {
                     publication.added.push((path.clone(), added.sha256));
                 }

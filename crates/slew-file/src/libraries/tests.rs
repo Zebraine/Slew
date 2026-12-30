@@ -256,18 +256,27 @@ mod managed {
         }
         store.check_batch(&batch, |_| None).unwrap();
         assert!(!root.join(".slew-store.lock").exists());
-        let publication = store.publish_batch(&batch, |_| None, || false).unwrap();
+        let publication = store
+            .prepare_batch(&batch, |_| None)
+            .unwrap()
+            .publish(|| false)
+            .unwrap();
         assert!(matches!(StoreWriter::acquire(&root), Err(StoreError::Busy)));
         assert_eq!(fs::read(&a).unwrap(), library(3));
         assert!(!b.exists() && c.exists());
         drop(publication);
-        let interrupted = store.publish_batch(&batch, |_| None, || a.exists() && !b.exists());
+        let interrupted = store
+            .prepare_batch(&batch, |_| None)
+            .unwrap()
+            .publish(|| a.exists() && !b.exists());
         assert!(interrupted.is_err());
         assert_eq!(fs::read(&a).unwrap(), library(1));
         assert_eq!(fs::read(&b).unwrap(), library(2));
         assert!(!c.exists());
         store
-            .publish_batch(&batch, |_| None, || false)
+            .prepare_batch(&batch, |_| None)
+            .unwrap()
+            .publish(|| false)
             .unwrap()
             .commit();
         assert_eq!(fs::read(&a).unwrap(), library(3));

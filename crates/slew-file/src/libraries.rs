@@ -3,7 +3,8 @@ mod digest;
 mod install;
 pub(crate) mod store;
 pub use store::{
-    Deletion, ManagedStore, StoreBatch, StoreEntry, StoreError, StorePublication, StoreWriter,
+    BatchWriter, Deletion, ManagedStore, StoreBatch, StoreEntry, StoreError, StorePublication,
+    StoreWriter,
 };
 #[cfg(test)]
 mod tests;

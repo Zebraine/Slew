@@ -104,7 +104,7 @@ pub fn install_wasm_bytes(
     fs::create_dir_all(user_dir)?;
     let _writer = super::StoreWriter::acquire(user_dir).map_err(InstallError::Store)?;
     let path = user_dir.join(filename);
-    check_conflicts(user_dir, filename, &[], &mut same_identity, &cancelled)?;
+    check_conflicts(user_dir, &[filename], &[], &mut same_identity, &cancelled)?;
     publish(user_dir, path, bytes, false, cancelled)
 }
 
@@ -178,18 +178,20 @@ pub(super) fn publish(
 
 pub(super) fn check_conflicts(
     user_dir: &Path,
-    filename: &str,
+    filenames: &[&str],
     deleted: &[super::StoreEntry],
     mut same_identity: impl FnMut(&[u8]) -> bool,
     cancelled: impl Fn() -> bool,
 ) -> Result<(), InstallError> {
     const MAX_WASM: usize = 4 * 1024 * 1024;
-    let path = user_dir.join(filename);
     // Cover the same two subdirectory levels as discovery. A writer must
     // refuse an incomplete scan rather than silently missing an identity.
     let mut dirs = vec![(user_dir.to_owned(), 0)];
     let mut entries = 0;
-    let mut modules = 0;
+    let mut modules = filenames.len();
+    if modules > super::MAX_LIBRARY_FILES {
+        return Err(InstallError::Invalid("Too many installed modules.".into()));
+    }
     while let Some((dir, depth)) = dirs.pop() {
         for item in fs::read_dir(dir)? {
             check_cancelled(&cancelled)?;
@@ -200,15 +202,21 @@ pub(super) fn check_conflicts(
                 ));
             }
             let other = item?.path();
-            if other == path || deleted.iter().any(|e| e.path() == other) {
+            if deleted.iter().any(|e| e.path() == other) {
                 continue;
             }
             if depth == 0
-                && other
-                    .file_name()
-                    .is_some_and(|n| n.eq_ignore_ascii_case(filename))
+                && let Some(name) = other.file_name()
             {
-                return Err(InstallError::Conflict(other));
+                if filenames.iter().any(|&filename| name == filename) {
+                    continue;
+                }
+                if filenames
+                    .iter()
+                    .any(|&filename| name.eq_ignore_ascii_case(filename))
+                {
+                    return Err(InstallError::Conflict(other));
+                }
             }
             let meta = other.symlink_metadata()?;
             if super::store::link(&meta) {
@@ -218,7 +226,7 @@ pub(super) fn check_conflicts(
                 dirs.push((other, depth + 1));
             } else if meta.is_file() && extension(&other, "wasm") {
                 modules += 1;
-                if modules >= super::MAX_LIBRARY_FILES {
+                if modules > super::MAX_LIBRARY_FILES {
                     return Err(InstallError::Invalid("Too many installed modules.".into()));
                 }
                 if meta.len() <= MAX_WASM as u64 && same_identity(&read(&other, MAX_WASM)?) {
