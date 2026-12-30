@@ -46,10 +46,26 @@ pub(crate) fn segment_distance(a: Vec2F, b: Vec2F, point: Vec2F) -> f32 {
     (point - (a + segment * t)).length()
 }
 /// Shaft and open arrow wings in world coordinates, shared by drawing and picking.
-pub(crate) fn callout_segments(c: &Component) -> Vec<[Vec2F; 2]> {
+pub(crate) fn callout_segments(c: &Component, badge: Option<RectF>) -> Vec<[Vec2F; 2]> {
     use slew_core::{CalloutArrow, CalloutElbow};
-    let tail = pos(c.position).to_vec();
     let head = pos(c.callout.head(c.position)).to_vec();
+    // The document anchor and drag handle stay fixed even when the leader moves.
+    let tail = badge
+        .and_then(|r| {
+            [
+                r.left_bottom(),
+                r.right_bottom(),
+                r.left_top(),
+                r.right_top(),
+            ]
+            .into_iter()
+            .map(PointF::to_vec)
+            .min_by(|a, b| (*a - head).length_sq().total_cmp(&(*b - head).length_sq()))
+        })
+        .unwrap_or_else(|| pos(c.position).to_vec());
+    if tail == head {
+        return Vec::new();
+    }
     let bend = match c.callout.elbow {
         CalloutElbow::Hv => Vec2F::new(head.x, tail.y),
         CalloutElbow::Vh => Vec2F::new(tail.x, head.y),

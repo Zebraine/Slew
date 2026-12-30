@@ -465,6 +465,10 @@ fn native_png_renders_live_devices_and_annotation_ink_without_editor_overlays() 
     callout.callout.dy = -50;
     callout.callout.elbow = CalloutElbow::Hv;
     callout.callout.arrow = CalloutArrow::Both;
+    let badge = SceneSink::new(1.)
+        .measure_static_labels(&callout, &mut Default::default())
+        .unwrap()[0]
+        .bounds;
     c.add_component(callout);
     let mut v = SimulationView::default();
     v.reset_pulse_remaining.insert(pulse, 1);
@@ -509,11 +513,16 @@ fn native_png_renders_live_devices_and_annotation_ink_without_editor_overlays() 
         assert_eq!(live[(55 + 40 * i, 143)] == red, i % 2 != 0);
     }
     let blue = image::Rgba([23, 88, 203, 255]);
-    for xy in [(100, 220), (200, 200), (40, 203)] {
+    // The horizontal leg leaves the top-right corner and the vertical leg ends at the tip.
+    let top = badge.top().floor() as u32;
+    for xy in [(160, top), (200, (170 + top) / 2), (40, 203)] {
         assert_eq!(live[xy], blue, "{xy:?}");
     }
     let background = live[(0, 0)];
-    assert_ne!(live[(38, 224)], background);
+    let wing = badge.right().round() as u32 + 7;
+    assert!((top + 3..=top + 5).any(|y| live[(wing, y)] != background));
+    assert_eq!(live[(100, 220)], background);
+    assert_eq!(live[(200, 210)], background);
     assert_ne!(live[(204, 178)], background);
     assert_eq!(live[(140, 180)], background);
     for center in [40, 110] {

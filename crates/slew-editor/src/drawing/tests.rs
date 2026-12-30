@@ -1265,6 +1265,32 @@ fn native_displays_project_all_digits_dots_and_ordered_bar_cells() {
 }
 
 #[test]
+fn callout_without_visible_badge_uses_document_anchor() {
+    let sink = RecordingCanvasSink::default();
+    for label in ["", "Compact"] {
+        let mut e: Editor = Editor::default();
+        let mut c = Component::new(Kind::Callout, Point::new(100, 100));
+        c.callout.dx = 100;
+        c.callout.dy = -100;
+        c.label = label.into();
+        let id = e.session.circuit.add_component(c);
+        let mut canvas = viewport();
+        canvas.camera.zoom = if label.is_empty() { 1. } else { 0.1 };
+        let p = painter(&sink).with_policy(
+            RenderPolicy::matched(&crate::Settings::default(), 1.),
+            canvas.camera.zoom,
+        );
+        editor_circuit(&p, &canvas, &e, &mut CircuitCache::default());
+        let ops = sink.take();
+        assert!(
+            matches!(ops[0],DrawOp::Line{points,..} if points[0] == canvas.screen(Point::new(100,100)))
+        );
+        assert!(!ops.iter().any(|op| matches!(op, DrawOp::Rect { .. })));
+        assert_eq!(e.hit(vec2(150., 50.), 1.), Some(id));
+    }
+}
+
+#[test]
 fn pulse_and_breakpoint_bodies_follow_snapshots_and_callout_ghost_follows_drag() {
     let sink = RecordingCanvasSink::default();
     let p = painter(&sink);
@@ -1302,6 +1328,7 @@ fn pulse_and_breakpoint_bodies_follow_snapshots_and_callout_ghost_follows_drag()
         );
     }
     e.set_tool(Tool::Place(Kind::Callout));
+    e.template.label = "Source".into();
     e.template.callout.elbow = slew_core::CalloutElbow::Hv;
     e.template.callout.arrow = slew_core::CalloutArrow::Both;
     let input = CanvasInput {
@@ -1322,7 +1349,11 @@ fn pulse_and_breakpoint_bodies_follow_snapshots_and_callout_ghost_follows_drag()
             .count(),
         6
     );
+    let DrawOp::Rect { rect, .. } = ops[6] else {
+        panic!("missing ghost badge")
+    };
+    assert!(matches!(ops[0],DrawOp::Line{points,..} if points[0]==rect.right_bottom()));
     assert!(
-        matches!(ops[1],DrawOp::Line{points,..} if points==[PointF::new(250.,150.),PointF::new(250.,200.)])
+        matches!(ops[1],DrawOp::Line{points,..} if points==[PointF::new(250.,rect.bottom()),PointF::new(250.,200.)])
     );
 }

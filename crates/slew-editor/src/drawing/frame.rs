@@ -51,11 +51,20 @@ pub(super) fn badge_bounds(text: &TextOp, metrics: TextMetrics, zoom: f32) -> Re
         .expand(2. * zoom)
 }
 
+pub(super) fn world_badge(canvas: &Viewport, pill: RectF) -> RectF {
+    RectF::from_min_max(
+        canvas.world(pill.min).to_point(),
+        canvas.world(pill.max).to_point(),
+    )
+}
+
 pub(super) fn draw(p: &Painter, canvas: &Viewport, c: &Component, color: Rgba8) {
     let zoom = canvas.camera.zoom;
     let stroke = Stroke::new((2. * zoom).max(1.5 / p.pixels_per_point), color);
+    let badge = badge(p, canvas, c, color);
     if c.kind == Kind::Callout {
-        for points in crate::bounds::callout_segments(c) {
+        let pill = badge.as_ref().map(|(r, _)| world_badge(canvas, *r));
+        for points in crate::bounds::callout_segments(c, pill) {
             p.line_segment(points.map(|v| canvas.screen_vec(v)), stroke);
         }
     } else {
@@ -66,7 +75,7 @@ pub(super) fn draw(p: &Painter, canvas: &Viewport, c: &Component, color: Rgba8) 
             stroke,
         });
     }
-    if let Some((pill, text)) = badge(p, canvas, c, color) {
+    if let Some((pill, text)) = badge {
         p.rect_filled(pill, 2. * zoom, color);
         p.add(DrawOp::Text(text));
     }

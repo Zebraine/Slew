@@ -116,12 +116,8 @@ pub fn editor_circuit(
             let c = &session.circuit.components[i];
             if !c.label.is_empty() {
                 badges.bounds.entry(c.id).or_insert_with(|| {
-                    frame::badge(p, canvas, c, Rgba8::WHITE).map_or(RectF::EMPTY, |(r, _)| {
-                        RectF::from_min_max(
-                            canvas.world(r.min).to_point(),
-                            canvas.world(r.max).to_point(),
-                        )
-                    })
+                    frame::badge(p, canvas, c, Rgba8::WHITE)
+                        .map(|(r, _)| frame::world_badge(canvas, r))
                 });
             }
         }

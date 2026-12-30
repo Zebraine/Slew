@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 pub(crate) struct AnnotationBadges {
     pub revision: u64,
     pub view: (f32, f32, Option<f32>),
-    pub bounds: BTreeMap<Id, RectF>,
+    pub bounds: BTreeMap<Id, Option<RectF>>,
 }
 
 #[derive(Clone, Copy)]
@@ -144,7 +144,7 @@ impl<O: ProjectObserver> Editor<O> {
         if badges.revision == self.session.circuit_revision()
             && let Some(&r) = badges.bounds.get(&c.id)
         {
-            return Some(r);
+            return r;
         }
         c.label_bounds()
             .map(|(a, b)| RectF::from_min_max(bounds::pos(a), bounds::pos(b)))
@@ -152,8 +152,9 @@ impl<O: ProjectObserver> Editor<O> {
 
     pub(super) fn annotation_hit(&self, c: &Component, point: PointF, tolerance: f32) -> bool {
         if c.kind == Kind::Callout {
-            return self.annotation_badge(c).is_some_and(|b| b.contains(point))
-                || bounds::callout_segments(c).iter().any(|&[a, b]| {
+            let badge = self.annotation_badge(c);
+            return badge.is_some_and(|b| b.contains(point))
+                || bounds::callout_segments(c, badge).iter().any(|&[a, b]| {
                     bounds::segment_distance(a, b, point.to_vec()) <= tolerance.max(1.)
                 });
         }
@@ -166,8 +167,9 @@ impl<O: ProjectObserver> Editor<O> {
     pub(super) fn marquee_hits(&self, c: &Component, rect: RectF) -> bool {
         let r = bounds::bounds(c);
         if c.kind == Kind::Callout {
-            return self.annotation_badge(c).is_some_and(|b| b.intersects(rect))
-                || bounds::callout_segments(c).iter().any(|&[a, b]| {
+            let badge = self.annotation_badge(c);
+            return badge.is_some_and(|b| b.intersects(rect))
+                || bounds::callout_segments(c, badge).iter().any(|&[a, b]| {
                     // The box axes and the segment normal are the separating axes.
                     let normal = Vec2F::new(a.y - b.y, b.x - a.x);
                     rect.intersects(RectF::from_points(a.to_point(), b.to_point()))

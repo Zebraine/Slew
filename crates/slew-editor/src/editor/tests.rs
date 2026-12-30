@@ -896,7 +896,7 @@ fn callout_placement_pins_each_opposite_endpoint_and_undoes_once() {
 }
 
 #[test]
-fn callout_picking_tracks_leader_wings_and_badge_without_covering_the_interior() {
+fn unlabeled_callout_picking_tracks_leader_and_wings_without_covering_the_interior() {
     let p = Point::new;
     let mut e: Editor = Editor::default();
     let pin = e
@@ -906,7 +906,7 @@ fn callout_picking_tracks_leader_wings_and_badge_without_covering_the_interior()
     let mut c = Component::new(Kind::Callout, p(100, 100));
     c.callout.dx = 120;
     c.callout.dy = 120;
-    c.label = "Source".into();
+    c.label.clear();
     let id = e.session.circuit.add_component(c);
     e.sync_project();
     let mut index = HoverIndex::default();
@@ -919,7 +919,7 @@ fn callout_picking_tracks_leader_wings_and_badge_without_covering_the_interior()
         for (point, expected) in [
             (stroke, Some(id)),
             (wing, Some(id)),
-            (p(109, 92), Some(id)),
+            (p(109, 92), None),
             (p(180, 150), Some(pin)),
             (p(130, 180), None),
         ] {
@@ -930,6 +930,94 @@ fn callout_picking_tracks_leader_wings_and_badge_without_covering_the_interior()
         let blank = RectF::from_points(bounds::pos(p(120, 165)), bounds::pos(p(140, 180)));
         assert!(!e.marquee_hits(&e.session.circuit.components[1], blank));
     }
+}
+
+#[test]
+fn callout_ink_and_picking_follow_the_nearest_measured_corner() {
+    use crate::drawing::{CircuitCache, Painter, Viewport, editor_circuit};
+    use crate::scene::{DrawOp, RecordingCanvasSink};
+    use slew_core::CalloutElbow::{Hv, Straight, Vh};
+    let sink = RecordingCanvasSink::default();
+    let canvas = Viewport {
+        rect: RectF::from_min_size(PointF::ZERO, Vec2F::new(640., 480.)),
+        camera: Camera {
+            offset: Vec2F::ZERO,
+            zoom: 1.,
+        },
+    };
+    let p = Painter::new(
+        &sink,
+        canvas.rect,
+        1.,
+        crate::ResolvedTheme::from(&crate::Settings::default()),
+    );
+    let anchor = Point::new(260, 240);
+    for elbow in [Straight, Hv, Vh] {
+        for (dx, dy) in [(-180, -140), (180, -140), (-180, 140), (180, 140)] {
+            let mut e: Editor = Editor::default();
+            let mut c = Component::new(Kind::Callout, anchor);
+            c.label = "Source".into();
+            c.callout.elbow = elbow;
+            c.callout.dx = dx;
+            c.callout.dy = dy;
+            let head = canvas.screen(c.callout.head(anchor));
+            let id = e.session.circuit.add_component(c);
+            editor_circuit(&p, &canvas, &e, &mut CircuitCache::default());
+            let ops = sink.take();
+            let pill = ops
+                .iter()
+                .find_map(|op| match op {
+                    DrawOp::Rect { rect, .. } => Some(*rect),
+                    _ => None,
+                })
+                .unwrap();
+            let start = match (dx < 0, dy < 0) {
+                (true, true) => pill.left_top(),
+                (true, false) => pill.left_bottom(),
+                (false, true) => pill.right_top(),
+                (false, false) => pill.right_bottom(),
+            };
+            let first_leg = |a: PointF| match elbow {
+                Straight => head,
+                Hv => PointF::new(head.x, a.y),
+                Vh => PointF::new(a.x, head.y),
+            };
+            assert!(
+                matches!(ops[0], DrawOp::Line{points,..} if points == [start,first_leg(start)])
+            );
+            let c = e.session.circuit.component(id).unwrap();
+            let check = |pt: PointF, hit: bool| {
+                assert_eq!(e.hit(pt.to_vec(), 1.), hit.then_some(id));
+                assert_eq!(
+                    e.marquee_hits(c, RectF::from_center_size(pt, Vec2F::splat(0.5))),
+                    hit
+                );
+            };
+            check(pill.center(), true);
+            check(start.lerp(first_leg(start), 0.5), true);
+            if dx > 0 && dy < 0 {
+                let old = canvas.screen(anchor);
+                check(old.lerp(first_leg(old), 0.8), false);
+            }
+        }
+    }
+}
+
+#[test]
+fn callout_corner_ties_favor_left_bottom_and_coincident_tips_have_no_ink() {
+    let mut c = Component::new(Kind::Callout, Point::new(10, 40));
+    c.label = "Label".into();
+    c.callout.arrow = slew_core::CalloutArrow::Both;
+    c.callout.dx = 20;
+    c.callout.dy = -20;
+    let r = RectF::from_points(PointF::new(20., 10.), PointF::new(40., 30.));
+    assert_eq!(
+        bounds::callout_segments(&c, Some(r))[0][0],
+        r.left_bottom().to_vec()
+    );
+    c.callout.dx = 30;
+    c.callout.dy = -30;
+    assert!(bounds::callout_segments(&c, Some(r)).is_empty());
 }
 
 #[test]
