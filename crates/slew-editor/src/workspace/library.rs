@@ -79,7 +79,7 @@ pub fn groups() -> &'static [ToolGroup] {
             },
             ToolGroup {
                 key: "Base",
-                tools: vec![Kind::Text],
+                tools: vec![Kind::Text, Kind::Frame],
             },
         ]
     })

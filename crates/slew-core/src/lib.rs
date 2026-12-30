@@ -72,7 +72,9 @@ mod kind;
 
 pub use circuit::{Circuit, WireBranch, WireCut, WireNormalization};
 mod validation;
-pub use component::{Component, HorizontalAlign, LabelEstimate, PortRole, VerticalAlign};
+pub use component::{
+    Component, FrameOptions, HorizontalAlign, LabelEstimate, PortRole, VerticalAlign,
+};
 pub use geometry::{Facing, GRID, Point, Wire};
 pub use kind::Kind;
 pub use validation::ValidationContext;

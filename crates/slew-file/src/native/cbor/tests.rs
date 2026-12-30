@@ -1,4 +1,5 @@
 use super::*;
+use crate::native::VERSION_V2;
 use crate::native::binary::plugin_field;
 use serde::Serializer;
 use slew_core::CircuitVisibility;

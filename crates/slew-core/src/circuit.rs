@@ -204,6 +204,9 @@ impl Circuit {
         for c in &mut self.components {
             if ids.contains(&c.id) {
                 c.position = c.position + delta;
+                if c.kind == crate::Kind::Frame {
+                    c.position = c.frame.clamp_position(c.position);
+                }
             }
         }
         let map: BTreeMap<_, _> = old_ports

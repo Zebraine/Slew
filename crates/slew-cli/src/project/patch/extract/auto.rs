@@ -283,7 +283,7 @@ impl Eligibility {
                 "interface"
             } else if exclude {
                 "excluded"
-            } else if p.kind == Kind::Text {
+            } else if p.kind.is_annotation() {
                 "explicit_group_required"
             } else if impact(p.kind).is_none() || include {
                 eligible.insert(p.id);
@@ -315,7 +315,7 @@ pub(super) fn impact(kind: Kind) -> Option<&'static str> {
         | Kind::SevenSegment
         | Kind::RgbLed
         | Kind::DotMatrix => "display_in_child",
-        Kind::Text => "annotation_in_child",
+        Kind::Text | Kind::Frame => "annotation_in_child",
         Kind::Tunnel => "tunnel_scope_changed",
         Kind::Plugin => "plugin_ui_in_child",
         _ => return None,

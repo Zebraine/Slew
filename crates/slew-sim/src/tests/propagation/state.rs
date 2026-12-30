@@ -43,6 +43,8 @@ fn edits_preserve_valid_inputs_prune_deleted_state_and_initialize_new_widths() {
     assert!(!sim.synchronize(&circuit));
     circuit.add_component(Component::new(Kind::Text, Point::new(400, 200)));
     assert!(!sim.synchronize(&circuit));
+    circuit.add_component(Component::new(Kind::Frame, Point::ZERO));
+    assert!(!sim.synchronize(&circuit));
     assert_eq!(sim.steps(), steps);
     sim.settle().unwrap();
     assert_eq!(sim.input(inputs[0]).unwrap().number(), Some(1));

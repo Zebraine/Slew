@@ -553,10 +553,10 @@ fn binary_header_versions_keys_types_and_limits_are_checked_before_open() {
     assert!(parse_native(&vec![0; MAX_BYTES + 1]).is_err());
     assert!(parse_native(b"LRS\0\0").is_err());
     assert!(
-        parse_native(b"LRS\0\0\x03")
+        parse_native(b"LRS\0\0\x04")
             .unwrap_err()
             .0
-            .contains("version 3")
+            .contains("version 4")
     );
     // Allow deliberately ill-typed values in an otherwise valid envelope.
     use serde_json::json;
@@ -604,4 +604,83 @@ fn binary_header_versions_keys_types_and_limits_are_checked_before_open() {
             .0
             .contains(".lrs")
     );
+}
+
+#[test]
+fn frame_requires_v3_and_survives_with_or_without_libraries() {
+    use slew_core::{Component, FrameOptions, Kind};
+    for mut p in [Project::default(), snapshot_project()] {
+        let mut frame = Component::new(Kind::Frame, Point::new(-10, 200));
+        frame.label = "Data path 数据".into();
+        frame.frame = FrameOptions {
+            width: 310,
+            height: 900,
+            fill_alpha: 0,
+        };
+        frame.color = [99, 45, 180];
+        frame.font.size = 27;
+        frame.font.bold = true;
+        frame.font.italic = true;
+        let c = &mut p.main_circuit_mut().circuit;
+        c.agent_ids.circuit.get_or_insert(1);
+        let id = c.add_component(frame.clone());
+        frame.id = id;
+        c.agent_ids.items.insert(id, 100);
+        let bytes = serialize_native(&p).unwrap();
+        assert_eq!(&bytes[..6], b"LRS\0\0\x03");
+        let parsed = parse_native(&bytes).unwrap();
+        assert_eq!(
+            parsed.main_circuit().circuit.components.last(),
+            Some(&frame)
+        );
+        assert_eq!(serialize_native(&parsed).unwrap(), bytes);
+        assert!(
+            crate::ProjectFormat::Circ
+                .export(&p)
+                .unwrap_err()
+                .0
+                .contains("Frame")
+        );
+    }
+}
+
+#[test]
+fn frame_kind_and_properties_are_checked_independently() {
+    use slew_core::{Component, Kind};
+    let mut p = Project::default();
+    let c = &mut p.main_circuit_mut().circuit;
+    c.agent_ids.circuit = Some(1);
+    let id = c.add_component(Component::new(Kind::Frame, Point::ZERO));
+    c.agent_ids.items.insert(id, 2);
+    for version in 1..=3 {
+        for invalid in ["kind_only", "properties_only", "width", "height", "both"] {
+            let mut dto = Native::encode(&p).unwrap();
+            dto.version = version;
+            let d = &mut dto.circuits[0];
+            if version == 1 {
+                dto.circuit_libraries = None;
+                d.visibility = None;
+                d.library_origin = None;
+            }
+            let part = &mut d.components[0];
+            let mut value = serde_json::to_value(&*part).unwrap();
+            match invalid {
+                "kind_only" => {
+                    value["properties"].as_object_mut().unwrap().remove("frame");
+                }
+                "properties_only" => value["kind"] = "power".into(),
+                "width" => value["properties"]["frame"]["width"] = 19.into(),
+                "height" => value["properties"]["frame"]["height"] = 10001.into(),
+                _ => {}
+            }
+            *part = serde_json::from_value(value).unwrap();
+            let mut out = limits::Output::native(Vec::from(*MAGIC));
+            out.bytes.extend_from_slice(&version.to_be_bytes());
+            cbor::encode(&mut out, &dto).unwrap();
+            assert_eq!(
+                parse_native(&out.bytes).is_ok(),
+                version == 3 && invalid == "both"
+            );
+        }
+    }
 }

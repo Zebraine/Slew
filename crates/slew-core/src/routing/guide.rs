@@ -373,9 +373,8 @@ impl search::Leg<'_> {
             if !self.can_stop(point)
                 || self
                     .layout
-                    .bodies
-                    .iter()
-                    .any(|(_, body)| body.inside(point))
+                    .body_candidates(Rect::new(point, point))
+                    .any(|i| self.layout.bodies[i].1.inside(point))
             {
                 let blocker = Box::new(self.blocker(point, point, point, true));
                 let mut attempts = self.layout.attempts.borrow_mut();

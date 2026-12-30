@@ -1,0 +1,64 @@
+//! World-space frame underlays and screen-space editing handles.
+use super::*;
+use crate::theme::{resolve::contrast, rgb};
+
+pub(super) fn rect(canvas: &Viewport, c: &Component) -> RectF {
+    let (a, b) = c.grid_bounds();
+    RectF::from_min_max(canvas.screen(a), canvas.screen(b))
+}
+
+pub(super) fn title(canvas: &Viewport, c: &Component, color: Rgba8) -> TextOp {
+    let dark = rgb(0x101522);
+    let ink = if contrast(color, dark) > contrast(color, Rgba8::WHITE) {
+        dark
+    } else {
+        Rgba8::WHITE
+    };
+    let zoom = canvas.camera.zoom;
+    Label {
+        text: &c.label,
+        font: &c.font,
+        color: ink,
+        zoom,
+        rotation: Rotation::Zero,
+    }
+    .op(
+        canvas.screen(c.position) + vec2(3., -4.) * zoom,
+        Align::LeftBottom,
+    )
+}
+
+pub(super) fn badge(
+    p: &Painter,
+    canvas: &Viewport,
+    c: &Component,
+    color: Rgba8,
+) -> Option<(RectF, TextOp)> {
+    let zoom = canvas.camera.zoom;
+    if c.label.is_empty()
+        || p.compact
+            .is_some_and(|s| f32::from(c.font.size) * zoom * s < DetailPolicy::MIN_EM)
+    {
+        return None;
+    }
+    let text = title(canvas, c, color);
+    let metrics = p.measure(&text);
+    let pill = RectF::from_min_size(text.origin(metrics.size), metrics.size)
+        .union(metrics.ink)
+        .expand(2. * zoom);
+    Some((pill, text))
+}
+
+pub(super) fn draw(p: &Painter, canvas: &Viewport, c: &Component, color: Rgba8) {
+    let zoom = canvas.camera.zoom;
+    p.add(DrawOp::Rect {
+        rect: rect(canvas, c),
+        radius: 0.,
+        fill: color.opacity(f32::from(c.frame.fill_alpha) / 255.),
+        stroke: Stroke::new((2. * zoom).max(1.5 / p.pixels_per_point), color),
+    });
+    if let Some((pill, text)) = badge(p, canvas, c, color) {
+        p.rect_filled(pill, 2. * zoom, color);
+        p.add(DrawOp::Text(text));
+    }
+}

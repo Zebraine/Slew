@@ -5,7 +5,7 @@ mod ser;
 #[cfg(test)]
 mod tests;
 
-use super::{Error, MAGIC, MAX_BYTES, Native, Project, Result, VERSION_V1, VERSION_V2, limits};
+use super::{Error, MAGIC, MAX_BYTES, Native, Project, Result, VERSION_V1, VERSION_V3, limits};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -38,7 +38,7 @@ pub(super) fn document(bytes: &[u8]) -> Result<Native> {
         .get(4..HEADER_LEN)
         .ok_or_else(|| Error("Truncated .lrs header".into()))?;
     let version = u16::from_be_bytes([version[0], version[1]]);
-    if !matches!(version, VERSION_V1 | VERSION_V2) {
+    if !matches!(version, VERSION_V1..=VERSION_V3) {
         return Err(Error(format!(
             "Unsupported native project version {version}"
         )));

@@ -72,12 +72,12 @@ impl Layout<'_> {
     ) -> LayoutDiagnostics {
         let mut result = LayoutDiagnostics::default();
         for (i, &(a, body)) in self.bodies.iter().enumerate() {
-            if self.circuit.components[i].kind == Kind::Text {
+            if self.circuit.components[i].kind.is_annotation() {
                 continue;
             }
             for j in self.body_candidates(body) {
                 let (b, other) = self.bodies[j];
-                if a >= b || self.circuit.components[j].kind == Kind::Text {
+                if a >= b || self.circuit.components[j].kind.is_annotation() {
                     continue;
                 }
                 let min = [body.min.x.max(other.min.x), body.min.y.max(other.min.y)];
@@ -102,7 +102,7 @@ impl Layout<'_> {
                 // An existing segment can approach its own port from inside the body.
                 // Only unrelated components count as collisions.
                 let c = &self.circuit.components[j];
-                if c.kind != Kind::Text && !self.owns_port(j, w.a) && !self.owns_port(j, w.b) {
+                if !c.kind.is_annotation() && !self.owns_port(j, w.a) && !self.owns_port(j, w.b) {
                     result.wire_body_collisions.push(WireBodyCollision {
                         wire_id: w.id,
                         component_id: c.id,
@@ -113,7 +113,7 @@ impl Layout<'_> {
             }
             for j in self.hugging_bodies(w.a, w.b) {
                 let c = &self.circuit.components[j];
-                if c.kind != Kind::Text {
+                if !c.kind.is_annotation() {
                     result.boundary_hugging_wires.push(BoundaryHuggingWire {
                         wire_id: w.id,
                         component_id: c.id,

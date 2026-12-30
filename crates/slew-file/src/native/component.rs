@@ -22,14 +22,15 @@ pub(super) struct Part {
 
 // Exhaustive in both directions. Only subcircuits have a document reference.
 macro_rules! part_kinds {
-    ($($unit:ident),* ; $($family:ident),*) => {
+    ($($unit:ident),* ; $($family:ident),* ; $($extra:ident),*) => {
         #[derive(Serialize, Deserialize, PartialEq, Debug)]
         #[serde(rename_all="snake_case", deny_unknown_fields)]
-        pub(super) enum PartKind { $($unit,)* $($family($family),)* Subcircuit(String) }
+        pub(super) enum PartKind { $($unit,)* $($family($family),)* Subcircuit(String), $($extra,)* }
         impl PartKind {
             fn encode(kind: Kind, names: &BTreeMap<Id,String>) -> Result<Self> {
                 Ok(match kind {
                     $(Kind::$unit => Self::$unit,)*
+                    $(Kind::$extra => Self::$extra,)*
                     $(Kind::$family(value) => Self::$family(value),)*
                     Kind::Subcircuit(id) => Self::Subcircuit(names.get(&id).ok_or_else(|| Error(format!("Missing subcircuit {id}")))?.clone()),
                 })
@@ -37,6 +38,7 @@ macro_rules! part_kinds {
             fn decode(self, names: &BTreeMap<String, Id>) -> Result<Kind> {
                 Ok(match self {
                     $(Self::$unit => Kind::$unit,)*
+                    $(Self::$extra => Kind::$extra,)*
                     $(Self::$family(value) => Kind::$family(value),)*
                     Self::Subcircuit(id) => Kind::Subcircuit(*names.get(&id).ok_or_else(|| Error(format!("Unknown subcircuit {id}")))?),
                 })
@@ -48,14 +50,16 @@ part_kinds!(Plugin, ControlledBuffer, ControlledInverter, PullResistor, Transist
     TransmissionGate, Pin, Tunnel, Text, Constant, Power, Ground, Probe, Splitter,
     BitExtender, Clock, Register, Counter, ShiftRegister, Random, Button, Switch,
     DipSwitch, Slider, Joystick, Keyboard, Tty, Led, SevenSegment, HexDisplay,
-    RgbLed, DotMatrix, Rom, PlaRom, Ram; Gate, FlipFlop, Parity, Latch, Plexer, Arithmetic);
+    RgbLed, DotMatrix, Rom, PlaRom, Ram; Gate, FlipFlop, Parity, Latch, Plexer, Arithmetic;
+    // Append after Subcircuit to keep v1 and v2 packed CBOR discriminants.
+    Frame);
 
 macro_rules! properties {
-    ($($field:ident: $ty:ty => $kinds:pat),+ $(,)?) => {
+    ($($(#[$meta:meta])* $field:ident: $ty:ty => $kinds:pat),+ $(,)?) => {
         #[derive(Serialize, Deserialize, PartialEq, Debug)]
         #[serde(deny_unknown_fields)]
         pub(super) struct Properties {
-            $(#[serde(skip_serializing_if="Option::is_none")] $field: Option<$ty>,)+
+            $($(#[$meta])* #[serde(skip_serializing_if="Option::is_none")] $field: Option<$ty>,)+
         }
         // Positional records must emit an Option discriminant for every slot.
         #[cfg(feature = "codec-study")]
@@ -99,6 +103,8 @@ properties!(
     io: Io => Kind::Button | Kind::Switch | Kind::DipSwitch | Kind::Slider | Kind::Joystick | Kind::Keyboard | Kind::Tty | Kind::Led | Kind::SevenSegment | Kind::HexDisplay | Kind::RgbLed | Kind::DotMatrix,
     terminal: TerminalOptions => Kind::Keyboard | Kind::Tty, bus: BusControl => Kind::ControlledBuffer | Kind::ControlledInverter | Kind::PullResistor,
     transistor: TransistorOptions => Kind::Transistor | Kind::TransmissionGate, parity: ParityOptions => Kind::Parity(_), latch_enable: LatchEnable => Kind::Latch(_),
+    #[serde(default, deserialize_with = "present")]
+    frame: FrameOptions => Kind::Frame,
 );
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
@@ -220,6 +226,16 @@ impl PlaData {
     }
 }
 impl Part {
+    pub(super) fn check_frame(&self, version: u16) -> Result<()> {
+        let frame = self.kind == PartKind::Frame;
+        if (frame || self.properties.frame.is_some()) && version < VERSION_V3 {
+            return Err(Error("Frame requires native version 3".into()));
+        }
+        if frame != self.properties.frame.is_some() {
+            return Err(Error("Missing or unexpected properties.frame".into()));
+        }
+        Ok(())
+    }
     pub fn encode(c: &Component, agent_id: String, names: &BTreeMap<Id, String>) -> Result<Self> {
         Ok(Self {
             agent_id,

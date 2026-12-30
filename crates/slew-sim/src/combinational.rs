@@ -166,7 +166,7 @@ impl Analysis {
         let mut readers: BTreeMap<Source, BTreeSet<Id>> = BTreeMap::new();
         for c in &circuit.components {
             // Wires, tunnels and splitters are aliases, not expression operations.
-            if matches!(c.kind, Kind::Text | Kind::Tunnel | Kind::Splitter) {
+            if c.kind.is_annotation() || matches!(c.kind, Kind::Tunnel | Kind::Splitter) {
                 continue;
             }
             for index in 0..c.ports().len() {
@@ -363,6 +363,7 @@ pub(crate) fn classify(c: &Component) -> Classification {
         | Kind::PullResistor
         | Kind::Tunnel
         | Kind::Text
+        | Kind::Frame
         | Kind::Probe
         | Kind::Splitter
         | Kind::Led

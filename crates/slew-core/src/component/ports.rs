@@ -122,7 +122,7 @@ impl Component {
         if matches!(self.kind, Kind::Subcircuit(_)) {
             return self.interface.ports.iter().map(|p| p.offset).collect();
         }
-        if self.kind == Kind::Text {
+        if self.kind.is_annotation() {
             return vec![];
         }
         if self.kind == Kind::Splitter {

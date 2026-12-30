@@ -363,7 +363,10 @@ impl<'a> Layout<'a> {
             .map(|c| (c.id, Rect::body(c)))
             .collect();
         for (i, (_, body)) in bodies.iter().enumerate() {
-            body_index.insert(i, *body);
+            // Frames are underlays. Text still reserves space for legibility.
+            if circuit.components[i].kind != Kind::Frame {
+                body_index.insert(i, *body);
+            }
         }
         Self {
             circuit,

@@ -60,6 +60,23 @@ impl Form {
         }
         if k == Kind::Plugin {
             self.plugin(c, meta)
+        } else if k == Kind::Frame {
+            for (key, length) in [
+                ("Width", &mut c.frame.width),
+                ("Height", &mut c.frame.height),
+            ] {
+                self.number(
+                    tr(key),
+                    length,
+                    FrameOptions::MIN..=FrameOptions::MAX,
+                    false,
+                    GRID.into(),
+                );
+            }
+            let mut percent = (u16::from(c.frame.fill_alpha) * 100 + 127) / 255;
+            if self.num("Fill opacity", &mut percent, 0..=100) {
+                c.frame.fill_alpha = ((percent * 255 + 50) / 100) as u8;
+            }
         } else {
             self.bits(c);
             self.wiring(c);
@@ -71,7 +88,7 @@ impl Form {
             self.rows
                 .push(Row::Section(2, tr("Label & typography").into()));
             self.font(&mut c.font, 255);
-            if k == Kind::Text {
+            if k.is_annotation() {
                 let mut rgba = [c.color[0], c.color[1], c.color[2], c.color_alpha];
                 self.color("Color", &mut rgba);
                 c.color.copy_from_slice(&rgba[..3]);
@@ -82,7 +99,10 @@ impl Form {
         }
         if !placing && k != Kind::Plugin {
             self.rows.push(Row::Section(3, tr("Geometry").into()));
-            self.point(&mut c.position, k != Kind::Text)
+            self.point(&mut c.position, k != Kind::Text);
+            if k == Kind::Frame {
+                c.position = c.frame.clamp_position(c.position);
+            }
         }
     }
     fn bits(&mut self, c: &mut Component) {

@@ -306,7 +306,7 @@ impl LayoutConfig {
         }
         for (&id, p) in parts {
             let r = rules.0.get_mut(&id).unwrap();
-            if p.kind == Kind::Text && !r.pinned && r.column.is_none() {
+            if p.kind.is_annotation() && !r.pinned && r.column.is_none() {
                 r.keep = self.text == TextPolicy::Keep;
                 r.header = self.text == TextPolicy::Header;
             }

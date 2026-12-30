@@ -6,6 +6,11 @@ use slew_core::AgentIdKind;
 use std::fmt::Write;
 
 pub fn serialize(document: &Document) -> Result<String> {
+    if document.has_frames() {
+        return Err(Error(
+            "Legacy .circ export cannot represent Frame annotations.".into(),
+        ));
+    }
     if document.uses_v2_features() {
         return Err(Error(
             "Legacy .circ export would lose circuit library metadata or visibility.".into(),

@@ -94,6 +94,7 @@ pub(crate) fn read(
     let a = attributes(n)?;
     for key in a.keys() {
         let allowed = match kind {
+            Kind::Frame => false,
             Kind::Plugin => false,
             Kind::Parity(_) => crate::parity::allowed(key),
             Kind::Latch(_) => crate::latches::allowed(key),

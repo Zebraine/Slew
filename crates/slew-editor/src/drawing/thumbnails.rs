@@ -82,6 +82,12 @@ impl Thumbnail {
         let world = |v| local(c, v).to_point();
         match c.kind {
             Kind::Text => (),
+            Kind::Frame => {
+                self.rectangle(bounds(c));
+                if let Some((a, b)) = c.label_bounds() {
+                    self.rectangle(RectF::from_points(pos(a), pos(b)));
+                }
+            }
             Kind::Plugin => {
                 let Some(plugin) = &c.plugin else {
                     self.missing = true;

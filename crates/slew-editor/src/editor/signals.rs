@@ -205,6 +205,7 @@ fn port_name(c: &Component, index: usize, libraries: &[Library]) -> String {
         | Kind::Pin
         | Kind::Tunnel
         | Kind::Text
+        | Kind::Frame
         | Kind::Constant
         | Kind::Power
         | Kind::Ground

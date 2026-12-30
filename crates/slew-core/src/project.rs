@@ -311,6 +311,12 @@ impl Project {
         }
         false
     }
+    pub fn has_frames(&self) -> bool {
+        self.circuits
+            .iter()
+            .any(|d| d.circuit.components.iter().any(|c| c.kind == Kind::Frame))
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         self.validate_with(&mut Default::default())
     }
@@ -359,6 +365,14 @@ impl Project {
                 )?;
             }
             for component in &c.circuit.components {
+                if component.kind == Kind::Frame {
+                    context.at(Some(c.id), Some(component.id), "frame");
+                    if !component.frame.valid_at(component.position) {
+                        return Err("Invalid Frame dimensions or position.".into());
+                    }
+                } else if component.frame != Default::default() {
+                    return Err("Frame properties on a non-Frame component.".into());
+                }
                 context.at(Some(c.id), Some(component.id), "plugin");
                 if component.kind == Kind::Plugin {
                     let definition = component

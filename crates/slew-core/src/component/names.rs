@@ -37,7 +37,7 @@ impl Component {
                     "split",
                 );
             }
-            Kind::Text => &[],
+            Kind::Text | Kind::Frame => &[],
             Kind::Pin | Kind::Tunnel | Kind::PullResistor => &["io"],
             Kind::Constant
             | Kind::Power

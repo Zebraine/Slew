@@ -62,7 +62,7 @@ impl Simulator {
         self.synchronize_terminals(circuit);
         self.synchronize_plugins(circuit);
         if electrically_equal(&self.circuit, circuit) {
-            // Text insertion/removal can shift indices without changing any nets.
+            // Annotation insertion/removal can shift indices without changing any nets.
             self.plan = crate::execution::Plan::compile(circuit, &self.network).into();
             self.circuit = snapshot;
             self.update_displays(None);
@@ -278,11 +278,11 @@ fn electrically_equal(a: &Circuit, b: &Circuit) -> bool {
     a.wires == b.wires
         && a.components
             .iter()
-            .filter(|c| c.kind != Kind::Text)
+            .filter(|c| !c.kind.is_annotation())
             .map(components)
             .eq(b
                 .components
                 .iter()
-                .filter(|c| c.kind != Kind::Text)
+                .filter(|c| !c.kind.is_annotation())
                 .map(components))
 }

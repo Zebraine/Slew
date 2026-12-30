@@ -69,7 +69,12 @@ impl Selection {
                         .enumerate()
                         .all(|(bit, pull)| driven[bit] || pull != crate::Bit::Unknown);
                 }
-                Kind::Text | Kind::Probe | Kind::Splitter | Kind::Tunnel | Kind::PullResistor => {}
+                Kind::Text
+                | Kind::Frame
+                | Kind::Probe
+                | Kind::Splitter
+                | Kind::Tunnel
+                | Kind::PullResistor => {}
                 _ => selection.pure &= matches!(combinational::classify(c), Classification::Pure),
             }
         }

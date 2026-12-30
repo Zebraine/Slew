@@ -4,6 +4,7 @@ mod artwork;
 mod bus;
 mod cache;
 mod connectivity;
+mod frame;
 pub mod icons;
 mod io;
 mod latches;
@@ -48,7 +49,7 @@ pub fn dash_pattern(tone: crate::SignalTone) -> Option<DashPattern> {
         _ => None,
     }
 }
-/// Paint wires and their values, junctions and component bodies in document order.
+/// Paint frame underlays, wires and their values, junctions and component bodies in document order.
 /// Live labels, ports and selection marks follow each body. Call [background()]
 /// before this pass and [overlays()] afterwards for the interactive editor.
 /// Use a separate [CircuitCache] for each measurement backend.
@@ -124,6 +125,15 @@ fn paint_circuit(
     );
     cache.query(world);
     let palette = p.signals;
+    let ink = ComponentInk {
+        simulation: Some(simulation),
+        contrast,
+        show_live_values: display.show_live_values,
+    };
+    for i in 0..cache.visible_frames.len() {
+        let index = cache.visible_frames[i];
+        cache.component(index, p, canvas, &circuit.components[index], ink);
+    }
     let badges = &mut cache.badges;
     badges.clear();
     for &index in &cache.visible_wires {
@@ -215,11 +225,6 @@ fn paint_circuit(
             }
         }
     }
-    let ink = ComponentInk {
-        simulation: Some(simulation),
-        contrast,
-        show_live_values: display.show_live_values,
-    };
     for i in 0..cache.visible_bodies.len() {
         let index = cache.visible_bodies[i];
         let c = &circuit.components[index];
@@ -364,6 +369,9 @@ fn component_with_ports(
         ink
     } else if ghost {
         accent.opacity(0.45)
+    } else if c.kind == Kind::Frame {
+        let [r, g, b] = c.color;
+        Rgba8::new(r, g, b, c.color_alpha)
     } else {
         paint.component_ink(c.color, c.color_alpha)
     };
@@ -372,7 +380,7 @@ fn component_with_ports(
         && !ghost
         && !selected
         && cache::static_extent(c)
-        && !(c.kind == Kind::Text && p.compact.is_some());
+        && !(c.kind.is_annotation() && p.compact.is_some());
     if retain && let Some(r) = p.sink.reuse_body(c.id, position) {
         if let Some(bounds) = p.measuring.get() {
             p.measuring.set(Some(bounds.union(r)));
@@ -420,7 +428,14 @@ fn component_with_ports(
             p.sink.end_live();
         }
     }
-    if selected {
+    if selected && c.kind == Kind::Frame {
+        p.rect_stroke(
+            frame::rect(canvas, c).expand(2.),
+            0.,
+            Stroke::new(1.5, accent),
+            Placement::Outside,
+        );
+    } else if selected {
         let b = bounds(c);
         let r = RectF::from_min_max(
             canvas.screen_vec(b.min.to_vec()),
@@ -851,6 +866,7 @@ fn body(
                 true,
             );
         }
+        Kind::Frame => return frame::draw(p, canvas, c, color),
         Kind::Text => {}
     }
     let compact = p.compact;
@@ -888,6 +904,12 @@ fn component_labels(
     compact: Option<f32>,
     mut emit: impl FnMut(&'static str, TextOp),
 ) {
+    if c.kind == Kind::Frame {
+        if !c.label.is_empty() {
+            emit("label", frame::title(canvas, c, color));
+        }
+        return;
+    }
     let text = Label {
         text: &c.label,
         font: &c.font,

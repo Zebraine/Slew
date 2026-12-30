@@ -29,6 +29,48 @@ pub enum VerticalAlign {
     Baseline,
     Bottom,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FrameOptions {
+    pub width: i32,
+    pub height: i32,
+    pub fill_alpha: u8,
+}
+
+impl Default for FrameOptions {
+    fn default() -> Self {
+        Self {
+            width: 200,
+            height: 140,
+            fill_alpha: 41,
+        }
+    }
+}
+
+impl FrameOptions {
+    pub const MIN: i32 = 20;
+    pub const MAX: i32 = 10_000;
+    pub const LIMIT: i32 = 1_000_000;
+
+    pub fn clamp_position(self, at: Point) -> Point {
+        let clamp = |start: i32, length: i32| {
+            start.clamp(
+                -Self::LIMIT,
+                Self::LIMIT - length.clamp(Self::MIN, Self::MAX),
+            )
+        };
+        Point::new(clamp(at.x, self.width), clamp(at.y, self.height))
+    }
+
+    pub fn valid_at(self, at: Point) -> bool {
+        let valid = |start, length| {
+            (Self::MIN..=Self::MAX).contains(&length)
+                && (-Self::LIMIT..=Self::LIMIT - length).contains(&start)
+        };
+        valid(at.x, self.width) && valid(at.y, self.height)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Component {
     pub plugin: Option<slew_plugin_api::Component>,
@@ -48,6 +90,7 @@ pub struct Component {
     pub color: [u8; 3],
     pub color_alpha: u8,
     pub gate_options: GateOptions,
+    pub frame: FrameOptions,
     pub text_horizontal: HorizontalAlign,
     pub text_vertical: VerticalAlign,
     pub constant: u32,
@@ -108,20 +151,23 @@ impl Component {
                 String::new()
             },
             font: ArtworkFont {
-                size: if matches!(kind, Kind::Joystick | Kind::PlaRom) {
+                size: if matches!(kind, Kind::Joystick | Kind::PlaRom | Kind::Frame) {
                     12
                 } else {
                     14
                 },
                 ..Default::default()
             },
-            color: if matches!(kind, Kind::Tunnel | Kind::Joystick | Kind::PlaRom) {
+            color: if kind == Kind::Frame {
+                [23, 88, 203]
+            } else if matches!(kind, Kind::Tunnel | Kind::Joystick | Kind::PlaRom) {
                 [0, 0, 0]
             } else {
                 [51, 65, 85]
             },
             color_alpha: 255,
             gate_options: GateOptions::default(),
+            frame: FrameOptions::default(),
             text_horizontal: HorizontalAlign::Left,
             text_vertical: VerticalAlign::Top,
             constant: 1,

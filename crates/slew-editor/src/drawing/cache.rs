@@ -111,6 +111,8 @@ pub struct CircuitCache {
     pub(super) visible_wires: Vec<usize>,
     pub(super) visible_markers: Vec<usize>,
     pub(super) visible_bodies: Vec<usize>,
+    pub(super) visible_frames: Vec<usize>,
+    frames: Vec<bool>,
     query_rect: Option<RectF>,
     pub(super) badges: Vec<RectF>,
     measured_zoom: Vec<f32>,
@@ -150,6 +152,17 @@ impl CircuitCache {
         self.segments.query(world, &mut self.visible_wires);
         self.points.query(world, &mut self.visible_markers);
         self.bodies.query(world, &mut self.visible_bodies);
+        self.visible_frames.clear();
+        if !self.frames.is_empty() {
+            self.visible_bodies.retain(|&i| {
+                if self.frames[i] {
+                    self.visible_frames.push(i);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
     }
     pub fn synchronize(&mut self, circuit: &Circuit, selection: &BTreeSet<Id>) {
         self.key = None;
@@ -199,6 +212,11 @@ impl CircuitCache {
             }
             self.generation = self.generation.wrapping_add(1);
             self.query_rect = None;
+            self.frames.clear();
+            if circuit.components.iter().any(|c| c.kind == Kind::Frame) {
+                self.frames
+                    .extend(circuit.components.iter().map(|c| c.kind == Kind::Frame));
+            }
             self.bodies = Index::build(
                 circuit
                     .components
@@ -320,6 +338,7 @@ pub(super) fn static_extent(c: &Component) -> bool {
         c.kind,
         Kind::Tunnel
             | Kind::Text
+            | Kind::Frame
             | Kind::Gate(_)
             | Kind::Parity(_)
             | Kind::ControlledBuffer

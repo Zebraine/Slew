@@ -96,6 +96,7 @@ impl Component {
             || matches!(
                 self.kind,
                 Kind::Text
+                    | Kind::Frame
                     | Kind::Probe
                     | Kind::PullResistor
                     | Kind::Splitter
@@ -208,6 +209,12 @@ impl Component {
     }
 
     fn label_bounds_for(&self, (min, max): (Point, Point)) -> Option<(Point, Point)> {
+        if self.kind == Kind::Frame && !self.label.is_empty() {
+            return Some((
+                min + Point::new(1, -6 - self.text_height().ceil() as i32),
+                min + Point::new(5 + self.text_width().ceil() as i32, -2),
+            ));
+        }
         let side = self.external_label_side()?;
         // Keep half-unit centers and fractional text extents until rounding outward.
         let width = f64::from(self.text_width());
@@ -227,6 +234,12 @@ impl Component {
     }
 
     pub(super) fn bounds_with_ports(&self, ports: &[Point]) -> (Point, Point) {
+        if self.kind == Kind::Frame {
+            return (
+                self.position,
+                self.position + Point::new(self.frame.width, self.frame.height),
+            );
+        }
         let [a, b] = self.body_bounds(ports);
         let mut min = Point::new(a.x.min(b.x), a.y.min(b.y));
         let mut max = Point::new(a.x.max(b.x), a.y.max(b.y));

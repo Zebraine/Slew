@@ -281,3 +281,43 @@ fn counts_all_rotated_plugin_text_intersections_beyond_sample_limits() {
     assert!(hit.bounds.height() > hit.bounds.width());
     assert_eq!(hit.segment.min.y, 130.);
 }
+
+#[test]
+fn frame_underlay_preserves_wire_and_component_ink_and_uses_measured_badge() {
+    let mut p = Project::default();
+    let c = &mut p.main_circuit_mut().circuit;
+    c.add_wire(Point::new(10, 100), Point::new(270, 100));
+    c.add_component(Component::new(Kind::Pin, Point::new(140, 145)));
+    let render = |project: &Project| {
+        let options = RenderOptions {
+            viewport: Some(RectF::from_min_size(PointF::ZERO, Vec2F::new(280., 240.))),
+            show_grid: false,
+            ..Default::default()
+        };
+        let image = render_project_png(project, None, &options).unwrap();
+        image::load_from_memory(&image.png).unwrap().into_rgba8()
+    };
+    let original = render(&p);
+    let mut frame = Component::new(Kind::Frame, Point::new(40, 60));
+    frame.label = "Registers".into();
+    p.main_circuit_mut().circuit.add_component(frame);
+    let tinted = render(&p);
+    let background = original.get_pixel(80, 80);
+    let blue = image::Rgba([23, 88, 203, 255]);
+    assert_ne!(tinted.get_pixel(80, 80), background);
+    assert_ne!(tinted.get_pixel(80, 80), &blue);
+    assert_eq!(tinted.get_pixel(40, 80), &blue);
+    assert!((35..57).any(|y| tinted.get_pixel(44, y) == &blue));
+    p.main_circuit_mut().circuit.components[1].frame.fill_alpha = 255;
+    let solid = render(&p);
+    assert_eq!(solid.get_pixel(80, 80), &blue);
+    assert_ne!(solid.get_pixel(80, 100), &blue);
+    assert_eq!(solid.get_pixel(140, 145), original.get_pixel(140, 145));
+    let c = &mut p.main_circuit_mut().circuit.components[1];
+    c.frame.fill_alpha = 0;
+    c.label.clear();
+    let outline = render(&p);
+    for xy in [(80, 80), (44, 48), (80, 100), (140, 145)] {
+        assert_eq!(outline[xy], original[xy]);
+    }
+}

@@ -61,6 +61,7 @@ fn builtin(c: &Component, port: usize) -> ReleaseCapability {
         Kind::PullResistor
         | Kind::Tunnel
         | Kind::Text
+        | Kind::Frame
         | Kind::Probe
         | Kind::Splitter
         | Kind::Tty

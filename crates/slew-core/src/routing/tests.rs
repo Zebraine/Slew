@@ -634,3 +634,23 @@ fn keepouts_cover_unsnapped_steps_shortcuts_and_only_exempt_own_terminals() {
             && b.bounds == Some((barrier.min, barrier.max))));
     }
 }
+
+#[test]
+fn frames_never_obstruct_routes_or_create_body_findings() {
+    for y in [0, -70] {
+        let mut c = Circuit::default();
+        let ports = [
+            pin(&mut c, 0, 0, Facing::East),
+            pin(&mut c, 240, 0, Facing::West),
+        ];
+        let direct = route(&c, &ports, RouteStyle::Wire, None).unwrap();
+        c.add_component(Component::new(Kind::Frame, Point::new(-10, y)));
+        let plan = route(&c, &ports, RouteStyle::Wire, None).unwrap();
+        assert_eq!(plan.wires, direct.wires);
+        apply(&mut c, plan);
+        let diagnostics = c.layout_diagnostics();
+        assert!(diagnostics.overlapping_components.is_empty());
+        assert!(diagnostics.wire_body_collisions.is_empty());
+        assert!(diagnostics.boundary_hugging_wires.is_empty());
+    }
+}

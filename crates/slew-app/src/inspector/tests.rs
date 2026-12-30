@@ -561,3 +561,43 @@ fn font_choice_preserves_unavailable_names_and_undo_restores_them() {
         assert!(!m.editor.can_undo());
     }
 }
+
+#[test]
+fn frame_properties_round_trip_without_requantizing_untouched_opacity() {
+    let mut c = Component::new(Kind::Frame, Point::ZERO);
+    c.frame.fill_alpha = 42;
+    let mut m = selected(c.clone());
+    let a = Point::new(-10, 30);
+    m.editor.session.circuit.add_wire(a, Point::new(300, 30));
+    m.editor.sync_project();
+    let wires = m.editor.session.circuit.wires.clone();
+    for (name, value) in [
+        ("Label", Value::Text("ALU".into())),
+        ("Width", Value::Number(500)),
+        ("Height", Value::Number(30)),
+        ("Color", Value::Color(vec![2, 3, 4, 255])),
+        ("Font family", Value::Text("Noto Sans".into())),
+        ("Font size", Value::Number(22)),
+        ("Bold", Value::Check(true)),
+        ("Italic", Value::Check(true)),
+    ] {
+        change(&mut m, name, value);
+    }
+    let f = target(&m);
+    assert_eq!(f.label, "ALU");
+    assert_eq!((f.frame.width, f.frame.height), (500, 30));
+    assert_eq!(f.color, [2, 3, 4]);
+    assert_eq!(f.font.family, "Noto Sans");
+    assert_eq!(f.font.size, 22);
+    assert!(f.font.bold && f.font.italic);
+    assert_eq!(f.frame.fill_alpha, 42);
+    for (percent, alpha) in [(0, 0), (16, 41), (100, 255)] {
+        change(&mut m, "Fill opacity", Value::Number(percent));
+        assert_eq!(target(&m).frame.fill_alpha, alpha);
+    }
+    assert_eq!(m.editor.session.circuit.wires, wires);
+    m.editor.undo();
+    assert_eq!(target(&m).frame.fill_alpha, 41);
+    m.editor.redo();
+    assert_eq!(target(&m).frame.fill_alpha, 255);
+}

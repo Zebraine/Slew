@@ -487,3 +487,13 @@ fn rebuilt_child_preserves_parent_wires_and_behavior_in_rotated_instances() {
         }
     }
 }
+
+#[test]
+fn frames_leave_combinational_analysis_unchanged() {
+    let mut p = generated();
+    let before = analyze(&p, p.main).unwrap();
+    let mut frame = Component::new(Kind::Frame, Point::ZERO);
+    frame.label = "A".into();
+    p.main_circuit_mut().circuit.add_component(frame);
+    same_table(&before, &analyze(&p, p.main).unwrap());
+}

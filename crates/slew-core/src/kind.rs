@@ -45,13 +45,18 @@ pub enum Kind {
     Ram,
     Plexer(Plexer),
     Arithmetic(Arithmetic),
+    Frame,
 }
 
 impl Kind {
+    pub fn is_annotation(self) -> bool {
+        matches!(self, Self::Text | Self::Frame)
+    }
     pub fn rotatable(self) -> bool {
         !matches!(
             self,
             Self::Text
+                | Self::Frame
                 | Self::Keyboard
                 | Self::Tty
                 | Self::SevenSegment
@@ -74,6 +79,7 @@ impl Kind {
         matches!(
             self,
             Self::Text
+                | Self::Frame
                 | Self::Tunnel
                 | Self::Button
                 | Self::Switch
@@ -116,6 +122,7 @@ impl Kind {
             Self::Pin => "Pin",
             Self::Tunnel => "Tunnel",
             Self::Text => "Text",
+            Self::Frame => "Frame",
             Self::Constant => "Constant",
             Self::Power => "Power",
             Self::Ground => "Ground",

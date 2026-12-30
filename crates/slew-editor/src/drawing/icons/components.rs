@@ -95,6 +95,11 @@ impl Pen<'_> {
             Kind::Arithmetic(op) => self.arithmetic(op),
             Kind::Pin => self.symbol(Icon::Pin, (1, 1), (15, 15)),
             Kind::Tunnel => self.symbol(Icon::Tunnel, (1, 2), (15, 14)),
+            Kind::Frame => {
+                self.frame((1, 5), (15, 15));
+                self.painter
+                    .rect_filled(self.bounds((1, 1), (9, 4)), 1., self.stroke.color);
+            }
             Kind::Text => self.symbol(Icon::Text, (2, 2), (14, 14)),
             Kind::Subcircuit(_) | Kind::Plugin => self.symbol(Icon::Chip, (0, 0), (16, 16)),
             Kind::Splitter => {

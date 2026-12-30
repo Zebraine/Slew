@@ -337,3 +337,27 @@ fn selector_group_index_and_encoder_validity_follow_terminal_roles() {
         ["out", "valid", "en_out", "en", "in0"]
     );
 }
+
+#[test]
+fn frame_is_an_inert_bounded_annotation() {
+    let mut p = Project::default();
+    let c = Component::new(Kind::Frame, Point::new(-10, 40));
+    assert!(c.kind.is_annotation() && c.kind.has_label() && !c.kind.rotatable());
+    assert_eq!(c.grid_bounds(), (c.position, Point::new(190, 180)));
+    assert!(c.ports().is_empty());
+    assert_eq!((c.color, c.frame.fill_alpha), ([23, 88, 203], 41));
+    p.main_circuit_mut().circuit.add_component(c);
+    for (width, height, valid) in [
+        (20, 10000, true),
+        (19, 20, false),
+        (20, 10001, false),
+        (10000, 20, true),
+    ] {
+        let c = &mut p.main_circuit_mut().circuit.components[0];
+        c.frame.width = width;
+        c.frame.height = height;
+        assert_eq!(p.validate().is_ok(), valid);
+    }
+    p.main_circuit_mut().circuit.components[0].position.x = i32::MAX;
+    assert!(p.validate().is_err());
+}

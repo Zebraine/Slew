@@ -21,6 +21,7 @@ pub(crate) const MAGIC: &[u8; 4] = b"LRS\0";
 const FORMAT: &str = "slew-project";
 const VERSION_V1: u16 = 1;
 const VERSION_V2: u16 = 2;
+const VERSION_V3: u16 = 3;
 
 // Keep omitted v1 fields distinct from v2 defaults, including an explicit null origin.
 fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
@@ -166,12 +167,14 @@ impl Native {
         if self.format != FORMAT || self.version != version {
             return Err(Error("Unsupported native payload format or version".into()));
         }
-        let v2 = version == VERSION_V2;
-        if self.circuit_libraries.is_some() != v2
-            || self
-                .circuits
-                .iter()
-                .any(|d| d.visibility.is_some() != v2 || d.library_origin.is_some() != v2)
+        for part in self.circuits.iter().flat_map(|d| &d.components) {
+            part.check_frame(version)?;
+        }
+        let libraries = version >= VERSION_V2;
+        if self.circuit_libraries.is_some() != libraries
+            || self.circuits.iter().any(|d| {
+                d.visibility.is_some() != libraries || d.library_origin.is_some() != libraries
+            })
         {
             return Err(Error(format!(
                 "Library fields do not match native version {version}"
@@ -185,7 +188,14 @@ impl Native {
     }
     fn encode_with(project: &Project, context: &mut slew_core::ValidationContext) -> Result<Self> {
         project.validate_with(context).map_err(Error)?;
-        let v2 = project.uses_v2_features();
+        let version = if project.has_frames() {
+            VERSION_V3
+        } else if project.uses_v2_features() {
+            VERSION_V2
+        } else {
+            VERSION_V1
+        };
+        let libraries = version >= VERSION_V2;
         context.at(None, None, "circuits");
         let names: BTreeMap<_, _> = project
             .circuits
@@ -289,18 +299,18 @@ impl Native {
                 appearance,
                 components,
                 wires,
-                visibility: v2.then_some(d.visibility),
-                library_origin: v2.then_some(origin),
+                visibility: libraries.then_some(d.visibility),
+                library_origin: libraries.then_some(origin),
             });
         }
         circuits.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
         Ok(Self {
             format: FORMAT.into(),
-            version: if v2 { VERSION_V2 } else { VERSION_V1 },
+            version,
             main: names[&project.main].clone(),
             circuits,
             plugin_sources: project.plugin_sources.clone(),
-            circuit_libraries: v2.then(|| project.circuit_libraries.clone()),
+            circuit_libraries: libraries.then(|| project.circuit_libraries.clone()),
         })
     }
     fn decode(self) -> Result<Project> {
