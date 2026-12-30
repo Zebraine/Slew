@@ -23,6 +23,9 @@ TARGETS = (
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
 )
+OFFICIAL_MODULES = (
+    "course", "display", "input", "lumen-io", "ttl", "ttl-combinational", "ttl-sequential",
+)
 CLI_EXAMPLES = ("counter", "adder", "register-file")
 PIPELINE_FILES = ("README.md", "pipeline-interrupt.lrs", "build_pipeline_interrupt.py")
 LUMEN_FILES = (
@@ -80,6 +83,75 @@ def cli_data(binary, *args, cwd=None, timeout=None):
     if type(version) is not int or version != 2 or reply.get("ok") is not True:
         raise ValueError(f"Expected Protocol 2 success for {args}: {reply}")
     return reply["data"]
+
+
+def read_plugins_lock(path):
+    """Read the reviewed release selection independently of the packaged CLI."""
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("Duplicate field in plugin lock")
+        return obj
+
+    def matches(value, pattern):
+        return isinstance(value, str) and re.fullmatch(pattern, value)
+
+    limit = 1024 * 1024
+    with path.open("rb") as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("Plugin lock exceeds 1 MiB")
+    lock = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+    if (not isinstance(lock, dict) or set(lock) != {"schema", "repository", "tag", "entries"}
+            or type(lock["schema"]) is not int or lock["schema"] != 1
+            or lock["repository"] != "Zebraine/slew-plugins"
+            or not matches(lock["tag"], r"[A-Za-z0-9._-]{1,128}")
+            or lock["tag"].lower() in {".", "..", "latest"}
+            or not isinstance(lock["entries"], list) or len(lock["entries"]) != len(OFFICIAL_MODULES)):
+        raise ValueError("Expected a schema-1 lock for seven official modules at a concrete tag")
+    prefix = f"https://github.com/{lock['repository']}/releases/download/{lock['tag']}/"
+    fields = {"name", "id", "version", "abi", "target_path", "url", "sha256", "size"}
+    entries = {}
+    identities = set()
+    for name, item in zip(OFFICIAL_MODULES, lock["entries"], strict=True):
+        if (not isinstance(item, dict) or set(item) != fields or item["name"] != name
+                or item["target_path"] != f"plugins/{name}/{name}.wasm"
+                or type(item["size"]) is not int or not 1 <= item["size"] <= 4 * 1024 * 1024
+                or type(item["abi"]) is not int or item["abi"] != 5
+                or not matches(item["sha256"], r"[0-9a-f]{64}")
+                or not all(matches(item[key], r"[A-Za-z0-9._-]{1,128}") for key in ("id", "version"))
+                or (item["id"], item["version"]) in identities
+                or not isinstance(item["url"], str) or not item["url"].startswith(prefix)):
+            raise ValueError(f"Invalid lock entry for {name}")
+        asset = item["url"][len(prefix):]
+        if (len(asset) > 128 or not matches(asset, r"[A-Za-z0-9][A-Za-z0-9._-]*\.wasm")
+                or matches(asset.split(".")[0].upper(), r"CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]")):
+            raise ValueError(f"Invalid release asset for {name}")
+        identities.add((item["id"], item["version"]))
+        entries[name] = item
+    return entries
+
+
+def check_locked_plugins(root, cli, entries, *, data_root=None):
+    """Verify the actual archive tree, including any stray Wasm outside plugins/."""
+    expected = {root / entry["target_path"] for entry in entries.values()}
+    actual = {p for p in (data_root or root).rglob("*") if p.suffix.lower() == ".wasm"}
+    if expected != actual:
+        raise ValueError(f"Unexpected or missing locked modules: {sorted(actual ^ expected)}")
+    catalogs = {}
+    for name, entry in entries.items():
+        module = root / entry["target_path"]
+        if module.is_symlink() or not module.is_file() or module.stat().st_size != entry["size"]:
+            raise ValueError(f"Locked module type or size mismatch: {name}")
+        with module.open("rb") as stream:
+            if archive_sha256(stream) != entry["sha256"]:
+                raise ValueError(f"Locked module SHA-256 mismatch: {name}")
+        manifest = cli_data(cli, "inspect", "catalog", "--wasm", module, cwd=root, timeout=60)
+        if (type(manifest.get("abi")) is not int
+                or any(manifest.get(k) != entry[k] for k in ("abi", "id", "version"))):
+            raise ValueError(f"Locked catalog identity mismatch: {name}")
+        catalogs[module] = manifest
+    return catalogs
 
 
 def check_native_example(cli, circuit, plugin_paths):
@@ -184,7 +256,7 @@ def ar_member(name, payload):
     return header + payload + pad
 
 
-def write_deb(staging, destination, release):
+def write_deb(staging, destination, release, locked=None):
     """Build a reproducible Debian amd64 package (deb 2.0 ar archive) from staged Linux files."""
     with tempfile.TemporaryDirectory(prefix="slew-deb-") as tmp:
         tmp_path = Path(tmp)
@@ -216,6 +288,9 @@ def write_deb(staging, destination, release):
         (usr_apps / "slew.desktop").write_text(DESKTOP_ENTRY, encoding="utf-8")
         shutil.copyfile(staging / "assets/logo.svg", usr_icons / "slew.svg")
         (usr_mime / "slew.xml").write_text(MIME_XML, encoding="utf-8")
+
+        if locked is not None:
+            check_locked_plugins(usr_share, usr_bin / "slew-cli", locked, data_root=data_root)
 
         md5_lines = []
         total_bytes = 0
@@ -276,8 +351,11 @@ def desktop_runtime(executable, target):
     return info
 
 
-def package(target, plugins, profile="release"):
+def package(target, plugins, profile="release", plugins_lock=None):
     release = version()
+    locked = read_plugins_lock(plugins_lock) if plugins_lock is not None else None
+    if locked is not None and not plugins:
+        plugins = {name: plugins_lock.parent / entry["target_path"] for name, entry in locked.items()}
     windows = "windows" in target
     macos = "apple" in target
     binary = "slew.exe" if windows else "slew"
@@ -289,14 +367,14 @@ def package(target, plugins, profile="release"):
         raise FileNotFoundError(executable)
     if not cli_executable.is_file():
         raise FileNotFoundError(cli_executable)
-    if set(plugins) != {"course", "ttl", "ttl-combinational", "ttl-sequential", "input", "display", "lumen-io"}:
+    if set(plugins) != set(OFFICIAL_MODULES):
         raise ValueError("Provide the course, ttl, ttl-combinational, ttl-sequential, input, display and lumen-io plugins")
-    for plugin, module in plugins.items():
-        source = ROOT / "plugins" / plugin / f"{plugin}.wasm"
-        if module.read_bytes() != source.read_bytes():
-            raise ValueError(f"Built module differs from committed bytes: {plugin}")
-        # The isolated CLI performs the same ABI and manifest validation as the desktop.
-        cli_data(cli_executable, "inspect", "catalog", "--wasm", module.resolve(), timeout=60)
+    if locked is None:
+        for plugin, module in plugins.items():
+            source = ROOT / "plugins" / plugin / f"{plugin}.wasm"
+            if module.read_bytes() != source.read_bytes():
+                raise ValueError(f"Built module differs from committed bytes: {plugin}")
+            cli_data(cli_executable, "inspect", "catalog", "--wasm", module.resolve(), timeout=60)
     name = f"slew-v{release}-{target}"
     destination = ROOT / "dist"
     destination.mkdir(exist_ok=True)
@@ -379,6 +457,8 @@ def package(target, plugins, profile="release"):
         cli_output = staging / cli_binary
         shutil.copyfile(cli_executable, cli_output)
         cli_output.chmod(0o755)
+        if locked is not None:
+            check_locked_plugins(staging, cli_output, locked)
         if windows:
             archive = destination / f"{name}.zip"
             write_zip(staging, archive)
@@ -395,7 +475,7 @@ def package(target, plugins, profile="release"):
         )
         print(archive)
         if target == TARGETS[0]:
-            write_deb(staging, destination, release)
+            write_deb(staging, destination, release, locked)
 
 
 if __name__ == "__main__":
@@ -403,6 +483,8 @@ if __name__ == "__main__":
     parser.add_argument("target", nargs="?", choices=TARGETS)
     parser.add_argument("--profile", choices=("release", "dist"), default="release")
     parser.add_argument("--plugin", action="append", metavar="NAME=PATH")
+    parser.add_argument("--plugins-lock", type=Path, metavar="FILE",
+                        help="Verify a release lock and use its sibling plugin tree unless --plugin is supplied")
     parser.add_argument("--version", action="store_true")
     parser.add_argument("--matrix", action="store_true")
     parser.add_argument("--macos-runner", default="macos-latest")
@@ -415,13 +497,13 @@ if __name__ == "__main__":
         # Linux x86-64 emits both .tar.gz and .deb packages.
         linux_deb = sum(1 for item in matrix["include"] if item["target"] == TARGETS[0])
         print("package_count=" + str(len(matrix["include"]) + linux_deb))
-    elif args.target and args.plugin:
+    elif args.target and (args.plugin or args.plugins_lock):
         plugins = {}
-        for item in args.plugin:
+        for item in args.plugin or []:
             name, separator, path = item.partition("=")
             if not separator or not path or name in plugins:
                 parser.error("Use distinct --plugin NAME=PATH entries")
             plugins[name] = Path(path)
-        package(args.target, plugins, args.profile)
+        package(args.target, plugins, args.profile, args.plugins_lock)
     else:
-        parser.error("Provide a build target and --plugin, or use --version")
+        parser.error("Provide a build target and --plugin or --plugins-lock, or use --version")

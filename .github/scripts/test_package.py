@@ -11,10 +11,18 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
-from package import archive_sha256, cli_data
+from package import (
+    OFFICIAL_MODULES,
+    archive_sha256,
+    check_locked_plugins,
+    cli_data,
+    read_plugins_lock,
+)
 
 
 def check_archive_metadata(archive):
@@ -41,7 +49,7 @@ def check_archive_metadata(archive):
                     raise ValueError(f"Unexpected archive metadata for {entry.name}")
 
 
-def check_inventory(root, package):
+def check_inventory(root, package, locked=None):
     expected = {Path(p) for p in (
         "README.md", "README.zh-CN.md", "LICENSE", "examples/cli/README.md",
         "docs/README.md", "docs/desktop.md", "docs/cli.md",
@@ -64,10 +72,10 @@ def check_inventory(root, package):
     for rel in expected:
         if (package / rel).read_bytes() != (root / rel).read_bytes():
             raise ValueError(f"Packaged file differs from its source: {rel}")
-    for plugin in ("course", "ttl", "ttl-combinational", "ttl-sequential", "input", "display", "lumen-io"):
+    for plugin in OFFICIAL_MODULES:
         module = Path("plugins") / plugin / f"{plugin}.wasm"
         expected.add(module)
-        if (package / module).read_bytes() != (root / module).read_bytes():
+        if locked is None and (package / module).read_bytes() != (root / module).read_bytes():
             raise ValueError(f"Packaged plugin differs from its source: {module}")
     if package.name.endswith("-apple-darwin"):
         contents = Path("Slew.app/Contents")
@@ -99,7 +107,22 @@ def check_inventory(root, package):
         raise ValueError("Expected regular files in the package")
 
 
-def check_archive(archive, plugin_check=None):
+def check_plugins(root, binary, plugin_check, locked, *, data_root=None):
+    if locked is not None:
+        catalogs = check_locked_plugins(root, binary, locked, data_root=data_root)
+    else:
+        catalogs = {
+            module: cli_data(binary, "inspect", "catalog", "--wasm", module, cwd=root)
+            for module in sorted((root / "plugins").glob("*/*.wasm"))
+        }
+    for module, manifest in catalogs.items():
+        if manifest["id"] != f"org.slew.{module.stem}":
+            raise ValueError(f"Unexpected plugin identity in {module.name}")
+        if plugin_check:
+            subprocess.run([plugin_check, module], check=True)
+
+
+def check_archive(archive, plugin_check=None, locked=None):
     root = Path(__file__).resolve().parents[2]
     check_archive_metadata(archive)
     with tempfile.TemporaryDirectory(prefix="slew-package-test-") as tmp:
@@ -108,10 +131,11 @@ def check_archive(archive, plugin_check=None):
         suffix = ".zip" if os.name == "nt" else ".tar.gz"
         if not package.name.startswith("slew-v") or archive.name != package.name + suffix:
             raise ValueError(f"Unexpected package name: {archive.name}")
-        check_inventory(root, package)
+        check_inventory(root, package, locked)
         examples = package / "examples/cli"
 
         binary = package / ("slew-cli.exe" if os.name == "nt" else "slew-cli")
+        check_plugins(package, binary, plugin_check, locked)
 
         def cli(*args):
             return cli_data(binary, *args, cwd=package)
@@ -145,12 +169,6 @@ def check_archive(archive, plugin_check=None):
             if source["path"] != f"../../../plugins/{plugin}/{plugin}.wasm" or source["fallback"] != "":
                 raise ValueError(f"Non-portable dependency in {project.name}")
 
-        for module in sorted((package / "plugins").glob("*/*.wasm")):
-            manifest = cli("inspect", "catalog", "--wasm", module)
-            if manifest["id"] != f"org.slew.{module.stem}":
-                raise ValueError(f"Unexpected plugin identity in {module.name}")
-            if plugin_check:
-                subprocess.run([plugin_check, module], check=True)
         for project in sorted((package / "examples").rglob("*.lrs")):
             report = cli("inspect", "check", project)
             if not report["ok"]:
@@ -206,7 +224,7 @@ def check_tar_bytes(payload, executable_names):
                 raise ValueError(f"Unexpected .deb tar metadata for {entry.name}")
 
 
-def check_deb(archive, plugin_check=None):
+def check_deb(archive, plugin_check=None, locked=None):
     root = Path(__file__).resolve().parents[2]
     raw = archive.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
@@ -284,12 +302,7 @@ def check_deb(archive, plugin_check=None):
         def cli(*args):
             return cli_data(cli_bin, *args, cwd=share_dir)
 
-        for module in sorted((share_dir / "plugins").glob("*/*.wasm")):
-            manifest = cli("inspect", "catalog", "--wasm", module)
-            if manifest["id"] != f"org.slew.{module.stem}":
-                raise ValueError(f"Unexpected plugin identity in .deb: {module.name}")
-            if plugin_check:
-                subprocess.run([plugin_check, module], check=True)
+        check_plugins(share_dir, cli_bin, plugin_check, locked, data_root=data_dir)
         for project in sorted((share_dir / "examples").rglob("*.lrs")):
             report = cli("inspect", "check", project)
             if not report["ok"]:
@@ -300,14 +313,83 @@ def check_deb(archive, plugin_check=None):
             raise ValueError(f".deb simulation failed: {run}")
 
 
+class PluginLockTests(unittest.TestCase):
+    """Exercise the shared lock checks without a host build or official binaries."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.path = self.root / "plugins.lock.json"
+        self.entries = []
+        for name in OFFICIAL_MODULES:
+            target = f"plugins/{name}/{name}.wasm"
+            data = name.encode()
+            (self.root / target).parent.mkdir(parents=True)
+            (self.root / target).write_bytes(data)
+            self.entries.append({
+                "name": name, "id": f"org.slew.{name}", "version": "1", "abi": 5,
+                "target_path": target, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                "url": f"https://github.com/Zebraine/slew-plugins/releases/download/v1/{name}.wasm",
+            })
+        self.doc = {"schema": 1, "repository": "Zebraine/slew-plugins", "tag": "v1", "entries": self.entries}
+        self.path.write_text(json.dumps(self.doc), encoding="utf-8")
+
+    def test_strict_release_selection(self):
+        self.assertEqual(tuple(read_plugins_lock(self.path)), OFFICIAL_MODULES)
+        for key, value in (("schema", True), ("repository", "other/plugins"), ("tag", "latest"),
+                           ("entries", self.entries[:-1]), ("entries", self.entries[::-1])):
+            self.path.write_text(json.dumps({**self.doc, key: value}), encoding="utf-8")
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                read_plugins_lock(self.path)
+        for key, value in (("target_path", "../course.wasm"), ("size", False), ("abi", 6),
+                           ("sha256", "F" * 64), ("url", "https://example.com/other.wasm")):
+            entries = [{**self.entries[0], key: value}, *self.entries[1:]]
+            self.path.write_text(json.dumps({**self.doc, "entries": entries}), encoding="utf-8")
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                read_plugins_lock(self.path)
+        raw = json.dumps(self.doc).replace('"schema": 1', '"schema": 1, "schema": 1')
+        self.path.write_text(raw, encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Duplicate field"):
+            read_plugins_lock(self.path)
+
+    @patch("package.cli_data")
+    def test_extracted_inventory_bytes_and_identity(self, catalog):
+        locked = read_plugins_lock(self.path)
+        catalog.side_effect = lambda *args, **kwargs: locked[args[-1].stem]
+        check_plugins(self.root, "cli", None, locked)
+        self.assertEqual(catalog.call_count, 7)
+        extra = self.root / "stray.WASM"
+        extra.touch()
+        with self.assertRaisesRegex(ValueError, "Unexpected"):
+            check_plugins(self.root, "cli", None, locked)
+        extra.unlink()
+        module = self.root / self.entries[0]["target_path"]
+        module.write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "size"):
+            check_plugins(self.root, "cli", None, locked)
+        module.write_bytes(b"COURSE")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            check_plugins(self.root, "cli", None, locked)
+        module.write_bytes(b"course")
+        catalog.side_effect = None
+        for key, value in (("id", "other"), ("abi", 4), ("version", "2")):
+            catalog.return_value = {**self.entries[0], key: value}
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "identity"):
+                check_plugins(self.root, "cli", None, locked)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--plugin-check", type=Path, help="Native slew-plugin-check executable")
+    parser.add_argument("--plugins-lock", type=Path, metavar="FILE",
+                        help="Check extracted modules against a reviewed release lock")
     args = parser.parse_args()
     archive = args.archive.resolve()
     plugin_check = args.plugin_check.resolve() if args.plugin_check else None
+    locked = read_plugins_lock(args.plugins_lock) if args.plugins_lock is not None else None
     if archive.suffix == ".deb":
-        check_deb(archive, plugin_check)
+        check_deb(archive, plugin_check, locked)
     else:
-        check_archive(archive, plugin_check)
+        check_archive(archive, plugin_check, locked)
