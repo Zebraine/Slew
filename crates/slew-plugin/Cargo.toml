@@ -22,6 +22,7 @@ sha2 = { version = "=0.10.9" }
 libc = { version = "=0.2.192" }
 
 [dev-dependencies]
+slew-plugin-fixtures.workspace = true
 wat = "=1.264.0"
 [lints]
 workspace = true

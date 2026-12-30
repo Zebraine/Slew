@@ -1,0 +1,18 @@
+[package]
+name = "slew-plugin-fixtures"
+description = "Test-only synthetic ABI 5 Wasm guests for Slew hosts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish = false
+
+[dependencies]
+getrandom = "=0.4.4"
+slew-plugin-api.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wat = "=1.264.0"
+
+[lints]
+workspace = true

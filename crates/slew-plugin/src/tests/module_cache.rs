@@ -219,9 +219,18 @@ fn legacy_and_disallowed_modules_never_open_the_native_cache() {
 }
 
 #[test]
-fn game_modules_stay_warm_in_both_orders_across_fresh_engines() {
-    let display = include_bytes!("../../../../plugins/display/display.wasm").as_slice();
-    let input = include_bytes!("../../../../plugins/input/input.wasm").as_slice();
+fn distinct_modules_stay_warm_in_both_orders_across_fresh_engines() {
+    let mut screen = slew_plugin_fixtures::Fixture::new(manifest());
+    screen.image = Some(slew_plugin_api::raster::Image {
+        revision: 1,
+        width: 1,
+        height: 1,
+        bounds: [[-10, -10], [10, 10]],
+        pixels: vec![80, 140, 200, 255],
+    });
+    let display = screen.wasm();
+    let display = display.as_slice();
+    let input = slew_plugin_fixtures::keyboard();
     let tmp = Private::new("game");
     for (i, [a, b]) in [[display, input], [input, display]].into_iter().enumerate() {
         let root = tmp.0.join(i.to_string());
@@ -233,6 +242,16 @@ fn game_modules_stay_warm_in_both_orders_across_fresh_engines() {
             let (plugin, outcome) = load(bytes, &root).unwrap();
             assert_eq!(outcome, Outcome::Hit);
             assert_eq!(plugin.manifest(), expected.manifest());
+            if bytes == display {
+                let mut instance = plugin
+                    .instantiate_stable(&screen.manifest.components()[0])
+                    .unwrap();
+                let state = instance.reset(&[]).unwrap().state;
+                assert_eq!(
+                    instance.raster(&state, None).unwrap().as_deref(),
+                    screen.image.as_ref()
+                );
+            }
         }
         assert_eq!(fs::read_dir(root).unwrap().count(), 2);
     }

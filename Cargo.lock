@@ -2485,6 +2485,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "slew-plugin-api",
+ "slew-plugin-fixtures",
  "wasmparser",
  "wasmtime",
  "wat",
@@ -2497,6 +2498,17 @@ dependencies = [
  "serde",
  "serde_json",
  "zerocopy",
+]
+
+[[package]]
+name = "slew-plugin-fixtures"
+version = "0.8.0"
+dependencies = [
+ "getrandom",
+ "serde",
+ "serde_json",
+ "slew-plugin-api",
+ "wat",
 ]
 
 [[package]]

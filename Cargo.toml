@@ -9,6 +9,7 @@ members = [
     "crates/slew-examples",
     "plugins/course/components",
     "crates/slew-plugin-api",
+    "crates/slew-plugin-fixtures",
     "crates/slew-plugin",
     "crates/slew-plugin-sdk",
     "plugins/course",
@@ -38,6 +39,7 @@ slew-preferences = { path = "crates/slew-preferences" }
 slew-core = { path = "crates/slew-core" }
 slew-course = { path = "plugins/course/components" }
 slew-plugin-api = { path = "crates/slew-plugin-api", version = "=0.8.0" }
+slew-plugin-fixtures = { path = "crates/slew-plugin-fixtures" }
 slew-plugin = { path = "crates/slew-plugin" }
 slew-plugin-sdk = { path = "crates/slew-plugin-sdk" }
 serde = { version = "=1.0.230", features = ["derive"] }
