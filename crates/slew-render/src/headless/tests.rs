@@ -442,3 +442,143 @@ fn static_plugin_ink_respects_rotation_alpha_and_body_clip() {
         }
     }
 }
+
+#[test]
+fn native_png_renders_live_devices_and_annotation_ink_without_editor_overlays() {
+    use slew_core::{BreakpointMode, CalloutArrow, CalloutElbow};
+    let mut p = Project::default();
+    let c = &mut p.main_circuit_mut().circuit;
+    c.add_component(Component::new(Kind::BitSlice, Point::new(60, 40)));
+    c.add_component(Component::new(Kind::ReductionGate, Point::new(130, 40)));
+    let pulse = c.add_component(Component::new(Kind::ResetPulse, Point::new(180, 40)));
+    let mut stop = Component::new(Kind::Breakpoint, Point::new(210, 40));
+    stop.breakpoint.mode = BreakpointMode::AssertEqual;
+    let stop = c.add_component(stop);
+    let bar = c.add_component(Component::new(Kind::LedBar, Point::new(270, 40)));
+    let mut display = Component::new(Kind::HexDisplay, Point::new(35, 150));
+    display.io.set_hex_digits(8);
+    display.io.hex_show_dp = true;
+    let hex = c.add_component(display);
+    let mut callout = Component::new(Kind::Callout, Point::new(30, 220));
+    callout.label = "Address bus".into();
+    callout.callout.dx = 170;
+    callout.callout.dy = -50;
+    callout.callout.elbow = CalloutElbow::Hv;
+    callout.callout.arrow = CalloutArrow::Both;
+    c.add_component(callout);
+    let mut v = SimulationView::default();
+    v.reset_pulse_remaining.insert(pulse, 1);
+    v.active_breakpoints.insert(stop);
+    v.led_bar_lights.insert(
+        bar,
+        vec![true, false, true, false, true, false, true, false],
+    );
+    v.hex_indicators.insert(
+        hex,
+        (0..8)
+            .map(|i| {
+                let mut cell = [false; 8];
+                cell[0] = i % 2 == 0;
+                cell[7] = i % 2 != 0;
+                cell
+            })
+            .collect(),
+    );
+    let render = |snapshot| {
+        let options = RenderOptions {
+            viewport: Some(RectF::from_min_size(PointF::ZERO, Vec2F::new(380., 260.))),
+            show_grid: false,
+            show_values: false,
+            inspect_visuals: true,
+            ..Default::default()
+        };
+        let out = render_project_png(&p, snapshot, &options).unwrap();
+        let inspect = out.visual_inspection.unwrap();
+        assert_eq!(inspect.text_count, 6);
+        assert_eq!(inspect.text_overlap_count, 0, "{:?}", inspect.text_overlaps);
+        image::load_from_memory(&out.png).unwrap().into_rgba8()
+    };
+    let dark = render(None);
+    let live = render(Some(&v));
+    assert_ne!(dark[(170, 40)], live[(170, 40)]);
+    assert_ne!(dark[(225, 17)], live[(225, 17)]);
+    let red = image::Rgba([240, 0, 0, 255]);
+    for i in 0..8 {
+        assert_eq!(live[(275 + 10 * i, 40)] == red, i % 2 == 0);
+        assert_eq!(live[(39 + 40 * i, 120)] == red, i % 2 == 0);
+        assert_eq!(live[(55 + 40 * i, 143)] == red, i % 2 != 0);
+    }
+    let blue = image::Rgba([23, 88, 203, 255]);
+    for xy in [(100, 220), (200, 200), (40, 203)] {
+        assert_eq!(live[xy], blue, "{xy:?}");
+    }
+    let background = live[(0, 0)];
+    assert_ne!(live[(38, 224)], background);
+    assert_ne!(live[(204, 178)], background);
+    assert_eq!(live[(140, 180)], background);
+    for center in [40, 110] {
+        assert!((center - 10..center + 10).any(|x| (36..44).any(|y| live[(x, y)] != background)));
+    }
+}
+
+#[test]
+fn native_static_text_matches_measured_scene_ink_at_every_orientation() {
+    use slew_editor::scene::{CanvasSink, DrawOp};
+    let sink = SceneSink::new(1.);
+    let mut fonts = std::collections::BTreeSet::new();
+    let view = Viewport {
+        camera: Camera {
+            offset: Vec2F::ZERO,
+            zoom: 1.,
+        },
+        rect: RectF::from_min_size(PointF::ZERO, Vec2F::splat(320.)),
+    };
+    let painter = sink.painter(view.rect, &Settings::default());
+    for kind in [
+        Kind::BitSlice,
+        Kind::ReductionGate,
+        Kind::Breakpoint,
+        Kind::Callout,
+    ] {
+        for facing in slew_core::Facing::ALL {
+            let mut c = Component::new(kind, Point::new(120, 120));
+            if kind.rotatable() {
+                c.facing = facing;
+            }
+            if kind == Kind::Breakpoint {
+                c.breakpoint.mode = slew_core::BreakpointMode::AssertEqual;
+            }
+            if kind == Kind::Callout {
+                c.label = "Tail badge".into();
+            }
+            let measured = sink.measure_static_labels(&c, &mut fonts).unwrap();
+            drawing::component(&painter, &view, &c, false, false, None, None);
+            let scene = sink.take();
+            let text: Vec<_> = scene
+                .iter()
+                .filter_map(|o| {
+                    if let DrawOp::Text(t) = o {
+                        Some(t)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            assert_eq!(measured.len(), text.len());
+            assert!(!text.is_empty());
+            for (item, op) in measured.iter().zip(text) {
+                assert_eq!(item.label.op.text, op.text);
+                assert_eq!(item.ink, sink.measure(op).ink);
+                if kind == Kind::Callout {
+                    assert!(
+                        scene
+                            .iter()
+                            .any(|o| matches!(o,DrawOp::Rect{rect,..} if *rect==item.bounds))
+                    );
+                } else {
+                    assert_eq!(item.bounds, item.ink);
+                }
+            }
+        }
+    }
+}

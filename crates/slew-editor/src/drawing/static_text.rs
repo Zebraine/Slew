@@ -51,10 +51,10 @@ impl StaticText {
         self.bounds(TextMetrics { size, ink })
     }
 
-    /// Include the visible pill behind a Frame title. All other labels use
+    /// Include the visible pill behind a Frame or Callout title. All other labels use
     /// the clipped glyph enclosure, with rotation already applied by the sink.
     pub fn bounds(&self, metrics: TextMetrics) -> RectF {
-        let bounds = if self.kind == "frame_badge" {
+        let bounds = if matches!(self.kind, "frame_badge" | "callout_badge") {
             frame::badge_bounds(&self.op, metrics, 1.)
         } else {
             metrics.ink
@@ -168,6 +168,8 @@ pub fn static_labels(c: &Component, metrics: &dyn CanvasSink) -> Vec<StaticText>
         .map(|(kind, op)| StaticText {
             kind: if c.kind == Kind::Frame {
                 "frame_badge"
+            } else if c.kind == Kind::Callout {
+                "callout_badge"
             } else {
                 kind
             },
@@ -180,6 +182,16 @@ pub fn static_labels(c: &Component, metrics: &dyn CanvasSink) -> Vec<StaticText>
     let [r, g, b] = c.color;
     let color = Rgba8::new(r, g, b, c.color_alpha);
     match c.kind {
+        Kind::BitSlice | Kind::ReductionGate | Kind::Breakpoint => {
+            primitives::captions(&canvas, c, color, |kind, op| {
+                labels.push(StaticText {
+                    kind,
+                    op,
+                    clip: None,
+                    branch_index: None,
+                })
+            });
+        }
         Kind::Splitter => {
             labels.extend(splitter_labels(&canvas, c, color, &c.local_ports()));
         }

@@ -15,6 +15,7 @@ mod parity;
 mod pla;
 mod plexers;
 mod plugins;
+mod primitives;
 mod sequential;
 mod static_text;
 pub use static_text::{StaticText, static_labels};
@@ -51,7 +52,7 @@ pub fn dash_pattern(tone: crate::SignalTone) -> Option<DashPattern> {
         _ => None,
     }
 }
-/// Paint frame underlays, wires and their values, junctions and component bodies in document order.
+/// Paint annotation underlays, wires and their values, junctions and component bodies in document order.
 /// Live labels, ports and selection marks follow each body. Call [background()]
 /// before this pass and [overlays()] afterwards for the interactive editor.
 /// Use a separate [CircuitCache] for each measurement backend.
@@ -103,15 +104,15 @@ pub fn editor_circuit(
         cache,
         editor.display,
     );
-    if !cache.visible_frames.is_empty() {
-        let mut badges = editor.frame_badges.borrow_mut();
+    if !cache.visible_underlays.is_empty() {
+        let mut badges = editor.annotation_badges.borrow_mut();
         let view = (canvas.camera.zoom, p.pixels_per_point, p.compact);
         if badges.revision != session.circuit_revision() || badges.view != view {
             badges.revision = session.circuit_revision();
             badges.view = view;
             badges.bounds.clear();
         }
-        for &i in &cache.visible_frames {
+        for &i in &cache.visible_underlays {
             let c = &session.circuit.components[i];
             if !c.label.is_empty() {
                 badges.bounds.entry(c.id).or_insert_with(|| {
@@ -154,8 +155,8 @@ fn paint_circuit(
         contrast,
         show_live_values: display.show_live_values,
     };
-    for i in 0..cache.visible_frames.len() {
-        let index = cache.visible_frames[i];
+    for i in 0..cache.visible_underlays.len() {
+        let index = cache.visible_underlays[i];
         cache.component(index, p, canvas, &circuit.components[index], ink);
     }
     let badges = &mut cache.badges;
@@ -393,7 +394,7 @@ fn component_with_ports(
         ink
     } else if ghost {
         accent.opacity(0.45)
-    } else if c.kind == Kind::Frame {
+    } else if matches!(c.kind, Kind::Frame | Kind::Callout) {
         let [r, g, b] = c.color;
         Rgba8::new(r, g, b, c.color_alpha)
     } else {
@@ -459,7 +460,7 @@ fn component_with_ports(
             Stroke::new(1.5, accent),
             Placement::Outside,
         );
-    } else if selected {
+    } else if selected && c.kind != Kind::Callout {
         let b = bounds(c);
         let r = RectF::from_min_max(
             canvas.screen_vec(b.min.to_vec()),
@@ -520,7 +521,7 @@ fn body(
     color: Rgba8,
 ) {
     body_graphics(p, canvas, c, ghost, ink, color);
-    if c.kind != Kind::Frame {
+    if !matches!(c.kind, Kind::Frame | Kind::Callout) {
         component_labels(c, canvas, color, p.compact, |_, op| p.add(DrawOp::Text(op)));
     }
 }
@@ -588,6 +589,7 @@ fn body_graphics(
         | Kind::Keyboard
         | Kind::Tty
         | Kind::Led
+        | Kind::LedBar
         | Kind::SevenSegment
         | Kind::RgbLed
         | Kind::DotMatrix
@@ -888,28 +890,10 @@ fn body_graphics(
                 true,
             );
         }
-        Kind::Callout => path(
-            vec![Vec2F::ZERO, vec2(c.callout.dx as f32, c.callout.dy as f32)],
-            false,
-        ),
-        Kind::BitSlice
-        | Kind::ReductionGate
-        | Kind::ResetPulse
-        | Kind::LedBar
-        | Kind::Breakpoint => {
-            let rect = bounds(c);
-            p.rect(
-                RectF::from_min_max(
-                    canvas.screen_vec(rect.min.to_vec()),
-                    canvas.screen_vec(rect.max.to_vec()),
-                ),
-                2.,
-                fill,
-                stroke,
-                Placement::Inside,
-            );
+        Kind::BitSlice | Kind::ReductionGate | Kind::ResetPulse | Kind::Breakpoint => {
+            primitives::draw(p, canvas, c, color, fill, simulation)
         }
-        Kind::Frame => frame::draw(p, canvas, c, color),
+        Kind::Frame | Kind::Callout => frame::draw(p, canvas, c, color),
         Kind::Text => {}
     }
 }
@@ -939,7 +923,7 @@ fn component_labels(
     compact: Option<f32>,
     mut emit: impl FnMut(&'static str, TextOp),
 ) {
-    if c.kind == Kind::Frame {
+    if matches!(c.kind, Kind::Frame | Kind::Callout) {
         if !c.label.is_empty() {
             emit("label", frame::title(canvas, c, color));
         }
@@ -999,6 +983,9 @@ fn component_labels(
                 | Kind::DipSwitch
                 | Kind::Slider
                 | Kind::Led
+                | Kind::LedBar
+                | Kind::ResetPulse
+                | Kind::Breakpoint
                 | Kind::RgbLed
         ) {
             match c.label_facing {

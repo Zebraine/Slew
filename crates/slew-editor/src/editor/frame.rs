@@ -1,4 +1,4 @@
-//! Hollow picking and snapped, opposite-corner frame gestures.
+//! Hollow annotation picking and snapped gestures with a pinned opposite handle.
 use super::*;
 use slew_core::FrameOptions;
 use std::collections::BTreeMap;
@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 /// Screen measurements are derived from the current renderer, never serialized.
 /// Before the first draw, picking uses the core document estimate.
 #[derive(Default)]
-pub(crate) struct FrameBadges {
+pub(crate) struct AnnotationBadges {
     pub revision: u64,
     pub view: (f32, f32, Option<f32>),
     pub bounds: BTreeMap<Id, RectF>,
@@ -53,36 +53,94 @@ impl Corner {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Handle {
+    Frame(Corner),
+    Tail,
+    Head,
+}
+
+impl Handle {
+    pub(crate) fn cursor(self) -> crate::drawing::CanvasCursor {
+        use crate::drawing::CanvasCursor;
+        match self {
+            Self::Frame(c) if c.nwse() => CanvasCursor::ResizeNwse,
+            Self::Frame(_) => CanvasCursor::ResizeNesw,
+            Self::Tail | Self::Head => CanvasCursor::Grab,
+        }
+    }
+
+    pub(super) fn resize(self, c: &mut Component, at: Point) {
+        if let Self::Frame(corner) = self {
+            return corner.resize(c, at);
+        }
+        let tail = matches!(self, Self::Tail);
+        let fixed = if tail {
+            c.callout.head(c.position)
+        } else {
+            c.position
+        };
+        let axis = |a: i32, b: i32| {
+            b.clamp(-FrameOptions::LIMIT, FrameOptions::LIMIT)
+                .clamp(a - FrameOptions::MAX, a + FrameOptions::MAX)
+        };
+        let at = Point::new(axis(fixed.x, at.x), axis(fixed.y, at.y));
+        if fixed == at {
+            return;
+        }
+        let (start, end) = if tail { (at, fixed) } else { (fixed, at) };
+        c.position = start;
+        c.callout.dx = end.x - start.x;
+        c.callout.dy = end.y - start.y;
+    }
+}
+
 impl<O: ProjectObserver> Editor<O> {
-    pub(crate) fn selected_frame(&self) -> Option<&Component> {
+    pub(crate) fn selected_annotation(&self) -> Option<&Component> {
         if self.tool != Tool::Select || self.session.selection.len() != 1 || self.is_read_only() {
             return None;
         }
         self.session
             .circuit
             .component(*self.session.selection.first()?)
-            .filter(|c| c.kind == Kind::Frame)
+            .filter(|c| matches!(c.kind, Kind::Frame | Kind::Callout))
     }
 
-    pub(crate) fn frame_handle(
+    pub(crate) fn annotation_handle(
         &self,
         hit: Option<Id>,
         world: Vec2F,
         tolerance: f32,
-    ) -> Option<(Id, Corner)> {
-        if let Some(Gesture::ResizeFrame { id, corner, .. }) = self.gesture {
-            return Some((id, corner));
+    ) -> Option<(Id, Handle)> {
+        if let Some(Gesture::ResizeAnnotation { id, handle, .. }) = self.gesture {
+            return Some((id, handle));
         }
-        let c = self.selected_frame().filter(|c| Some(c.id) == hit)?;
+        let c = self.selected_annotation()?;
+        if c.kind == Kind::Callout {
+            let tail = (bounds::pos(c.position).to_vec() - world).length();
+            let head = (bounds::pos(c.callout.head(c.position)).to_vec() - world).length();
+            return (tail.min(head) <= tolerance).then_some((
+                c.id,
+                if tail < head {
+                    Handle::Tail
+                } else {
+                    Handle::Head
+                },
+            ));
+        }
+        if hit != Some(c.id) {
+            return None;
+        }
         let r = bounds::bounds(c);
-        Corner::at(r, world.to_point(), edge_tolerance(r, tolerance)).map(|corner| (c.id, corner))
+        Corner::at(r, world.to_point(), edge_tolerance(r, tolerance))
+            .map(|corner| (c.id, Handle::Frame(corner)))
     }
 
-    fn frame_badge(&self, c: &Component) -> Option<RectF> {
+    fn annotation_badge(&self, c: &Component) -> Option<RectF> {
         if c.label.is_empty() {
             return None;
         }
-        let badges = self.frame_badges.borrow();
+        let badges = self.annotation_badges.borrow();
         if badges.revision == self.session.circuit_revision()
             && let Some(&r) = badges.bounds.get(&c.id)
         {
@@ -92,27 +150,50 @@ impl<O: ProjectObserver> Editor<O> {
             .map(|(a, b)| RectF::from_min_max(bounds::pos(a), bounds::pos(b)))
     }
 
-    pub(super) fn frame_hit(&self, c: &Component, point: PointF, tolerance: f32) -> bool {
+    pub(super) fn annotation_hit(&self, c: &Component, point: PointF, tolerance: f32) -> bool {
+        if c.kind == Kind::Callout {
+            return self.annotation_badge(c).is_some_and(|b| b.contains(point))
+                || bounds::callout_segments(c).iter().any(|&[a, b]| {
+                    bounds::segment_distance(a, b, point.to_vec()) <= tolerance.max(1.)
+                });
+        }
         let r = bounds::bounds(c);
         let t = edge_tolerance(r, tolerance);
         (r.expand(t).contains(point) && !strictly_inside(r.shrink(t), point))
-            || self.frame_badge(c).is_some_and(|b| b.contains(point))
+            || self.annotation_badge(c).is_some_and(|b| b.contains(point))
     }
 
     pub(super) fn marquee_hits(&self, c: &Component, rect: RectF) -> bool {
         let r = bounds::bounds(c);
+        if c.kind == Kind::Callout {
+            return self.annotation_badge(c).is_some_and(|b| b.intersects(rect))
+                || bounds::callout_segments(c).iter().any(|&[a, b]| {
+                    // The box axes and the segment normal are the separating axes.
+                    let normal = Vec2F::new(a.y - b.y, b.x - a.x);
+                    rect.intersects(RectF::from_points(a.to_point(), b.to_point()))
+                        && (rect.center().to_vec() - a).dot(normal).abs()
+                            <= rect.size().dot(normal.abs()) * 0.5
+                });
+        }
         if c.kind != Kind::Frame {
             return r.intersects(rect);
         }
         (rect.intersects(r) && !(strictly_inside(r, rect.min) && strictly_inside(r, rect.max)))
-            || self.frame_badge(c).is_some_and(|b| b.intersects(rect))
+            || self.annotation_badge(c).is_some_and(|b| b.intersects(rect))
     }
 
     pub(crate) fn placement_at(&self, at: Point) -> Component {
         let mut c = self.template.clone();
         c.position = at;
-        if c.kind == Kind::Frame {
-            if let Some(Gesture::PlaceFrame { start }) = self.gesture {
+        if c.kind == Kind::Callout {
+            if let Some(Gesture::PlaceAnnotation { start }) = self.gesture {
+                let limit = FrameOptions::LIMIT;
+                c.position = Point::new(start.x.clamp(-limit, limit), start.y.clamp(-limit, limit));
+                Handle::Head.resize(&mut c, at);
+            }
+            c.position = c.callout.clamp_position(c.position);
+        } else if c.kind == Kind::Frame {
+            if let Some(Gesture::PlaceAnnotation { start }) = self.gesture {
                 let corner = Corner {
                     left: at.x < start.x,
                     top: at.y < start.y,

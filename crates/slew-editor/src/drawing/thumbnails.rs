@@ -177,6 +177,50 @@ impl Thumbnail {
                 };
                 self.path(outline.into_iter().map(world), true);
             }
+            Kind::ResetPulse => {
+                self.rectangle(bounds(c));
+                let y = if c.reset_pulse.active_high { 4. } else { -4. };
+                self.path(
+                    [
+                        vec2(-16., y),
+                        vec2(-13., y),
+                        vec2(-13., -y),
+                        vec2(-8., -y),
+                        vec2(-8., y),
+                        vec2(-4., y),
+                    ]
+                    .map(world),
+                    false,
+                );
+            }
+            Kind::Breakpoint => {
+                let r = bounds(c);
+                let inset = 6.;
+                self.path(
+                    [
+                        r.left_top() + vec2(inset, 0.),
+                        r.right_top() - vec2(inset, 0.),
+                        r.right_top() + vec2(0., inset),
+                        r.right_bottom() - vec2(0., inset),
+                        r.right_bottom() - vec2(inset, 0.),
+                        r.left_bottom() + vec2(inset, 0.),
+                        r.left_bottom() - vec2(0., inset),
+                        r.left_top() + vec2(0., inset),
+                    ],
+                    true,
+                );
+            }
+            Kind::LedBar | Kind::HexDisplay => {
+                self.rectangle(bounds(c));
+                let [min, max] = c.io_body();
+                let pitch = if c.kind == Kind::LedBar { 10 } else { 40 };
+                for x in (min.x + pitch..max.x).step_by(pitch as usize) {
+                    self.path(
+                        [min.y, max.y].map(|y| world(vec2(x as f32, y as f32))),
+                        false,
+                    );
+                }
+            }
             Kind::Parity(_)
             | Kind::ControlledBuffer
             | Kind::ControlledInverter
@@ -190,9 +234,6 @@ impl Thumbnail {
             | Kind::Splitter
             | Kind::BitSlice
             | Kind::ReductionGate
-            | Kind::ResetPulse
-            | Kind::LedBar
-            | Kind::Breakpoint
             | Kind::BitExtender
             | Kind::Clock
             | Kind::FlipFlop(_)
@@ -209,7 +250,6 @@ impl Thumbnail {
             | Kind::Keyboard
             | Kind::Tty
             | Kind::SevenSegment
-            | Kind::HexDisplay
             | Kind::DotMatrix
             | Kind::Rom
             | Kind::PlaRom

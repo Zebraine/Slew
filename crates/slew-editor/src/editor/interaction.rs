@@ -41,11 +41,11 @@ impl<O: ProjectObserver> Editor<O> {
     }
     pub fn hit(&self, world: Vec2F, tolerance: f32) -> Option<Id> {
         let point = world.to_point();
-        let mut frame = None;
+        let mut underlay = None;
         for c in self.session.circuit.components.iter().rev() {
-            if c.kind == Kind::Frame {
-                if frame.is_none() && self.frame_hit(c, point, tolerance) {
-                    frame = Some(c.id);
+            if matches!(c.kind, Kind::Frame | Kind::Callout) {
+                if underlay.is_none() && self.annotation_hit(c, point, tolerance) {
+                    underlay = Some(c.id);
                 }
             } else if bounds::bounds(c).expand(tolerance * 0.3).contains(point) {
                 return Some(c.id);
@@ -53,7 +53,7 @@ impl<O: ProjectObserver> Editor<O> {
         }
         self.wire_at(world, tolerance).or_else(|| {
             // A port halo can extend beyond its component body.
-            frame.map(|id| {
+            underlay.map(|id| {
                 self.nearest_port(world, tolerance)
                     .map_or(id, |(owner, _)| owner)
             })
@@ -204,7 +204,7 @@ impl<O: ProjectObserver> Editor<O> {
                 self.update_drag(canvas.world(pos), tolerance, canvas.modifiers.shift);
             }
             if canvas.drag_stopped {
-                if matches!(self.gesture, Some(Gesture::PlaceFrame { .. }))
+                if matches!(self.gesture, Some(Gesture::PlaceAnnotation { .. }))
                     && let Some(pos) = pointer
                 {
                     let world = canvas.world(pos);
@@ -213,7 +213,7 @@ impl<O: ProjectObserver> Editor<O> {
                 match self.gesture.take() {
                     Some(
                         Gesture::Move { before, .. }
-                        | Gesture::ResizeFrame { before, .. }
+                        | Gesture::ResizeAnnotation { before, .. }
                         | Gesture::Endpoint { before, .. }
                         | Gesture::Slider { before, .. },
                     ) => self.record(before),
@@ -286,8 +286,8 @@ impl<O: ProjectObserver> Editor<O> {
             }
             return;
         }
-        if self.tool == Tool::Place(Kind::Frame) {
-            self.gesture = Some(Gesture::PlaceFrame {
+        if matches!(self.tool, Tool::Place(Kind::Frame | Kind::Callout)) {
+            self.gesture = Some(Gesture::PlaceAnnotation {
                 start: Point::snapped(world.x, world.y),
             });
         } else if self.tool == Tool::Poke {
@@ -303,6 +303,13 @@ impl<O: ProjectObserver> Editor<O> {
                     before: self.snapshot(),
                 });
             }
+        } else if let Some((id, handle)) = self.annotation_handle(hit, world, tolerance) {
+            self.wire_start = None;
+            self.gesture = Some(Gesture::ResizeAnnotation {
+                id,
+                handle,
+                before: self.snapshot(),
+            });
         } else if self.tool == Tool::Wire
             || (self.tool == Tool::Select
                 && !ctrl
@@ -317,13 +324,7 @@ impl<O: ProjectObserver> Editor<O> {
             self.gesture = Some(Gesture::Wire { start, end: start });
         } else if self.tool == Tool::Select {
             self.wire_start = None;
-            if let Some((id, corner)) = self.frame_handle(hit, world, tolerance) {
-                self.gesture = Some(Gesture::ResizeFrame {
-                    id,
-                    corner,
-                    before: self.snapshot(),
-                });
-            } else if let Some((wire, fixed)) = selected_endpoint.filter(|_| !ctrl) {
+            if let Some((wire, fixed)) = selected_endpoint.filter(|_| !ctrl) {
                 self.gesture = Some(Gesture::Endpoint {
                     end: if wire.a == fixed { wire.b } else { wire.a },
                     before: self.snapshot(),
@@ -355,7 +356,7 @@ impl<O: ProjectObserver> Editor<O> {
     }
     fn update_drag(&mut self, world: Vec2F, tolerance: f32, shift: bool) {
         let snap = match self.gesture {
-            None | Some(Gesture::PlaceFrame { .. }) => return,
+            None | Some(Gesture::PlaceAnnotation { .. }) => return,
             Some(Gesture::Wire { .. } | Gesture::Endpoint { .. }) => {
                 self.connection_point(world, tolerance)
             }
@@ -363,8 +364,8 @@ impl<O: ProjectObserver> Editor<O> {
         };
         if let Some(gesture) = &mut self.gesture {
             match gesture {
-                Gesture::PlaceFrame { .. } => {}
-                Gesture::ResizeFrame { id, corner, .. } => {
+                Gesture::PlaceAnnotation { .. } => {}
+                Gesture::ResizeAnnotation { id, handle, .. } => {
                     if let Some(c) = self
                         .session
                         .circuit
@@ -372,7 +373,7 @@ impl<O: ProjectObserver> Editor<O> {
                         .iter_mut()
                         .find(|c| c.id == *id)
                     {
-                        corner.resize(c, snap);
+                        handle.resize(c, snap);
                     }
                 }
                 Gesture::Slider { id, .. } => {
@@ -484,7 +485,16 @@ impl<O: ProjectObserver> Editor<O> {
                     if self.focus_plugin_keyboard(id, libraries) {
                         request_focus = true;
                     }
-                    if self.simulation.view.clocks.contains(&id) {
+                    if self
+                        .session
+                        .circuit
+                        .component(id)
+                        .is_some_and(|c| c.kind == Kind::ResetPulse)
+                    {
+                        self.simulation
+                            .actions
+                            .push(SimulationAction::TriggerResetPulse { id });
+                    } else if self.simulation.view.clocks.contains(&id) {
                         self.simulation
                             .actions
                             .push(SimulationAction::PokeClock { id });
@@ -525,7 +535,9 @@ impl<O: ProjectObserver> Editor<O> {
                     }
                 }
             }
-            Tool::Place(Kind::Frame) => self.place(Point::snapped(world.x, world.y)),
+            Tool::Place(Kind::Frame | Kind::Callout) => {
+                self.place(Point::snapped(world.x, world.y))
+            }
             Tool::Place(_) => self.place(snap),
             Tool::Wire => {
                 if !self.allow_edit() {

@@ -37,10 +37,46 @@ pub fn bounds(c: &Component) -> RectF {
 pub fn wire_distance(w: Wire, point: Vec2F) -> f32 {
     let a = pos(w.a).to_vec();
     let b = pos(w.b).to_vec();
+    segment_distance(a, b, point)
+}
+
+pub(crate) fn segment_distance(a: Vec2F, b: Vec2F, point: Vec2F) -> f32 {
     let segment = b - a;
     let t = ((point - a).dot(segment) / segment.length_sq().max(1.0)).clamp(0.0, 1.0);
     (point - (a + segment * t)).length()
 }
+/// Shaft and open arrow wings in world coordinates, shared by drawing and picking.
+pub(crate) fn callout_segments(c: &Component) -> Vec<[Vec2F; 2]> {
+    use slew_core::{CalloutArrow, CalloutElbow};
+    let tail = pos(c.position).to_vec();
+    let head = pos(c.callout.head(c.position)).to_vec();
+    let bend = match c.callout.elbow {
+        CalloutElbow::Hv => Vec2F::new(head.x, tail.y),
+        CalloutElbow::Vh => Vec2F::new(tail.x, head.y),
+        CalloutElbow::Straight => tail,
+    };
+    let mut segments = Vec::with_capacity(6);
+    let elbow = bend != tail && bend != head;
+    if elbow {
+        segments.extend([[tail, bend], [bend, head]]);
+    } else {
+        segments.push([tail, head]);
+    }
+    let mut arrow = |tip: Vec2F, from: Vec2F| {
+        let direction = from - tip;
+        let back = direction.normalized() * 8_f32.min(direction.length() * 0.65);
+        let wing = Vec2F::new(-back.y, back.x) * 0.55;
+        segments.extend([[tip, tip + back + wing], [tip, tip + back - wing]]);
+    };
+    if c.callout.arrow != CalloutArrow::None {
+        arrow(head, if elbow { bend } else { tail });
+    }
+    if c.callout.arrow == CalloutArrow::Both {
+        arrow(tail, if elbow { bend } else { head });
+    }
+    segments
+}
+
 pub fn sequential_body(c: &Component) -> (Point, Point) {
     c.sequential_body().into()
 }

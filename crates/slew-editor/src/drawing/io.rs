@@ -1,5 +1,6 @@
 use super::*;
 use slew_core::{Component, Facing, Kind, Point, Radix};
+const BEZEL: Rgba8 = Rgba8::new(20, 26, 35, 255);
 fn slider_text(c: &Component) -> String {
     let v = c.io.slider_value.min(c.slider_max());
     match c.radix {
@@ -251,75 +252,127 @@ pub(super) fn draw(
                 input_stroke(0),
             );
         }
+        Kind::LedBar => {
+            let lights = simulation.and_then(|v| v.led_bar_lights.get(&c.id));
+            let input = simulation.and_then(|v| v.ports.get(&(c.id, 0)));
+            let horizontal = matches!(c.facing, Facing::East | Facing::West);
+            let axis = |x, y| if horizontal { vec2(x, y) } else { vec2(y, x) };
+            p.rect(body, 2. * z, BEZEL, input_stroke(0), Placement::Inside);
+            for i in 0..usize::from(c.bits) {
+                let lit = lights.and_then(|v| v.get(i)).copied().unwrap_or(false);
+                let slot = RectF::from_min_size(
+                    body.min + axis(10. * i as f32 + 2., 3.) * z,
+                    axis(6., 14.) * z,
+                );
+                let led = color(if lit { c.io.on_color } else { c.io.off_color });
+                if lit {
+                    p.rect_filled(slot.expand(1.5 * z), 2. * z, led.opacity(0.32));
+                }
+                p.rect_filled(slot, 1.2 * z, led);
+                // SignalView binary is MSB first, even when the bar is reversed.
+                let index = match c.led_bar.bit_order {
+                    slew_core::LedBarOrder::MsbFirst => i,
+                    slew_core::LedBarOrder::LsbFirst => usize::from(c.bits) - 1 - i,
+                };
+                if let Some(bit @ (b'X' | b'E')) =
+                    input.and_then(|s| s.binary.as_bytes().get(index))
+                {
+                    let cue = if *bit == b'E' {
+                        palette.ink(crate::SignalTone::Error)
+                    } else {
+                        paint.muted
+                    };
+                    p.line_segment(
+                        [slot.left_bottom(), slot.right_top()],
+                        Stroke::new(1.5 * z, cue),
+                    );
+                }
+            }
+        }
         Kind::SevenSegment | Kind::HexDisplay => {
+            let hex = c.kind == Kind::HexDisplay;
+            let digits = if hex { c.io.hex_digits.clamp(1, 8) } else { 1 };
+            let extended = hex && (digits > 1 || !c.io.hex_show_dp);
+            let default = slew_core::Io::default();
+            let dark = extended && c.io.background == default.background;
+            let off = if dark && c.io.off_color == default.off_color {
+                [62, 70, 81, 255]
+            } else {
+                c.io.off_color
+            };
             p.rect(
                 body,
                 3.0 * z,
-                color(c.io.background),
+                if dark { BEZEL } else { color(c.io.background) },
                 input_stroke(0),
                 Placement::Inside,
             );
-            // The seven visual segments share the measured standalone display geometry.
-            let segments = [
-                ((10, 30), (28, 30)),
-                ((6, 10), (6, 27)),
-                ((10, 8), (28, 8)),
-                ((31, 10), (31, 27)),
-                ((6, 33), (6, 50)),
-                ((10, 52), (28, 52)),
-                ((31, 33), (31, 50)),
-            ];
-            // Keep the document's on/off fills. Each segment has its own signal
-            // outline when lit and a small terminal dot when unlit.
-            let segment_color = |index: usize| {
-                let port = if c.kind == Kind::HexDisplay {
-                    usize::from(index == 7)
-                } else {
-                    index
-                };
-                input_tone(port).map(|tone| {
-                    palette.ink(match tone {
-                        crate::SignalTone::Bus if c.kind == Kind::HexDisplay && index != 7 => {
-                            crate::SignalTone::bit(lights[index])
-                        }
-                        _ => tone,
-                    })
-                })
-            };
-            for (i, ((x1, y1), (x2, y2))) in segments.into_iter().enumerate() {
-                let line = [at(min + Point::new(x1, y1)), at(min + Point::new(x2, y2))];
-                if let Some(signal) = segment_color(i) {
-                    if lights[i] {
-                        p.line_segment(line, Stroke::new(5.5 * z, signal));
-                    } else {
-                        p.circle_filled(line[0], 2.1 * z, signal);
+            let cells = simulation.and_then(|v| v.hex_indicators.get(&c.id));
+            for digit in 0..digits {
+                let min = min + Point::new(40 * i32::from(digit), 0);
+                let lights = cells
+                    .and_then(|v| v.get(usize::from(digit)))
+                    .copied()
+                    .unwrap_or(if digit == 0 { lights } else { [false; 8] });
+                // The seven visual segments share the measured standalone display geometry.
+                let segments = [
+                    ((10, 30), (28, 30)),
+                    ((6, 10), (6, 27)),
+                    ((10, 8), (28, 8)),
+                    ((31, 10), (31, 27)),
+                    ((6, 33), (6, 50)),
+                    ((10, 52), (28, 52)),
+                    ((31, 33), (31, 50)),
+                ];
+                // Keep the document's on/off fills. Each segment has its own signal
+                // outline when lit and a small terminal dot when unlit.
+                let segment_color = |index: usize| {
+                    // Extended displays have a shared bus outline. Per-segment
+                    // signal rings belong to the original standalone geometry.
+                    if extended {
+                        return None;
                     }
-                }
-                p.line_segment(
-                    line,
-                    Stroke::new(
-                        3.3 * z,
-                        color(if lights[i] {
-                            c.io.on_color
+                    let port = if c.kind == Kind::HexDisplay {
+                        usize::from(index == 7)
+                    } else {
+                        index
+                    };
+                    input_tone(port).map(|tone| {
+                        palette.ink(match tone {
+                            crate::SignalTone::Bus if c.kind == Kind::HexDisplay && index != 7 => {
+                                crate::SignalTone::bit(lights[index])
+                            }
+                            _ => tone,
+                        })
+                    })
+                };
+                for (i, ((x1, y1), (x2, y2))) in segments.into_iter().enumerate() {
+                    let line = [at(min + Point::new(x1, y1)), at(min + Point::new(x2, y2))];
+                    if let Some(signal) = segment_color(i) {
+                        if lights[i] {
+                            p.line_segment(line, Stroke::new(5.5 * z, signal));
                         } else {
-                            c.io.off_color
-                        }),
-                    ),
+                            p.circle_filled(line[0], 2.1 * z, signal);
+                        }
+                    }
+                    p.line_segment(
+                        line,
+                        Stroke::new(3.3 * z, color(if lights[i] { c.io.on_color } else { off })),
+                    );
+                }
+                if hex && !c.io.hex_show_dp {
+                    continue;
+                }
+                let decimal = at(min + Point::new(35, 53));
+                if let Some(signal) = segment_color(7) {
+                    p.circle_filled(decimal, 3.3 * z, signal);
+                }
+                p.circle_filled(
+                    decimal,
+                    2.1 * z,
+                    color(if lights[7] { c.io.on_color } else { off }),
                 );
             }
-            let decimal = at(min + Point::new(35, 53));
-            if let Some(signal) = segment_color(7) {
-                p.circle_filled(decimal, 3.3 * z, signal);
-            }
-            p.circle_filled(
-                decimal,
-                2.1 * z,
-                color(if lights[7] {
-                    c.io.on_color
-                } else {
-                    c.io.off_color
-                }),
-            );
         }
         _ => {}
     }

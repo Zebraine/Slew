@@ -40,12 +40,12 @@ pub enum Tool {
     Place(Kind),
 }
 enum Gesture {
-    PlaceFrame {
+    PlaceAnnotation {
         start: Point,
     },
-    ResizeFrame {
+    ResizeAnnotation {
         id: Id,
-        corner: frame::Corner,
+        handle: frame::Handle,
         before: Snapshot,
     },
     Slider {
@@ -143,7 +143,7 @@ pub struct Editor<O: ProjectObserver = ()> {
     publish_clipboard: bool,
     paste_count: i32,
     gesture: Option<Gesture>,
-    pub(crate) frame_badges: std::cell::RefCell<frame::FrameBadges>,
+    pub(crate) annotation_badges: std::cell::RefCell<frame::AnnotationBadges>,
     wire_start: Option<Point>,
     pub observer: O,
 }
@@ -175,7 +175,7 @@ impl<O: ProjectObserver> Editor<O> {
             publish_clipboard: false,
             paste_count: 0,
             gesture: None,
-            frame_badges: Default::default(),
+            annotation_badges: Default::default(),
             wire_start: None,
             observer: O::default(),
         }
@@ -195,7 +195,7 @@ impl<O: ProjectObserver> Editor<O> {
         for component in &self.session.circuit.components {
             if include(component.id) {
                 rect = rect.union(bounds::bounds(component));
-                if component.kind == Kind::Frame
+                if matches!(component.kind, Kind::Frame | Kind::Callout)
                     && let Some((a, b)) = component.label_bounds()
                 {
                     rect = rect.union(RectF::from_points(bounds::pos(a), bounds::pos(b)));
@@ -312,7 +312,9 @@ impl<O: ProjectObserver> Editor<O> {
         // record(), so simulation, autosave and history all see the same completed edit.
         if !matches!(
             self.gesture,
-            Some(Gesture::Move { .. } | Gesture::ResizeFrame { .. } | Gesture::Endpoint { .. })
+            Some(
+                Gesture::Move { .. } | Gesture::ResizeAnnotation { .. } | Gesture::Endpoint { .. }
+            )
         ) {
             self.sync_project();
         }
@@ -451,7 +453,7 @@ impl<O: ProjectObserver> Editor<O> {
         match self.gesture.take() {
             Some(
                 Gesture::Move { before, .. }
-                | Gesture::ResizeFrame { before, .. }
+                | Gesture::ResizeAnnotation { before, .. }
                 | Gesture::Endpoint { before, .. }
                 | Gesture::Slider { before, .. },
             ) => self.restore(before),
@@ -637,6 +639,8 @@ impl<O: ProjectObserver> Editor<O> {
             c.position = c.position + offset;
             if c.kind == Kind::Frame {
                 c.position = c.frame.clamp_position(c.position);
+            } else if c.kind == Kind::Callout {
+                c.position = c.callout.clamp_position(c.position);
             }
             self.session
                 .selection

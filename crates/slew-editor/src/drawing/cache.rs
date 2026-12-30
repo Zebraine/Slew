@@ -111,8 +111,8 @@ pub struct CircuitCache {
     pub(super) visible_wires: Vec<usize>,
     pub(super) visible_markers: Vec<usize>,
     pub(super) visible_bodies: Vec<usize>,
-    pub(super) visible_frames: Vec<usize>,
-    has_frames: bool,
+    pub(super) visible_underlays: Vec<usize>,
+    has_underlays: bool,
     query_rect: Option<RectF>,
     pub(super) badges: Vec<RectF>,
     measured_zoom: Vec<f32>,
@@ -152,11 +152,11 @@ impl CircuitCache {
         self.segments.query(world, &mut self.visible_wires);
         self.points.query(world, &mut self.visible_markers);
         self.bodies.query(world, &mut self.visible_bodies);
-        self.visible_frames.clear();
-        if self.has_frames {
+        self.visible_underlays.clear();
+        if self.has_underlays {
             self.visible_bodies.retain(|&i| {
-                if circuit.components[i].kind == Kind::Frame {
-                    self.visible_frames.push(i);
+                if matches!(circuit.components[i].kind, Kind::Frame | Kind::Callout) {
+                    self.visible_underlays.push(i);
                     false
                 } else {
                     true
@@ -212,7 +212,10 @@ impl CircuitCache {
             }
             self.generation = self.generation.wrapping_add(1);
             self.query_rect = None;
-            self.has_frames = circuit.components.iter().any(|c| c.kind == Kind::Frame);
+            self.has_underlays = circuit
+                .components
+                .iter()
+                .any(|c| matches!(c.kind, Kind::Frame | Kind::Callout));
             self.bodies = Index::build(
                 circuit
                     .components
@@ -335,6 +338,9 @@ pub(super) fn static_extent(c: &Component) -> bool {
         Kind::Tunnel
             | Kind::Text
             | Kind::Frame
+            | Kind::Callout
+            | Kind::BitSlice
+            | Kind::ReductionGate
             | Kind::Gate(_)
             | Kind::Parity(_)
             | Kind::ControlledBuffer

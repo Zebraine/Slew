@@ -70,15 +70,25 @@ pub fn overlays_indexed(
     };
     let accent = p.accent.base;
     if p.policy.include_selection
-        && let Some(c) = editor.selected_frame()
+        && let Some(c) = editor.selected_annotation()
     {
         let r = frame::rect(&canvas, c);
-        for at in [
+        let corners = [
             r.left_top(),
             r.right_top(),
             r.left_bottom(),
             r.right_bottom(),
-        ] {
+        ];
+        let endpoints = [
+            canvas.screen(c.position),
+            canvas.screen(c.callout.head(c.position)),
+        ];
+        let handles = if c.kind == Kind::Callout {
+            &endpoints[..]
+        } else {
+            &corners[..]
+        };
+        for &at in handles {
             p.rect(
                 RectF::from_center_size(at, Vec2F::splat(8.)),
                 1.,
@@ -146,7 +156,7 @@ pub fn feedback<O: ProjectObserver>(
     let over = hit.body.is_some() || hit.wire.is_some();
     match editor.tool {
         Tool::Place(kind) => {
-            result.ghost = Some(if kind == Kind::Frame {
+            result.ghost = Some(if matches!(kind, Kind::Frame | Kind::Callout) {
                 grid
             } else {
                 port.unwrap_or(grid)
@@ -155,13 +165,10 @@ pub fn feedback<O: ProjectObserver>(
         }
         Tool::Poke => result.cursor = over.then_some(CanvasCursor::PointingHand),
         Tool::Select
-            if let Some((_, corner)) = editor.frame_handle(hit.body, world, input.tolerance()) =>
+            if let Some((_, handle)) =
+                editor.annotation_handle(hit.body, world, input.tolerance()) =>
         {
-            result.cursor = Some(if corner.nwse() {
-                CanvasCursor::ResizeNwse
-            } else {
-                CanvasCursor::ResizeNesw
-            });
+            result.cursor = Some(handle.cursor());
         }
         Tool::Select if input.modifiers.ctrl && over => result.cursor = Some(CanvasCursor::Grab),
         _ => {

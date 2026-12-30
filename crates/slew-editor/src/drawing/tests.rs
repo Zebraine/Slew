@@ -1102,3 +1102,227 @@ fn static_splitter_ranges_follow_sparse_port_identity_and_scene_anchors() {
         }
     }
 }
+
+#[test]
+fn native_captions_and_callout_badge_match_document_operations() {
+    use slew_core::{BreakpointMode, ReductionOp::*};
+    let sink = RecordingCanvasSink::default();
+    let p = painter(&sink);
+    let check = |c: &Component, expected: &[&str]| {
+        component(&p, &viewport(), c, false, false, None, None);
+        let ops = sink.take();
+        let labels = static_labels(c, &sink);
+        let rendered: Vec<_> = ops
+            .iter()
+            .filter_map(|o| {
+                if let DrawOp::Text(t) = o {
+                    Some(t)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(
+            rendered.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(rendered.len(), labels.len());
+        for (text, entry) in rendered.iter().zip(labels) {
+            assert_eq!(text.text, entry.op.text);
+            assert_eq!(text.anchor, entry.op.anchor);
+            assert_eq!(text.rotation, entry.op.rotation);
+            if c.kind == Kind::Callout {
+                assert_eq!(entry.kind, "callout_badge");
+                let badge = entry.bounds(sink.measure(text));
+                assert!(
+                    ops.iter()
+                        .any(|o| matches!(o,DrawOp::Rect{rect,..} if *rect==badge))
+                );
+            }
+        }
+    };
+    let at = Point::new(100, 120);
+    let mut slice = Component::new(Kind::BitSlice, at);
+    slice.facing = Facing::North;
+    slice.bit_slice.lsb = 12;
+    check(&slice, &["[19:12]"]);
+    slice.bits = 1;
+    check(&slice, &["[12]"]);
+    let mut gate = Component::new(Kind::ReductionGate, at);
+    for (op, label) in [
+        (And, "&"),
+        (Or, "|"),
+        (Nand, "~&"),
+        (Nor, "~|"),
+        (Xor, "^"),
+        (Xnor, "~^"),
+    ] {
+        gate.reduction.op = op;
+        check(&gate, &[label]);
+    }
+    let mut bp = Component::new(Kind::Breakpoint, at);
+    bp.breakpoint.mode = BreakpointMode::AssertEqual;
+    check(&bp, &["A", "E", "En"]);
+    let mut callout = Component::new(Kind::Callout, at);
+    callout.label = "Source".into();
+    check(&callout, &["Source"]);
+}
+
+#[test]
+fn native_displays_project_all_digits_dots_and_ordered_bar_cells() {
+    let sink = RecordingCanvasSink::default();
+    let p = painter(&sink);
+    let at = Point::new(100, 120);
+    let on = Rgba8::new(240, 0, 0, 255);
+    let mut view = SimulationView::default();
+    for digits in [4, 8] {
+        let mut c = Component::new(Kind::HexDisplay, at);
+        c.io.set_hex_digits(digits);
+        view.hex_indicators.insert(
+            c.id,
+            (0..digits)
+                .map(|i| {
+                    let mut cell = [false; 8];
+                    cell[usize::from(i % 7)] = true;
+                    cell[7] = i % 2 == 0;
+                    cell
+                })
+                .collect(),
+        );
+        for dp in [false, true] {
+            c.io.hex_show_dp = dp;
+            component(&p, &viewport(), &c, false, false, Some(&view), None);
+            let ops = sink.take();
+            let segments: Vec<_> = ops
+                .iter()
+                .filter_map(|op| {
+                    if let DrawOp::Line { stroke, .. } = op {
+                        Some(stroke.color)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            assert_eq!(segments.len(), 7 * usize::from(digits));
+            for (i, cell) in segments.as_chunks::<7>().0.iter().enumerate() {
+                for (j, color) in cell.iter().enumerate() {
+                    assert_eq!(*color == on, i % 7 == j);
+                }
+            }
+            let dots = ops
+                .iter()
+                .filter(|op| matches!(op,DrawOp::Circle{fill,..} if *fill==on))
+                .count();
+            assert_eq!(dots, if dp { usize::from(digits / 2) } else { 0 });
+        }
+    }
+    let mut bar = Component::new(Kind::LedBar, at);
+    bar.bits = 4;
+    for (order, bits) in [
+        (
+            slew_core::LedBarOrder::MsbFirst,
+            [true, false, false, false],
+        ),
+        (
+            slew_core::LedBarOrder::LsbFirst,
+            [false, false, false, true],
+        ),
+    ] {
+        bar.led_bar.bit_order = order;
+        view.led_bar_lights.insert(bar.id, bits.into());
+        component(&p, &viewport(), &bar, false, false, Some(&view), None);
+        let ops = sink.take();
+        let lit: Vec<_> = ops
+            .iter()
+            .filter_map(|op| match op {
+                DrawOp::Rect { rect, fill, .. } if rect.width() == 6. => Some(*fill == on),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lit, bits);
+    }
+    view.ports.insert(
+        (bar.id, 0),
+        Arc::new(SignalView {
+            text: "E".into(),
+            binary: "EX01".into(),
+            tone: SignalTone::Error,
+        }),
+    );
+    component(&p, &viewport(), &bar, false, false, Some(&view), None);
+    let cues: Vec<_> = sink
+        .take()
+        .into_iter()
+        .filter_map(|op| match op {
+            DrawOp::Line { points, stroke } => Some((points[0].x, stroke.color)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        cues,
+        [(122., p.palette.muted), (132., p.signal(SignalTone::Error))]
+    );
+}
+
+#[test]
+fn pulse_and_breakpoint_bodies_follow_snapshots_and_callout_ghost_follows_drag() {
+    let sink = RecordingCanvasSink::default();
+    let p = painter(&sink);
+    let mut e: Editor = Editor::default();
+    let pulse = e
+        .session
+        .circuit
+        .add_component(Component::new(Kind::ResetPulse, Point::new(100, 100)));
+    let bp = e
+        .session
+        .circuit
+        .add_component(Component::new(Kind::Breakpoint, Point::new(200, 100)));
+    let mut cache = CircuitCache::default();
+    for active in [false, true, false] {
+        e.simulation
+            .view
+            .reset_pulse_remaining
+            .insert(pulse, u32::from(active));
+        e.simulation.view.active_breakpoints = if active {
+            [bp].into()
+        } else {
+            Default::default()
+        };
+        editor_circuit(&p, &viewport(), &e, &mut cache);
+        let ops = sink.take();
+        assert_eq!(
+            ops.iter()
+                .any(|o| matches!(o,DrawOp::Path{stroke,..} if stroke.color==p.palette.success)),
+            active
+        );
+        assert_eq!(
+            ops.iter()
+                .any(|o| matches!(o,DrawOp::Path{stroke,..} if stroke.width==6.)),
+            active
+        );
+    }
+    e.set_tool(Tool::Place(Kind::Callout));
+    e.template.callout.elbow = slew_core::CalloutElbow::Hv;
+    e.template.callout.arrow = slew_core::CalloutArrow::Both;
+    let input = CanvasInput {
+        camera: viewport().camera,
+        rect: viewport().rect,
+        hovered: true,
+        drag_origin: Some(PointF::new(150., 150.)),
+        pointer: Some(PointF::new(253., 204.)),
+        dragging: true,
+        ..Default::default()
+    };
+    e.interact(&input, &[]);
+    overlays(&p, &e, &input);
+    let ops = sink.take();
+    assert_eq!(
+        ops.iter()
+            .filter(|op| matches!(op, DrawOp::Line { .. }))
+            .count(),
+        6
+    );
+    assert!(
+        matches!(ops[1],DrawOp::Line{points,..} if points==[PointF::new(250.,150.),PointF::new(250.,200.)])
+    );
+}

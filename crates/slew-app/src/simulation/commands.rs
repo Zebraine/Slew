@@ -22,6 +22,7 @@ pub fn apply_project(
         SimulationAction::Tick => {
             sim.tick();
         }
+        SimulationAction::TriggerResetPulse { id } => { sim.trigger_reset_pulse(path, id); }
         SimulationAction::PokeClock { id } => sim.poke_clock(path, id),
         SimulationAction::FillMemory {
             id,

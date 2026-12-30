@@ -845,3 +845,107 @@ fn frame_resize_previews_all_corners_without_publishing_and_restores_in_one_step
     );
     assert!(!e.can_undo());
 }
+
+#[test]
+fn callout_placement_pins_each_opposite_endpoint_and_undoes_once() {
+    let mut e: Editor = Editor::default();
+    let p = Point::new;
+    let mut i = frame(1.);
+    e.set_tool(Tool::Place(Kind::Callout));
+    drag(&mut i, p(101, 99), p(202, 181));
+    e.interact(&i, &[]);
+    let preview = e.placement_at(p(200, 180));
+    assert_eq!(preview.position, p(100, 100));
+    assert_eq!((preview.callout.dx, preview.callout.dy), (100, 80));
+    assert!(e.session.circuit.components.is_empty());
+    release(&mut i);
+    e.interact(&i, &[]);
+    let original = e.session.circuit.components[0].clone();
+    assert_eq!(original.callout, preview.callout);
+    for (from, to, tail, head) in [
+        (p(100, 100), p(134, 78), p(130, 80), p(200, 180)),
+        (p(200, 180), p(44, 141), p(100, 100), p(40, 140)),
+        (p(200, 180), p(30000, 100), p(100, 100), p(10100, 100)),
+    ] {
+        let mut i = frame(1.);
+        i.pointer = Some(i.screen(from));
+        let feedback = crate::drawing::feedback(&e, &i, HoverHit::default());
+        assert_eq!(feedback.cursor, Some(crate::drawing::CanvasCursor::Grab));
+        drag(&mut i, from, to);
+        e.interact(&i, &[]);
+        e.sync_after_frame();
+        assert_eq!(
+            e.session.project.main_circuit().circuit.components[0],
+            original
+        );
+        release(&mut i);
+        e.interact(&i, &[]);
+        let updated = e.session.circuit.components[0].clone();
+        assert_eq!(updated.position, tail);
+        assert_eq!(updated.callout.head(tail), head);
+        assert!(updated.callout.valid_at(tail));
+        e.undo();
+        assert_eq!(e.session.circuit.components[0], original);
+        e.redo();
+        assert_eq!(e.session.circuit.components[0], updated);
+        e.undo();
+        e.session.selection.insert(original.id);
+    }
+    e.undo();
+    assert!(e.session.circuit.components.is_empty() && !e.can_undo());
+}
+
+#[test]
+fn callout_picking_tracks_leader_wings_and_badge_without_covering_the_interior() {
+    let p = Point::new;
+    let mut e: Editor = Editor::default();
+    let pin = e
+        .session
+        .circuit
+        .add_component(Component::new(Kind::Pin, p(190, 150)));
+    let mut c = Component::new(Kind::Callout, p(100, 100));
+    c.callout.dx = 120;
+    c.callout.dy = 120;
+    c.label = "Source".into();
+    let id = e.session.circuit.add_component(c);
+    e.sync_project();
+    let mut index = HoverIndex::default();
+    for (elbow, stroke, wing) in [
+        (slew_core::CalloutElbow::Straight, p(130, 130), p(217, 211)),
+        (slew_core::CalloutElbow::Hv, p(160, 100), p(216, 212)),
+        (slew_core::CalloutElbow::Vh, p(100, 160), p(212, 216)),
+    ] {
+        e.session.circuit.components[1].callout.elbow = elbow;
+        for (point, expected) in [
+            (stroke, Some(id)),
+            (wing, Some(id)),
+            (p(109, 92), Some(id)),
+            (p(180, 150), Some(pin)),
+            (p(130, 180), None),
+        ] {
+            let world = bounds::pos(point).to_vec();
+            assert_eq!(e.hit(world, 1.), expected, "{elbow:?} {point:?}");
+            assert_eq!(index.pick(&e, world, 1.).body, expected);
+        }
+        let blank = RectF::from_points(bounds::pos(p(120, 165)), bounds::pos(p(140, 180)));
+        assert!(!e.marquee_hits(&e.session.circuit.components[1], blank));
+    }
+}
+
+#[test]
+fn reset_pulse_poke_emits_one_trigger_per_click() {
+    let mut e: Editor = Editor::default();
+    let id = e
+        .session
+        .circuit
+        .add_component(Component::new(Kind::ResetPulse, Point::new(100, 100)));
+    e.set_tool(Tool::Poke);
+    let mut i = frame(1.);
+    i.pointer = Some(i.screen(Point::new(90, 100)));
+    i.clicked = true;
+    e.interact(&i, &[]);
+    assert_eq!(
+        e.simulation.actions,
+        [crate::SimulationAction::TriggerResetPulse { id }]
+    );
+}

@@ -89,6 +89,42 @@ pub struct SimulationIssue {
     pub message: String,
     pub targets: BTreeSet<Id>,
 }
+/// A settled hit retained until the next resume or reset. The active halo
+/// follows the current level independently of this pause notification.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BreakpointNotice {
+    pub instance_path: Vec<Id>,
+    pub component: Id,
+    pub label: String,
+    pub message: String,
+    pub mode: slew_core::BreakpointMode,
+    pub actual: slew_core::Value,
+    pub expected: slew_core::Value,
+    pub hit_count: u64,
+}
+impl BreakpointNotice {
+    pub fn description(&self) -> String {
+        let mode = tr(match self.mode {
+            slew_core::BreakpointMode::Trigger => "Breakpoint trigger",
+            slew_core::BreakpointMode::AssertEqual => "Assert equal",
+        });
+        let path = self
+            .instance_path
+            .iter()
+            .chain([&self.component])
+            .map(|id| format!("#{id}"))
+            .collect::<Vec<_>>()
+            .join("/");
+        let mut parts = vec![format!("{mode} {path}")];
+        for text in [&self.label, &self.message] {
+            if !text.is_empty() {
+                parts.push(text.clone());
+            }
+        }
+        parts.join(" · ")
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct SimulationView {
     pub awaiting_snapshot: bool,
@@ -116,6 +152,11 @@ pub struct SimulationView {
     pub ttys: BTreeMap<Id, TtyView>,
     pub keyboard_focus: Option<Id>,
     pub indicators: BTreeMap<Id, [bool; 8]>,
+    pub hex_indicators: BTreeMap<Id, Vec<[bool; 8]>>,
+    pub led_bar_lights: BTreeMap<Id, Vec<bool>>,
+    pub reset_pulse_remaining: BTreeMap<Id, u32>,
+    pub active_breakpoints: BTreeSet<Id>,
+    pub breakpoint_hits: Vec<BreakpointNotice>,
     pub rgb: BTreeMap<Id, [u8; 3]>,
     /// Row-major cells: None is an unknown/error signal.
     pub matrices: BTreeMap<Id, Vec<Option<bool>>>,
@@ -157,6 +198,9 @@ pub enum SimulationAction {
     Tick,
     ToggleTicks,
     SetTickRate(TickHz),
+    TriggerResetPulse {
+        id: Id,
+    },
     PokeClock {
         id: Id,
     },
@@ -194,6 +238,8 @@ impl SimulationView {
             "Preparing circuit"
         } else if self.limited {
             "Propagation limit"
+        } else if self.plugin_error_count == 0 && !self.breakpoint_hits.is_empty() {
+            "Paused at breakpoint"
         } else if self.plugin_error_count > 0 || !self.issues.is_empty() {
             "Error"
         } else if !self.enabled {
@@ -213,6 +259,15 @@ impl SimulationView {
             format!(
                 "{name} · {}",
                 tf!("{} plugin error(s)", self.plugin_error_count)
+            )
+        } else if !self.breakpoint_hits.is_empty() {
+            format!(
+                "{name} · {}",
+                self.breakpoint_hits
+                    .iter()
+                    .map(BreakpointNotice::description)
+                    .collect::<Vec<_>>()
+                    .join("\n")
             )
         } else if self.pending > 0 {
             format!("{name} · {}", tf!("{} pending", self.pending))

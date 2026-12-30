@@ -19,7 +19,7 @@ pub struct HoverIndex {
     extent: RectF,
     ports: Vec<(Point, Id, usize)>,
     bodies: Vec<(RectF, Id)>,
-    frames: Vec<usize>,
+    underlays: Vec<usize>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -53,10 +53,10 @@ impl HoverIndex {
             self.last = None;
             self.ports.clear();
             self.bodies.clear();
-            self.frames.clear();
+            self.underlays.clear();
             for (i, c) in session.circuit.components.iter().enumerate() {
-                if c.kind == Kind::Frame {
-                    self.frames.push(i);
+                if matches!(c.kind, Kind::Frame | Kind::Callout) {
+                    self.underlays.push(i);
                     continue;
                 }
                 self.bodies.push((bounds::bounds(c), c.id));
@@ -78,7 +78,7 @@ impl HoverIndex {
             self.extent = extent;
             self.source = Some(key);
         }
-        if self.frames.is_empty() && !self.extent.expand(tolerance).contains(world.to_point()) {
+        if self.underlays.is_empty() && !self.extent.expand(tolerance).contains(world.to_point()) {
             return HoverHit::default();
         }
         let distance = |p| (bounds::pos(p).to_vec() - world).length_sq();
@@ -106,10 +106,10 @@ impl HoverIndex {
             })
             .copied();
         let body = if body.is_none() && wire.is_none() && port.is_none() {
-            self.frames.iter().rev().find_map(|&i| {
+            self.underlays.iter().rev().find_map(|&i| {
                 let c = &session.circuit.components[i];
                 editor
-                    .frame_hit(c, world.to_point(), tolerance)
+                    .annotation_hit(c, world.to_point(), tolerance)
                     .then_some(c.id)
             })
         } else {
@@ -216,6 +216,11 @@ fn port_name(c: &Component, index: usize, libraries: &[Library]) -> String {
         | Kind::SevenSegment
         | Kind::HexDisplay
         | Kind::RgbLed
+        | Kind::BitSlice
+        | Kind::ReductionGate
+        | Kind::ResetPulse
+        | Kind::LedBar
+        | Kind::Breakpoint
         | Kind::DotMatrix => tr(io_label(c, index)).to_owned(),
         Kind::Gate(_)
         | Kind::Pin
@@ -227,11 +232,6 @@ fn port_name(c: &Component, index: usize, libraries: &[Library]) -> String {
         | Kind::Ground
         | Kind::Probe
         | Kind::Splitter
-        | Kind::BitSlice
-        | Kind::ReductionGate
-        | Kind::ResetPulse
-        | Kind::LedBar
-        | Kind::Breakpoint
         | Kind::Callout
         | Kind::BitExtender => tr(c.kind.name()).to_owned(),
     }
@@ -469,7 +469,13 @@ fn io_label(c: &Component, index: usize) -> &'static str {
                 "Input"
             }
         }
-        Kind::Led => "Input",
+        Kind::Led | Kind::LedBar => "Input",
+        Kind::ResetPulse => "Output",
+        Kind::BitSlice | Kind::ReductionGate => ["Input", "Output"][index],
+        Kind::Breakpoint => match c.breakpoint.mode {
+            slew_core::BreakpointMode::Trigger => "Breakpoint trigger",
+            slew_core::BreakpointMode::AssertEqual => ["Actual", "Expected", "Enable"][index],
+        },
         Kind::RgbLed => ["Red", "Green", "Blue"][index],
         Kind::DotMatrix => match c.io.matrix_input {
             MatrixInput::Columns => "Column data",

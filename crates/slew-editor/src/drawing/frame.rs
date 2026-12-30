@@ -1,4 +1,4 @@
-//! World-space frame underlays and screen-space editing handles.
+//! Frame and Callout underlays with shared measured title badges.
 use super::*;
 use crate::theme::{resolve::contrast, rgb};
 
@@ -53,12 +53,19 @@ pub(super) fn badge_bounds(text: &TextOp, metrics: TextMetrics, zoom: f32) -> Re
 
 pub(super) fn draw(p: &Painter, canvas: &Viewport, c: &Component, color: Rgba8) {
     let zoom = canvas.camera.zoom;
-    p.add(DrawOp::Rect {
-        rect: rect(canvas, c),
-        radius: 0.,
-        fill: color.opacity(f32::from(c.frame.fill_alpha) / 255.),
-        stroke: Stroke::new((2. * zoom).max(1.5 / p.pixels_per_point), color),
-    });
+    let stroke = Stroke::new((2. * zoom).max(1.5 / p.pixels_per_point), color);
+    if c.kind == Kind::Callout {
+        for points in crate::bounds::callout_segments(c) {
+            p.line_segment(points.map(|v| canvas.screen_vec(v)), stroke);
+        }
+    } else {
+        p.add(DrawOp::Rect {
+            rect: rect(canvas, c),
+            radius: 0.,
+            fill: color.opacity(f32::from(c.frame.fill_alpha) / 255.),
+            stroke,
+        });
+    }
     if let Some((pill, text)) = badge(p, canvas, c, color) {
         p.rect_filled(pill, 2. * zoom, color);
         p.add(DrawOp::Text(text));
