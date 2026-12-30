@@ -31,7 +31,7 @@ Use `Evaluate` only for reset and explicit actions. During simulation, `StableOu
 
 In [**Project → Manage Libraries…**](desktop.md#libraries), **Add to Project** stages a module registration or embeds a circuit library’s public circuits and required helpers on **Confirm**. **Remove from Project…** stages removal. Slew checks remaining instances across local circuits, snapshots and hidden helpers when you confirm.
 
-To switch a local module to a repository copy, use **Repositories → Fetch → Stage for Project**. For a file already on disk, choose **Browse libraries → Add to Project** or **Project Libraries → Relink…**, including on a synced row. The same ID and version replace the binding even if you staged removal first. Every existing instance must match the replacement’s tool definition. Confirmed project edits share one **Undo**.
+To switch a local module to a repository copy, expand the source in **Repositories** and choose **Stage for Project**. For a file already on disk, find it under **Browse libraries → Wasm plugins** by location and choose **Add to Project**. You can also choose **Project Libraries → Relink…**, including on a synced row. The same ID and version replace the binding even if you staged removal first. Every existing instance must match the replacement’s tool definition. Confirmed project edits share one **Undo**.
 
 [**Delete from Store…**](desktop.md#delete-a-file-from-the-user-store) queues a permanent deletion. If a store module conflicts with the new download, queue deletion of that exact file in the same draft. Slew checks the final dependencies and asks you to review all permanent changes together. Project Undo leaves the store unchanged. Other projects may still use those files.
 
@@ -47,9 +47,11 @@ The CLI reads user search paths only with `--library-config FILE` before the com
 
 ## Repository verification
 
-Save sources under **Settings → Libraries → Plugin repositories** or enter a one-time reference in [**Manage Libraries… → Repositories**](desktop.md#plugin-repositories). GitHub references `owner/repo` and `owner/repo@tag` select the latest or tagged release’s `slew-plugins.json` asset. A direct HTTPS URL points to the manifest. The desktop contacts a repository only for **Fetch** (including **Enter** in the reference field) or when you **Confirm** a draft containing downloads. Project loading, library discovery, dependency resolution and simulation use local files only.
+New profiles list `Zebraine/slew-plugins` under **Settings → Libraries → Plugin repositories**. **Remove** also removes it from the manager. **Reset** replaces the saved list with that single source. Upgrading v1–v22 preferences keeps the list empty.
 
-**Fetch** reads a [schema 1 manifest](adr/0025-external-plugin-repositories-and-split.md#repository-manifest) of at most 1 MiB. Only Wasm entries are supported. Plugins requiring an ABI other than 5 or a newer Slew release remain visible with installation disabled. Search and tab changes reuse the downloaded manifest for the current manager session.
+Opening [**Manage Libraries… → Repositories**](desktop.md#plugin-repositories) makes no network requests. Expand a source to fetch its [schema 1 manifest](adr/0025-external-plugin-repositories-and-split.md#repository-manifest) of at most 1 MiB. Each card lists its plugins and caches the manifest for this session. Search, tab changes and reopening a collapsed card use the cache. **Refresh** requests a new manifest.
+
+For a one-time source, enter `owner/repo` for the latest GitHub release, `owner/repo@tag` for a tagged release, or a direct HTTPS manifest URL. Choose **Fetch** or press **Enter** to request the manifest. Only Wasm entries are supported. Plugins requiring an ABI other than 5 or a newer Slew release remain visible with installation disabled. Project loading, local library discovery, dependency resolution and simulation remain offline.
 
 Choose sources you trust. The manifest supplies the expected hash, so a compromised publisher could change both a module and its hash. **Installed** requires the same ID, version and SHA-256 in the user store. A copy beside the project or in another search directory does not earn this badge.
 

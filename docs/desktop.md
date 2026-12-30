@@ -38,7 +38,9 @@ Release packages include the official plugins. Before opening plugin examples fr
 
 Open **Project → Manage Libraries…** or use the **+** beside **Libraries** or **Plugins**. The three tabs share one draft. Use **Ctrl+F** (**Cmd+F** on macOS) to filter by name, identity, path, tool or circuit. The search stays in place when you choose a file or change tabs.
 
-1. In **Browse libraries**, choose **Add to Project** on a project neighbor, user-store file, configured directory entry or bundled library. To copy a local file into the user store, choose **Install Library File…**. After confirming the installation, you can add it from the list.
+**Browse libraries** lists **Circuit libraries** first, then **Wasm plugins**. Within each type, files appear under **Project**, **User store**, **Configured directory**, **Bundled** and any fallback locations, in that order. Within each group, Slew sorts by title (ignoring case) and then by path. Each page shows headings only for groups with visible search results.
+
+1. Choose **Add to Project** on a file in **Browse libraries**. To copy a local file into the user store, choose **Install Library File…**. After confirming the installation, you can add it from the list.
 2. To switch sources, choose **Relink…** in **Project Libraries**, even on a **Synced** row. You can also add another copy in **Browse libraries**. The same circuit library ID or plugin ID and version turns the addition into a switch, even after **Remove from Project…**. Slew checks existing circuit and Pin identities or the plugin tools used in the project.
 3. Check the pending badges and footer count. **Undo change** clears a row’s change. **Discard changes** clears the whole draft. Closing with **×** or **Esc** while changes are pending asks whether to discard them.
 4. Choose **Confirm** to check all changes together. If a check fails, the manager keeps the draft and shows what to fix. After a successful commit, the manager stays open on the same tab. A single **Undo** restores all project edits. Store operations are permanent.
@@ -49,13 +51,16 @@ A Wasm module registers tools under **Components → Plugins**. A circuit librar
 
 ### Plugin repositories
 
-Under **Settings → Libraries → Plugin repositories**, use **Add official repository** for `Zebraine/slew-plugins` or enter a reference and choose **Add repository**. Use `owner/repo` for the latest GitHub release, `owner/repo@tag` for a specific release, or an HTTPS URL for the manifest itself. You can save up to 16 distinct sources in order. **Copy** copies the reference. **Remove** forgets it and leaves installed files in place.
+New profiles include `Zebraine/slew-plugins` under **Settings → Libraries → Plugin repositories**. Profiles upgraded from v1–v22 start with an empty list. **Reset** replaces the saved list with just the official repository. **Remove** forgets a source, including the official one, and leaves installed files in place.
 
-1. Open **Project → Manage Libraries… → Repositories**. Choose a saved source or the official shortcut, or type a one-time reference. Only **Fetch** or **Enter** in the reference field requests the manifest.
-2. Press **Ctrl+F** to filter the results by localized or original name, plugin ID, version or filename. This search runs locally. **Incompatible** explains the required ABI or minimum Slew version.
-3. Choose **Stage for Project** to switch a local plugin to the repository copy or register a new one. **Installed** means the user store already has that exact module. You can still stage it to switch the project without downloading it again.
-4. Use **Download & Install** to queue an installation. It also replaces a pending project removal of the same plugin ID and version. If the store has a conflicting filename or identity, stage **Delete from Store…** on that exact old entry in **Browse libraries** before confirming.
-5. Choose **Confirm** to download and verify all queued modules. **Cancel** stops a pending request. Inspect any permanent file changes before approving them.
+Enter a reference and choose **Add repository** to save up to 16 distinct sources in order. Use `owner/repo` for the latest GitHub release, `owner/repo@tag` for a specific release, or an HTTPS URL for the manifest itself. **Copy** copies the reference.
+
+1. Open **Project → Manage Libraries… → Repositories**. All sources start collapsed. Choose **▸ Expand** to fetch a manifest and see its plugins. To inspect an unsaved source, enter a reference at the top and choose **Fetch** or press **Enter**.
+2. Expand as many sources as you need. **▾ Collapse** keeps the manifest and pending changes. Expanding again uses the cached list until you close the manager. Choose **Refresh** to fetch a new list or **Cancel** to stop a request.
+3. Press **Ctrl+F** to filter plugins across expanded sources by localized or original name, plugin ID, version or filename. This search runs locally. **Incompatible** explains the required ABI or minimum Slew version.
+4. Choose **Stage for Project** to switch a local plugin to the repository copy or register a new one. **Installed** means the user store already has that exact module. You can still stage it to switch the project without downloading it again.
+5. Use **Download & Install** to queue an installation. It also replaces a pending project removal of the same plugin ID and version. If the store has a conflicting filename or identity, stage **Delete from Store…** on that exact old entry in **Browse libraries** before confirming.
+6. Choose **Confirm** to download and verify all queued modules across repositories. Inspect any permanent file changes before approving them.
 
 Opening a project or the manager, switching tabs, checking local sources, searching, resolving dependencies and running a simulation all work offline. See [repository verification](plugins.md#repository-verification) for compatibility and trust checks.
 
