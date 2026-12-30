@@ -444,6 +444,53 @@ fn static_plugin_ink_respects_rotation_alpha_and_body_clip() {
 }
 
 #[test]
+fn single_digit_display_png_has_clean_segments_even_with_unknown_inputs() {
+    use slew_editor::{SignalTone, SignalView};
+    use std::sync::Arc;
+    let mut project = Project::default();
+    let circuit = &mut project.main_circuit_mut().circuit;
+    let mut view = SimulationView::default();
+    for (kind, at) in [
+        (Kind::HexDisplay, Point::new(25, 70)),
+        (Kind::SevenSegment, Point::new(75, 10)),
+    ] {
+        let c = Component::new(kind, at);
+        let ports = c.ports().len();
+        let id = circuit.add_component(c);
+        for i in 0..ports {
+            view.ports.insert(
+                (id, i),
+                Arc::new(SignalView {
+                    text: "X".into(),
+                    binary: "X".into(),
+                    tone: SignalTone::Unknown,
+                }),
+            );
+        }
+        view.indicators
+            .insert(id, [true, false, false, false, false, false, false, false]);
+    }
+    let options = RenderOptions {
+        scale: 4.,
+        viewport: Some(RectF::from_min_size(PointF::ZERO, Vec2F::new(120., 80.))),
+        show_grid: false,
+        ..Default::default()
+    };
+    let out = render_project_png(&project, Some(&view), &options).unwrap();
+    let pixels = image::load_from_memory(&out.png).unwrap().into_rgba8();
+    let bezel = image::Rgba([20, 26, 35, 255]);
+    let off = image::Rgba([62, 70, 81, 255]);
+    for x in [10, 70] {
+        let pixel = |dx: u32, dy: u32| pixels[((x + dx) * 4, (10 + dy) * 4)];
+        assert_eq!(pixel(10, 8), off);
+        assert_eq!(pixel(20, 30), image::Rgba([240, 0, 0, 255]));
+        assert_eq!(pixel(20, 32), bezel);
+        assert_eq!(pixel(35, 53), off);
+        assert_eq!(pixel(35, 50), bezel);
+    }
+}
+
+#[test]
 fn native_png_renders_live_devices_and_annotation_ink_without_editor_overlays() {
     use slew_core::{BreakpointMode, CalloutArrow, CalloutElbow};
     let mut p = Project::default();

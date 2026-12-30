@@ -292,9 +292,8 @@ pub(super) fn draw(
         Kind::SevenSegment | Kind::HexDisplay => {
             let hex = c.kind == Kind::HexDisplay;
             let digits = if hex { c.io.hex_digits.clamp(1, 8) } else { 1 };
-            let extended = hex && (digits > 1 || !c.io.hex_show_dp);
             let default = slew_core::Io::default();
-            let dark = extended && c.io.background == default.background;
+            let dark = c.io.background == default.background;
             let off = if dark && c.io.off_color == default.off_color {
                 [62, 70, 81, 255]
             } else {
@@ -324,37 +323,8 @@ pub(super) fn draw(
                     ((10, 52), (28, 52)),
                     ((31, 33), (31, 50)),
                 ];
-                // Keep the document's on/off fills. Each segment has its own signal
-                // outline when lit and a small terminal dot when unlit.
-                let segment_color = |index: usize| {
-                    // Extended displays have a shared bus outline. Per-segment
-                    // signal rings belong to the original standalone geometry.
-                    if extended {
-                        return None;
-                    }
-                    let port = if c.kind == Kind::HexDisplay {
-                        usize::from(index == 7)
-                    } else {
-                        index
-                    };
-                    input_tone(port).map(|tone| {
-                        palette.ink(match tone {
-                            crate::SignalTone::Bus if c.kind == Kind::HexDisplay && index != 7 => {
-                                crate::SignalTone::bit(lights[index])
-                            }
-                            _ => tone,
-                        })
-                    })
-                };
                 for (i, ((x1, y1), (x2, y2))) in segments.into_iter().enumerate() {
                     let line = [at(min + Point::new(x1, y1)), at(min + Point::new(x2, y2))];
-                    if let Some(signal) = segment_color(i) {
-                        if lights[i] {
-                            p.line_segment(line, Stroke::new(5.5 * z, signal));
-                        } else {
-                            p.circle_filled(line[0], 2.1 * z, signal);
-                        }
-                    }
                     p.line_segment(
                         line,
                         Stroke::new(3.3 * z, color(if lights[i] { c.io.on_color } else { off })),
@@ -364,9 +334,6 @@ pub(super) fn draw(
                     continue;
                 }
                 let decimal = at(min + Point::new(35, 53));
-                if let Some(signal) = segment_color(7) {
-                    p.circle_filled(decimal, 3.3 * z, signal);
-                }
                 p.circle_filled(
                     decimal,
                     2.1 * z,

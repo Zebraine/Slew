@@ -1169,6 +1169,63 @@ fn native_captions_and_callout_badge_match_document_operations() {
 }
 
 #[test]
+fn segment_displays_use_only_the_bezel_seven_strokes_and_decimal_per_digit() {
+    let sink = RecordingCanvasSink::default();
+    let p = painter(&sink);
+    for (kind, digits) in [
+        (Kind::SevenSegment, 1),
+        (Kind::HexDisplay, 1),
+        (Kind::HexDisplay, 4),
+    ] {
+        let mut c = Component::new(kind, Point::new(100, 100));
+        c.io.set_hex_digits(digits);
+        c.io.hex_show_dp = true;
+        let mut view = SimulationView::default();
+        for i in 0..c.ports().len() {
+            view.ports.insert((c.id, i), signal(SignalTone::Unknown));
+        }
+        let lights = [true, false, true, false, false, false, false, false];
+        view.indicators.insert(c.id, lights);
+        if kind == Kind::HexDisplay {
+            view.hex_indicators
+                .insert(c.id, vec![lights; digits.into()]);
+        }
+        for custom in [false, true] {
+            let (bezel, on, off) = if custom {
+                c.io.background = [26, 40, 90, 180];
+                c.io.on_color = [84, 242, 122, 255];
+                c.io.off_color = [59, 141, 90, 230];
+                (
+                    Rgba8::new(26, 40, 90, 180),
+                    Rgba8::new(84, 242, 122, 255),
+                    Rgba8::new(59, 141, 90, 230),
+                )
+            } else {
+                (
+                    Rgba8::from_rgb(20, 26, 35),
+                    Rgba8::from_rgb(240, 0, 0),
+                    Rgba8::from_rgb(62, 70, 81),
+                )
+            };
+            io::draw(&p, &viewport(), &c, Rgba8::WHITE, Some(&view));
+            let ops = sink.take();
+            assert!(matches!(ops[0], DrawOp::Rect{fill, ..} if fill == bezel));
+            assert_eq!(ops.len(), 1 + 8 * usize::from(digits));
+            for cell in ops[1..].as_chunks::<8>().0 {
+                for (op, lit) in cell[..7].iter().zip(lights) {
+                    assert!(
+                        matches!(op, DrawOp::Line{stroke,..} if stroke.width == 3.3 && stroke.color == if lit {on} else {off})
+                    );
+                }
+                assert!(
+                    matches!(cell[7], DrawOp::Circle{fill, radius, ..} if fill == off && radius == 2.1)
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn native_displays_project_all_digits_dots_and_ordered_bar_cells() {
     let sink = RecordingCanvasSink::default();
     let p = painter(&sink);
