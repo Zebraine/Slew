@@ -134,6 +134,7 @@ impl Layout<'_> {
         &self,
         quality: &mut [NetQuality],
         samples: &mut Vec<QualitySample>,
+        junctions: &mut usize,
     ) -> BTreeMap<Point, Vec<Run>> {
         let wires = &self.circuit.wires;
         let mut cuts = vec![Vec::new(); wires.len()];
@@ -144,7 +145,12 @@ impl Layout<'_> {
             .collect();
         // Deal with unsplit T joints and ports on a wire interior too.
         for p in positions {
-            self.wires.visit(p, |i, _| cuts[i].push(p));
+            let mut degree = usize::from(self.pins.contains_key(&p));
+            self.wires.visit(p, |i, w| {
+                cuts[i].push(p);
+                degree += if p == w.a || p == w.b { 1 } else { 2 };
+            });
+            *junctions += usize::from(degree >= 3);
         }
         let mut edges = BTreeMap::<Point, Vec<Edge>>::new();
         for (wire, points) in cuts.iter().enumerate() {
@@ -207,10 +213,14 @@ impl Layout<'_> {
         runs
     }
 
-    pub(super) fn measure_quality(&self, nets: &mut [NetMetrics]) -> CircuitQuality {
+    pub(super) fn measure_quality(
+        &self,
+        nets: &mut [NetMetrics],
+        junctions: &mut usize,
+    ) -> CircuitQuality {
         let mut report = CircuitQuality::default();
         let mut quality = vec![NetQuality::default(); nets.len()];
-        let runs = self.straight_runs(&mut quality, &mut report.quality_samples);
+        let runs = self.straight_runs(&mut quality, &mut report.quality_samples, junctions);
         let mut contacts = vec![Vec::new(); nets.len()];
         for t in &self.nets.terminals {
             contacts[t.net].push(t);
@@ -359,7 +369,10 @@ mod tests {
         assert_eq!(m.quality.unwrap().summary.high_detour_pairs, 1);
         assert_eq!(m.wire_crossings, 1);
         c.add_wire(p(20, 10), p(30, 10));
-        let stats = c.quality_metrics(true).quality.unwrap();
+        let result = c.quality_metrics(true);
+        assert_eq!(result.junctions, 1);
+        assert_eq!(result.junctions, c.junctions().len());
+        let stats = result.quality.unwrap();
         assert_eq!(stats.summary.counts.bends, 4);
         assert_eq!(stats.summary.counts.backtracks, 1);
         pin(&mut c, p(-20, 20), Facing::East);

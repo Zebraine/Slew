@@ -166,7 +166,6 @@ impl Circuit {
         let mut result = CircuitMetrics {
             components: self.components.len(),
             wires: self.wires.len(),
-            junctions: self.junctions().len(),
             ..Default::default()
         };
         for (c, (_, body)) in self.components.iter().zip(&layout.bodies) {
@@ -228,7 +227,9 @@ impl Circuit {
             result.multi_endpoint_nets += usize::from(net.fanout >= 2);
         }
         if quality {
-            result.quality = Some(layout.measure_quality(&mut nets));
+            result.quality = Some(layout.measure_quality(&mut nets, &mut result.junctions));
+        } else {
+            result.junctions = self.junctions().len();
         }
         if compact {
             result.top_longest_nets = nets;
