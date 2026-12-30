@@ -221,7 +221,7 @@ pub(super) fn discover(
     index.path(&path);
     let mut circuits = vec![];
     let mut digest = String::new();
-    let mut plugin_id = None;
+    let mut identity = None;
     let mut title = path
         .file_name()
         .unwrap_or_default()
@@ -235,6 +235,7 @@ pub(super) fn discover(
                 digest = lib.source.content_sha256;
                 index.push(&title);
                 index.push(&lib.source.id);
+                identity = Some(Identity::Circuit(lib.source.id.clone()));
                 index.push(&digest);
                 title = format!("{} · {} {}", title, lib.source.id, &digest[..12]);
                 if lib.circuits.is_empty() {
@@ -254,7 +255,7 @@ pub(super) fn discover(
             index.label("Available");
             let name = index.plugin(&plugin);
             let m = plugin.manifest();
-            plugin_id = Some((m.id.clone(), m.version.clone()));
+            identity = Some(Identity::Plugin(m.id.clone(), m.version.clone()));
             title = format!("{} · {} {}", name, m.id, m.version);
             Ok(())
         })
@@ -283,14 +284,14 @@ pub(super) fn discover(
             _ => {}
         }
     }
-    let identity = if digest.is_empty() {
+    let metadata = if digest.is_empty() {
         path.symlink_metadata()
             .ok()
             .map(|m| (m.len(), m.modified().ok()))
     } else {
         None
     };
-    let token = RowToken::new(stamp, (&authority, relative.as_os_str(), &digest, identity));
+    let token = RowToken::new(stamp, (&authority, relative.as_os_str(), &digest, metadata));
     Available {
         token,
         authority,
@@ -301,7 +302,7 @@ pub(super) fn discover(
         error,
         digest,
         store_entry,
-        plugin: plugin_id,
+        identity,
         store_error,
         index: index.0,
     }

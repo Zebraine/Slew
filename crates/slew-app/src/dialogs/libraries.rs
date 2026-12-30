@@ -1,7 +1,8 @@
 //! Only the file worker builds the index. The host edits a small view over
 //! immutable rows and sends opaque tokens back to the authoritative session.
-use slew_editor::libraries::{CircuitRemoval, LibraryUpdatePreview, PluginRemoval, Usage};
+use slew_editor::libraries::LibraryUpdatePreview;
 pub use slew_file::libraries::{Authority, Origin};
+use std::collections::BTreeMap;
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     path::PathBuf,
@@ -50,13 +51,18 @@ pub enum Op {
     Preview(RowToken),
     Apply,
     Remove(RowToken),
-    ConfirmRemove(RowToken),
+    Undo(RowToken),
+    Stage(RowToken),
+    UndoInstall(usize),
+    Discard,
+    Confirm,
+    DiscardClose,
+    Commit,
     Detach(RowToken),
     Relink(RowToken),
     Install,
     Add(RowToken),
     Delete(RowToken),
-    ConfirmDelete(RowToken),
     ClearSearch,
     ClearMatches,
     Previous,
@@ -67,11 +73,11 @@ impl Op {
         match self {
             Self::Preview(t)
             | Self::Remove(t)
-            | Self::ConfirmRemove(t)
+            | Self::Undo(t)
             | Self::Detach(t)
             | Self::Relink(t)
             | Self::Delete(t)
-            | Self::ConfirmDelete(t)
+            | Self::Stage(t)
             | Self::Download(t)
             | Self::Add(t) => Some(t),
             _ => None,
@@ -144,11 +150,7 @@ impl Dependency {
     pub fn actions(&self) -> impl Iterator<Item = Op> {
         [
             (self.status == Status::UpdateAvailable).then_some(Op::Preview(self.token)),
-            matches!(
-                self.status,
-                Status::Missing | Status::Offline | Status::Mismatch
-            )
-            .then_some(Op::Relink(self.token)),
+            Some(Op::Relink(self.token)),
             (self.kind == Kind::Circuit).then_some(Op::Detach(self.token)),
             Some(Op::Remove(self.token)),
         ]
@@ -165,7 +167,7 @@ pub struct Available {
     pub circuits: Vec<String>,
     pub error: Option<String>,
     pub(crate) store_entry: Option<slew_file::libraries::StoreEntry>,
-    pub(crate) plugin: Option<(String, String)>,
+    pub(crate) identity: Option<Identity>,
     pub store_error: Option<String>,
     pub(crate) digest: String,
     pub(crate) index: String,
@@ -211,46 +213,104 @@ pub struct RepositoryRow {
     pub filename: String,
     pub size: usize,
     pub status: RepositoryStatus,
+    pub(crate) installed: Option<PathBuf>,
     pub(crate) index: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum StoreImpact {
-    Unreferenced,
-    Circuit,
-    Blocked(String),
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Identity {
+    Circuit(String),
+    Plugin(String, String),
 }
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum Removal {
-    Circuit(CircuitRemoval),
-    Plugin(PluginRemoval),
-}
-impl Removal {
-    pub fn usage(&self) -> &Usage {
-        match self {
-            Self::Circuit(c) => &c.usage,
-            Self::Plugin(p) => &p.usage,
+impl Dependency {
+    pub(crate) fn identity(&self) -> Identity {
+        match self.kind {
+            Kind::Plugin => Identity::Plugin(self.id.clone(), self.version.clone()),
+            Kind::Circuit => Identity::Circuit(self.id.clone()),
         }
     }
+}
+impl RepositoryRow {
+    pub(crate) fn identity(&self) -> Identity {
+        Identity::Plugin(self.id.clone(), self.version.clone())
+    }
+}
 
-    pub fn removable(&self) -> bool {
-        self.usage().instances == 0 && !matches!(self, Self::Plugin(p) if !p.explicit)
+#[derive(Clone)]
+pub(crate) enum Change {
+    Remove,
+    Detach,
+    Relink(PathBuf),
+    Update(String),
+    Bind {
+        path: PathBuf,
+        digest: String,
+        switch: bool,
+    },
+}
+
+#[derive(Clone)]
+pub(crate) struct Remote {
+    pub manifest: Arc<slew_registry::Manifest>,
+    pub index: usize,
+}
+impl Remote {
+    pub fn entry(&self) -> &slew_registry::Entry {
+        &self.manifest.entries()[self.index]
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct PendingChanges {
+    pub project: BTreeMap<Identity, Change>,
+    pub deletions: BTreeMap<PathBuf, (slew_file::libraries::StoreEntry, Identity)>,
+    pub installs: Vec<PathBuf>,
+    pub downloads: BTreeMap<Identity, Remote>,
+}
+pub(crate) type Downloads = BTreeMap<Identity, Arc<[u8]>>;
+
+#[derive(Clone)]
+pub enum Guard {
+    Discard,
+    Store {
+        files: Vec<(PathBuf, bool)>,
+        snapshots: bool,
+        digests: BTreeMap<PathBuf, String>,
+    },
+}
+
+#[derive(Clone)]
+pub struct Pending {
+    pub label: &'static str,
+    pub path: Option<PathBuf>,
+    pub download: bool,
+}
+impl Pending {
+    fn new(label: &'static str) -> Self {
+        Self {
+            label,
+            path: None,
+            download: false,
+        }
+    }
+    fn change(change: &Change) -> Self {
+        let mut pending = Self::new(match change {
+            Change::Remove => "Pending removal",
+            Change::Detach => "Pending detach",
+            Change::Relink(_) => "Pending relink",
+            Change::Update(_) => "Pending update",
+            Change::Bind { switch: true, .. } => "Pending switch",
+            Change::Bind { .. } => "Pending add",
+        });
+        if let Change::Relink(path) | Change::Bind { path, .. } = change {
+            pending.path = Some(path.clone());
+        }
+        pending
     }
 }
 
 #[derive(Clone)]
 pub enum Page {
-    Deletion {
-        token: RowToken,
-        rows: Arc<[Available]>,
-        impact: StoreImpact,
-    },
-    Removal {
-        token: RowToken,
-        rows: Arc<[Dependency]>,
-        impact: Arc<Removal>,
-    },
     Project(Arc<[Dependency]>),
     Browse(Arc<[Available]>),
     Repositories(Arc<[RepositoryRow]>),
@@ -266,9 +326,8 @@ pub enum Page {
 pub enum Busy {
     Scanning,
     Preparing,
-    Installing,
-    Inspecting,
-    Deleting,
+    Validating,
+    Applying,
     Remote,
 }
 
@@ -292,6 +351,11 @@ pub const WINDOW: usize = 24;
 pub struct Manager {
     pub stamp: Stamp,
     pub page: Page,
+    pub guard: Option<Guard>,
+    pub error: Option<String>,
+    pub(crate) pending: PendingChanges,
+    pub(crate) verified: Downloads,
+    pub(crate) generation: u64,
     pub notice: Option<String>,
     pub scan_error: Option<String>,
     pub busy: Option<Busy>,
@@ -322,6 +386,11 @@ impl Manager {
                 ..Default::default()
             },
             page: Page::Project(Default::default()),
+            guard: None,
+            error: None,
+            pending: PendingChanges::default(),
+            verified: Downloads::default(),
+            generation: 0,
             notice: None,
             scan_error: None,
             busy: None,
@@ -369,15 +438,18 @@ impl Manager {
         }
     }
     pub fn list_key(&self) -> Option<&'static str> {
+        if self.guard.is_some() {
+            return None;
+        }
         match self.page {
             Page::Project(_) => Some("projectList"),
             Page::Browse(_) => Some("browseList"),
             Page::Repositories(_) => Some("repositoryList"),
-            Page::Preview { .. } | Page::Removal { .. } | Page::Deletion { .. } => None,
+            Page::Preview { .. } => None,
         }
     }
     fn anchor(&self) -> &Anchor {
-        if matches!(self.page, Page::Browse(_) | Page::Deletion { .. }) {
+        if matches!(self.page, Page::Browse(_)) {
             &self.view.browse
         } else if matches!(self.page, Page::Repositories(_)) {
             &self.view.repositories
@@ -386,7 +458,7 @@ impl Manager {
         }
     }
     fn anchor_mut(&mut self) -> &mut Anchor {
-        if matches!(self.page, Page::Browse(_) | Page::Deletion { .. }) {
+        if matches!(self.page, Page::Browse(_)) {
             &mut self.view.browse
         } else if matches!(self.page, Page::Repositories(_)) {
             &mut self.view.repositories
@@ -408,8 +480,8 @@ impl Manager {
     }
     pub fn total(&self) -> usize {
         match &self.page {
-            Page::Project(rows) | Page::Removal { rows, .. } => rows.len(),
-            Page::Browse(rows) | Page::Deletion { rows, .. } => rows.len(),
+            Page::Project(rows) => rows.len(),
+            Page::Browse(rows) => rows.len(),
             Page::Repositories(rows) => rows.len(),
             Page::Preview { .. } => 0,
         }
@@ -455,12 +527,12 @@ impl Manager {
         let accepts = |index: &str| terms.iter().all(|term| index.contains(term));
         self.matches.clear();
         match &self.page {
-            Page::Project(rows) | Page::Removal { rows, .. } => self.matches.extend(
+            Page::Project(rows) => self.matches.extend(
                 rows.iter()
                     .enumerate()
                     .filter_map(|(i, r)| accepts(&r.index).then_some(i)),
             ),
-            Page::Browse(rows) | Page::Deletion { rows, .. } => self.matches.extend(
+            Page::Browse(rows) => self.matches.extend(
                 rows.iter()
                     .enumerate()
                     .filter_map(|(i, r)| accepts(&r.index).then_some(i)),
@@ -476,45 +548,74 @@ impl Manager {
             self.anchor_mut().first = self.matches.len().saturating_sub(1) / WINDOW * WINDOW;
         }
     }
-    pub fn removal_row(&self) -> Option<&Dependency> {
-        let Page::Removal { token, rows, .. } = &self.page else {
-            return None;
-        };
-        self.unique(*token, rows, |r| r.token)
+    pub fn pending_count(&self) -> usize {
+        let p = &self.pending;
+        p.project.len() + p.installs.len() + p.downloads.len() + p.deletions.len()
     }
-
-    pub fn deletion_row(&self) -> Option<&Available> {
-        let Page::Deletion { token, rows, .. } = &self.page else {
-            return None;
-        };
-        self.unique(*token, rows, |r| r.token)
+    pub fn installs(&self) -> &[PathBuf] {
+        &self.pending.installs
+    }
+    pub fn pending_row(&self, token: RowToken) -> Option<Pending> {
+        let p = &self.pending;
+        match &self.page {
+            Page::Project(rows) => {
+                let row = self.unique(token, rows, |r| r.token)?;
+                p.project.get(&row.identity()).map(Pending::change)
+            }
+            Page::Browse(rows) => {
+                let row = self.unique(token, rows, |r| r.token)?;
+                if p.deletions.contains_key(&row.path) {
+                    return Some(Pending::new("Pending delete"));
+                }
+                let change = p.project.get(row.identity.as_ref()?)?;
+                matches!(change,Change::Bind {path,..} if path == &row.path)
+                    .then(|| Pending::change(change))
+            }
+            Page::Repositories(rows) => {
+                let row = self.unique(token, rows, |r| r.token)?;
+                let id = row.identity();
+                let downloading = p.downloads.get(&id).is_some_and(|remote| {
+                    self.manifest.as_ref().is_some_and(|m| {
+                        m.source() == remote.manifest.source()
+                            && m.entries().iter().any(|e| {
+                                e.sha256 == remote.entry().sha256 && e.filename == row.filename
+                            })
+                    })
+                });
+                if let Some(change @ Change::Bind { path, digest, .. }) = p.project.get(&id)
+                    && (row.installed.as_ref() == Some(path)
+                        || downloading && p.downloads[&id].entry().sha256 == *digest)
+                {
+                    let mut pending = Pending::change(change);
+                    pending.download = downloading;
+                    return Some(pending);
+                }
+                downloading.then(|| Pending::new("Pending download"))
+            }
+            Page::Preview { .. } => None,
+        }
     }
 
     pub fn enabled(&self, op: Op) -> bool {
-        if let Page::Deletion { token, impact, .. } = &self.page {
+        if let Some(guard) = &self.guard {
             return self.busy.is_none()
-                && op == Op::ConfirmDelete(*token)
-                && !matches!(impact, StoreImpact::Blocked(_))
-                && self.deletion_row().is_some_and(|r| r.store_entry.is_some());
-        }
-        if let Page::Removal { token, impact, .. } = &self.page {
-            return self.busy.is_none()
-                && op.row() == Some(*token)
-                && match op {
-                    Op::ConfirmRemove(_) => impact.removable(),
-                    Op::Detach(_) => {
-                        matches!(impact.as_ref(), Removal::Circuit(_)) && !impact.removable()
-                    }
-                    Op::Relink(_) => self.removal_row().is_some_and(|row| {
-                        row.kind == Kind::Plugin
-                            && !impact.removable()
-                            && row.actions().any(|a| a == op)
-                    }),
-                    _ => false,
-                };
+                && matches!(
+                    (guard, op),
+                    (Guard::Store { .. }, Op::Commit) | (Guard::Discard, Op::DiscardClose)
+                );
         }
         match op {
-            Op::ConfirmRemove(_) | Op::ConfirmDelete(_) => false,
+            Op::DiscardClose | Op::Commit => false,
+            Op::Undo(token) => self.busy.is_none() && self.pending_row(token).is_some(),
+            Op::UndoInstall(i) => self.busy.is_none() && i < self.pending.installs.len(),
+            Op::Confirm | Op::Discard => {
+                self.busy.is_none() && self.pending_count() > 0 && self.list_key().is_some()
+            }
+            Op::Stage(token) => {
+                self.busy.is_none()
+                    && matches!(&self.page,Page::Repositories(rows)
+                if self.unique(token,rows,|r|r.token).is_some_and(|r| !matches!(r.status,RepositoryStatus::Incompatible(_))))
+            }
             Op::Delete(token) => {
                 self.busy.is_none()
                     && matches!(&self.page, Page::Browse(rows)
@@ -549,18 +650,29 @@ impl Manager {
         for &i in self.visible() {
             match &self.page {
                 Page::Project(rows) if rows[i].token.key == target.key => {
+                    if self.pending_row(rows[i].token).is_some() {
+                        return Some(Op::Undo(rows[i].token));
+                    }
                     return rows[i]
                         .actions()
                         .find(|a| std::mem::discriminant(a) == std::mem::discriminant(&op))
                         .or_else(|| rows[i].actions().next());
                 }
                 Page::Repositories(rows) if rows[i].token.key == target.key => {
-                    return rows[i]
-                        .status
-                        .installable()
-                        .then_some(Op::Download(rows[i].token));
+                    let row = &rows[i];
+                    return if self.pending_row(row.token).is_some() {
+                        Some(Op::Undo(row.token))
+                    } else if row.status.installable() && matches!(op, Op::Download(_)) {
+                        Some(Op::Download(row.token))
+                    } else {
+                        self.enabled(Op::Stage(row.token))
+                            .then_some(Op::Stage(row.token))
+                    };
                 }
                 Page::Browse(rows) if rows[i].token.key == target.key => {
+                    if self.pending_row(rows[i].token).is_some() {
+                        return Some(Op::Undo(rows[i].token));
+                    }
                     return rows[i]
                         .actions()
                         .find(|a| std::mem::discriminant(a) == std::mem::discriminant(&op))

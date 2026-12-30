@@ -25,7 +25,12 @@ pub struct Server {
 }
 
 impl Server {
-    pub fn new(wasm: &'static [u8]) -> Self {
+    pub fn new(wasm: &[u8]) -> Self {
+        Self::plugin(wasm, "org.slew.input", "input.wasm")
+    }
+
+    pub fn plugin(wasm: &[u8], id: &'static str, filename: &'static str) -> Self {
+        let wasm = wasm.to_vec();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let state = Arc::new(State::default());
@@ -51,10 +56,10 @@ impl Server {
                 let path = line.split_whitespace().nth(1).unwrap();
                 shared.requests.fetch_add(1, Ordering::SeqCst);
                 super::wait_until(|| !shared.paused.load(Ordering::Acquire));
-                let data = if path == "/input.wasm" {
+                let data = if path.strip_prefix('/') == Some(filename) {
                     wasm.to_vec()
                 } else {
-                    manifest(path, wasm)
+                    manifest(path, &wasm, id, filename)
                 };
                 let _ = write!(
                     stream,
@@ -91,11 +96,11 @@ impl Drop for Server {
     }
 }
 
-fn manifest(path: &str, wasm: &[u8]) -> Vec<u8> {
+fn manifest(path: &str, wasm: &[u8], id: &str, filename: &str) -> Vec<u8> {
     let mut entry = json!({
-        "kind":"wasm","id":"org.slew.input","version":"1.0.0","abi":5,
+        "kind":"wasm","id":id,"version":"1.0.0","abi":5,
         "name":"Interactive Input","locales":{"zh-CN":"交互输入"},
-        "filename":"input.wasm","url":"input.wasm",
+        "filename":filename,"url":filename,
         "sha256":slew_file::libraries::sha256(wasm),"size":wasm.len()
     });
     let entries = match path {

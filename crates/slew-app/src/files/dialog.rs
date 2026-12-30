@@ -176,9 +176,7 @@ impl Dialog {
                     && current.remote_serial == view.remote_serial
                     && current.busy == view.busy
                     && current.list_key() == view.list_key()
-                    && current.deletion_row().map(|r| r.token)
-                        == view.deletion_row().map(|r| r.token)
-                    && current.removal_row().map(|r| r.token) == view.removal_row().map(|r| r.token)
+                    && current.generation == view.generation
             }
             (Self::Libraries(_), _) | (_, HostDialog::Libraries(_)) => false,
             _ => true,

@@ -25,7 +25,7 @@ pub enum Stop {
 impl Ring {
     pub fn new(dialog: &HostDialog) -> Self {
         use slew_editor::SnapshotState;
-        let library_confirmation = matches!(dialog, HostDialog::Libraries(m) if matches!(m.page, libraries::Page::Removal { .. } | libraries::Page::Deletion { .. }));
+        let library_confirmation = matches!(dialog, HostDialog::Libraries(m) if m.guard.is_some());
         let active = match dialog {
             HostDialog::Recovery(r) if matches!(r.state, SnapshotState::Available { .. }) => {
                 Some(Stop::Respond(Response::Recover))
@@ -156,10 +156,12 @@ impl Ring {
                                     libraries::Op::Apply
                                         | libraries::Op::Detach(_)
                                         | libraries::Op::Remove(_)
-                                        | libraries::Op::ConfirmRemove(_)
+                                        | libraries::Op::DiscardClose
+                                        | libraries::Op::Discard
+                                        | libraries::Op::Confirm
                                         | libraries::Op::Download(_)
                                         | libraries::Op::Delete(_)
-                                        | libraries::Op::ConfirmDelete(_)
+                                        | libraries::Op::Commit
                                 )
                         )
                 )

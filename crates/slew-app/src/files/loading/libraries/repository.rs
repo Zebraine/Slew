@@ -15,12 +15,12 @@ use std::{
 
 enum Request {
     Fetch(String),
-    Install(Arc<Manifest>, usize, PathBuf),
+    Download(Vec<(Identity, Remote)>),
 }
 
 enum Reply {
     Manifest(Arc<Manifest>),
-    Installed(String),
+    Verified(Downloads),
 }
 
 enum Message {
@@ -114,17 +114,20 @@ impl Jobs {
                                 &reference, &transport, &flag, progress,
                             )
                             .map(|m| Reply::Manifest(Arc::new(m))),
-                            Request::Install(manifest, index, dir) => slew_registry::install_entry(
-                                &manifest, index, &dir, &transport, &flag, progress,
-                            )
-                            .map(|_| {
-                                let entry = &manifest.entries()[index];
-                                Reply::Installed(tf!(
-                                    "Installed {} ({}).",
-                                    entry.localized_name(language.code()),
-                                    entry.version
-                                ))
-                            }),
+                            Request::Download(items) => items
+                                .into_iter()
+                                .map(|(id, remote)| {
+                                    slew_registry::download_entry(
+                                        &remote.manifest,
+                                        remote.index,
+                                        &transport,
+                                        &flag,
+                                        progress,
+                                    )
+                                    .map(|bytes| (id, Arc::from(bytes)))
+                                })
+                                .collect::<Result<Downloads, _>>()
+                                .map(Reply::Verified),
                         }
                         .map_err(message)
                     })
@@ -181,26 +184,16 @@ impl Files {
                 Request::Fetch(m.reference().into()),
                 Progress::Manifest { received: 0 },
             ),
-            (Page::Repositories(rows), Op::Download(token)) => {
-                let row = m
-                    .unique(token, rows, |r| r.token)
-                    .filter(|r| r.status.installable())
-                    .ok_or(CHANGED)?;
-                let manifest = m.manifest.clone().ok_or(CHANGED)?;
-                let index = manifest
-                    .entries()
-                    .iter()
-                    .position(|e| e.id == row.id && e.version == row.version)
-                    .ok_or(CHANGED)?;
-                let dir = w
-                    .library_paths()
-                    .user_dir
-                    .ok_or("User configuration directory is unavailable.")?;
+            (_, Op::Confirm) => {
+                let total = m.pending.downloads.values().map(|r| r.entry().size).sum();
+                if total > 64 * 1024 * 1024 {
+                    return Err("Library size limit exceeded.".into());
+                }
                 (
-                    Request::Install(manifest, index, dir),
+                    Request::Download(m.pending.downloads.clone().into_iter().collect()),
                     Progress::Module {
                         received: 0,
-                        expected: row.size,
+                        expected: total,
                     },
                 )
             }
@@ -246,11 +239,6 @@ impl Files {
             } else {
                 i += 1;
             }
-            // Atomic publication may have won a race with Cancel. Invalidate
-            // local resolution even then, but never apply a stale UI reply.
-            if matches!(message, Message::Done(Ok(Reply::Installed(_)))) {
-                self.store_epoch += 1;
-            }
             if current {
                 selected = Some(message);
             }
@@ -263,11 +251,23 @@ impl Files {
             Message::Progress(p) => m.progress = Some(p),
             Message::Done(result) => {
                 m.busy = None;
-                m.progress = None;
+                let progress = m.progress.take();
                 match result {
                     Ok(Reply::Manifest(manifest)) => m.manifest = Some(manifest),
-                    Ok(Reply::Installed(notice)) => m.notice = Some(notice),
+                    Ok(Reply::Verified(downloads)) => {
+                        if let Err(error) = self.validate_changes(downloads, false, w, sim) {
+                            self.manager_error(tr(&error).into());
+                        }
+                        return true;
+                    }
                     Err(error) => {
+                        if matches!(
+                            progress,
+                            Some(Progress::Module { .. } | Progress::Verifying)
+                        ) {
+                            m.error = Some(error);
+                            return true;
+                        }
                         // Parser diagnostics can quote untrusted manifest data.
                         m.repository_error = Some(crate::dialogs::settings::middle(&error, 1024));
                         return true;
@@ -288,13 +288,17 @@ pub(super) fn page(stamp: Stamp, manifest: Option<&Manifest>, store: &[Available
         .entries()
         .iter()
         .map(|entry| {
+            let installed = store.iter().find(|row| row.authority.origin == libraries::Origin::UserStore
+                && row.error.is_none() && row.digest == entry.sha256
+                && matches!(&row.identity,Some(Identity::Plugin(id, version)) if id == &entry.id && version == &entry.version))
+                .map(|row| row.path.clone());
             let status = if let Err(error) = entry.compatibility() {
                 RepositoryStatus::Incompatible(message(error))
-            } else if store.iter().any(|row| row.digest == entry.sha256) {
+            } else if installed.is_some() {
                 RepositoryStatus::Installed
             } else if store
                 .iter()
-                .any(|row| row.plugin.as_ref().is_some_and(|(id, _)| id == &entry.id))
+                .any(|row| matches!(&row.identity, Some(Identity::Plugin(id,_)) if id == &entry.id) || row.path.file_name().is_some_and(|name|name.eq_ignore_ascii_case(&entry.filename)))
             {
                 RepositoryStatus::UpdateAvailable
             } else {
@@ -319,6 +323,7 @@ pub(super) fn page(stamp: Stamp, manifest: Option<&Manifest>, store: &[Available
                 filename: entry.filename.clone(),
                 size: entry.size,
                 status,
+                installed,
                 index: index.to_lowercase(),
             }
         })

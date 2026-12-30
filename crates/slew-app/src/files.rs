@@ -490,31 +490,26 @@ impl Files {
                     self.dialog = Some(Dialog::Plugins(resolution))
                 }
                 Dialog::BundlePicker(_, transfer) => self.dialog = Some(Dialog::Bundle(transfer)),
-                Dialog::Libraries(manager) => {
-                    if matches!(
-                        manager.page,
-                        crate::dialogs::libraries::Page::Deletion { .. }
-                    ) || manager.busy == Some(crate::dialogs::libraries::Busy::Inspecting)
-                    {
+                Dialog::Libraries(mut manager) => {
+                    use crate::dialogs::libraries::Guard;
+                    if self.mutation_pending() {
                         self.dialog = Some(Dialog::Libraries(manager));
-                        if self.cancel_deletion() {
-                            self.refresh_manager(loading::List::Browse, None, workspace, sim);
-                        }
-                    } else if self.mutation_pending() {
+                    } else if manager.guard.take().is_some() {
+                        manager.generation += 1;
+                        manager.verified.clear();
                         self.dialog = Some(Dialog::Libraries(manager));
-                    } else if matches!(
-                        manager.page,
-                        crate::dialogs::libraries::Page::Removal { .. }
-                    ) {
-                        self.dialog = Some(Dialog::Libraries(manager));
-                        self.refresh_manager(loading::List::Project, None, workspace, sim);
                     } else {
-                        // Also retire remote requests. Their worker joins on
-                        // completion without blocking dismissal on socket I/O.
                         self.cancel_load();
-                        // Dismissing a post-import scan must not leave newly
-                        // required modules out of the simulation registry.
-                        self.sync_sources(workspace, sim);
+                        if manager.pending_count() > 0 {
+                            manager.remote_serial += 1;
+                            manager.generation += 1;
+                            manager.busy = None;
+                            manager.progress = None;
+                            manager.guard = Some(Guard::Discard);
+                            self.dialog = Some(Dialog::Libraries(manager));
+                        } else {
+                            self.sync_sources(workspace, sim);
+                        }
                     }
                 }
                 Dialog::LibraryPicker(_, manager, _) => {

@@ -1,8 +1,11 @@
-mod deletion;
+mod batch;
 mod index;
 pub(super) mod repository;
 use super::*;
-use crate::dialogs::libraries::{Busy, Kind, Manager, Op, Page, RowToken, Stamp, Status};
+use crate::dialogs::libraries::{
+    Busy, Change, Downloads, Guard, Identity, Kind, Manager, Op, Page, PendingChanges, Remote,
+    RowToken, Stamp, Status,
+};
 use slew_core::CircuitLibrarySource;
 use slew_editor::libraries::{LibraryStatus, preview_library_update};
 use slew_file::libraries::{self, InstallError, inspect_circuit_library, resolve_circuit_library};
@@ -17,15 +20,9 @@ pub(super) enum Outcome {
         available: Option<std::collections::BTreeSet<String>>,
         error: Option<String>,
     },
-    StoreChanged(String),
-    Import(CircuitLibrarySource, Box<Project>),
-    Relink(CircuitLibrarySource),
-    Plugin(Box<Resolution>, Vec<PluginSource>, String),
-    Review(
-        CircuitLibrarySource,
-        Box<libraries::ResolvedCircuitLibrary>,
-        bool,
-    ),
+    Review(CircuitLibrarySource, Box<libraries::ResolvedCircuitLibrary>),
+    Guard(Guard, Downloads),
+    Commit(Box<batch::Commit>),
 }
 
 fn bind_source(source: CircuitLibrarySource, path: &Path, base: &Path) -> CircuitLibrarySource {
@@ -74,14 +71,19 @@ impl Files {
                 _ => Page::Project(Default::default()),
             });
         } else {
-            m.notice = Some(error);
+            m.guard = None;
+            m.verified.clear();
+            m.error = Some(error);
         }
     }
 
     pub(super) fn refresh_after_history(&mut self, w: &mut Workspace, sim: &mut impl Host) {
-        let list = match self.manager_mut().page {
+        let m = self.manager_mut();
+        m.guard = None;
+        m.verified.clear();
+        let list = match m.page {
             Page::Repositories(_) => List::Repositories,
-            Page::Browse(_) | Page::Deletion { .. } => List::Browse,
+            Page::Browse(_) => List::Browse,
             _ => List::Project,
         };
         let notice = tr("The project changed. The library list was refreshed.").into();
@@ -251,9 +253,31 @@ impl Files {
             self.manager_mut().search("");
             return Ok(());
         }
-        let base = self.storage.library_base.clone();
-        let document = self.storage.path.clone();
         let m = self.manager_mut();
+        m.generation += 1;
+        if !matches!(
+            op,
+            Op::Browse | Op::Project | Op::Repositories | Op::Next | Op::Previous
+        ) {
+            m.error = None;
+            m.notice = None;
+        }
+        if op == Op::DiscardClose {
+            self.dialog = None;
+            return Ok(());
+        }
+        if op == Op::Discard {
+            m.pending = PendingChanges::default();
+            return Ok(());
+        }
+        if op == Op::CancelRemote {
+            m.remote_serial += 1;
+            m.busy = None;
+            m.progress = None;
+            m.notice = Some(tr("Cancelled").into());
+            self.loading.remote.cancel();
+            return Ok(());
+        }
         if m.stamp.revision != w.document_revision() {
             return Err("The project changed. Reopen Manage Libraries.".into());
         }
@@ -265,40 +289,15 @@ impl Files {
                 Page::Browse(rows) => m
                     .unique(token, rows, |r| r.token)
                     .is_some_and(|row| row.actions().any(|a| a == op)),
-                Page::Repositories(_) => matches!(op, Op::Download(_)) && m.enabled(op),
-                Page::Deletion {
-                    token: reviewed, ..
-                } => token == *reviewed && m.deletion_row().is_some() && m.enabled(op),
-                Page::Removal {
-                    token: reviewed, ..
-                } => token == *reviewed && m.removal_row().is_some() && m.enabled(op),
+                Page::Repositories(_) => {
+                    matches!(op, Op::Download(_) | Op::Stage(_)) && m.enabled(op)
+                }
                 Page::Preview { .. } => false,
             };
-            if !valid {
+            if !valid && !matches!(op, Op::Undo(_)) {
                 return Err(CHANGED.into());
             }
-            if matches!(
-                op,
-                Op::Remove(_)
-                    | Op::ConfirmRemove(_)
-                    | Op::Detach(_)
-                    | Op::Delete(_)
-                    | Op::ConfirmDelete(_)
-            ) {
-                w.commands().finish_edit();
-                if m.stamp.revision != w.document_revision() {
-                    return Err("The project changed. Reopen Manage Libraries.".into());
-                }
-            }
-            if m.list_key().is_some() {
-                m.select(op);
-            }
-        }
-        // Relink from a blocked plugin returns to the same project list.
-        if let Page::Removal { rows, .. } = &m.page
-            && matches!(op, Op::Relink(_))
-        {
-            m.show(Page::Project(rows.clone()));
+            m.select(op);
         }
         match (&m.page, op) {
             (_, Op::Repositories) => {
@@ -310,15 +309,72 @@ impl Files {
                 m.set_reference(&reference);
                 m.select(op);
             }
-            (Page::Repositories(_), Op::Fetch | Op::Download(_)) => {
+            (Page::Repositories(_), Op::Fetch) => {
                 self.start_repository(op, w)?;
             }
-            (Page::Repositories(_), Op::CancelRemote) => {
-                m.remote_serial += 1;
-                m.busy = None;
-                m.progress = None;
-                m.notice = Some(tr("Cancelled").into());
-                self.loading.remote.cancel();
+            (_, Op::Confirm | Op::Commit) => {
+                w.commands().finish_edit();
+                if m.stamp.revision != w.document_revision() {
+                    return Err(CHANGED.into());
+                }
+                if op == Op::Confirm && !m.pending.downloads.is_empty() {
+                    self.start_repository(op, w)?;
+                } else {
+                    let downloads = std::mem::take(&mut m.verified);
+                    self.validate_changes(downloads, op == Op::Commit, w, sim)?;
+                }
+            }
+            (Page::Repositories(rows), Op::Download(token) | Op::Stage(token)) => {
+                let row = m.unique(token, rows, |r| r.token).ok_or(CHANGED)?;
+                let id = row.identity();
+                let manifest = m.manifest.clone().ok_or(CHANGED)?;
+                let index = manifest
+                    .entries()
+                    .iter()
+                    .position(|e| e.id == row.id && e.version == row.version)
+                    .ok_or(CHANGED)?;
+                let remote = Remote { manifest, index };
+                let digest = remote.entry().sha256.clone();
+                let path = if let Some(installed) = &row.installed
+                    && !m.pending.deletions.contains_key(installed)
+                {
+                    m.pending.downloads.remove(&id);
+                    installed.clone()
+                } else {
+                    let dir = w
+                        .library_paths()
+                        .user_dir
+                        .ok_or("User configuration directory is unavailable.")?;
+                    let path = dir.join(&row.filename);
+                    m.pending.downloads.insert(id.clone(), remote);
+                    path
+                };
+                if matches!(op, Op::Stage(_))
+                    || matches!(m.pending.project.get(&id), Some(Change::Remove))
+                {
+                    m.pending.bind(id, path, digest, w.project());
+                }
+            }
+            (Page::Repositories(rows), Op::Undo(token)) => {
+                let row = m.unique(token, rows, |r| r.token).ok_or(CHANGED)?;
+                let id = row.identity();
+                let digest = m
+                    .manifest
+                    .as_ref()
+                    .and_then(|manifest| {
+                        manifest
+                            .entries()
+                            .iter()
+                            .find(|e| e.id == row.id && e.version == row.version)
+                    })
+                    .ok_or(CHANGED)?
+                    .sha256
+                    .clone();
+                if matches!(m.pending.project.get(&id),Some(Change::Bind{digest: bound,..}) if *bound==digest)
+                {
+                    m.pending.project.remove(&id);
+                }
+                m.pending.downloads.remove(&id);
             }
             (_, Op::Next | Op::Previous) => m.turn(op == Op::Next),
             (_, Op::Project | Op::Check | Op::Browse) => {
@@ -336,184 +392,77 @@ impl Files {
                     sim,
                 )
             }
-            (Page::Browse(_), Op::Delete(token))
-            | (Page::Deletion { .. }, Op::ConfirmDelete(token)) => {
-                self.review_deletion(token, w, sim)?;
-            }
             (Page::Browse(_), Op::Install) => {
                 m.select(op);
                 let Some(path) = pick else {
                     self.library_picker(op, Mode::InstallLibrary);
                     return Ok(());
                 };
-                let resume = self.begin_manager(Busy::Installing);
-                self.schedule(w, sim, resume, move |sources, _| {
-                    let dir = sources.paths.user_dir.ok_or_else(|| {
-                        tr("User configuration directory is unavailable.").to_owned()
-                    })?;
-                    let notice = match crate::install_library_file(&path, &dir, false) {
-                        Ok(r) if r.changed => tf!("Library installed at {}", r.path.display()),
-                        Ok(r) => tf!("Already installed at {}", r.path.display()),
-                        Err(InstallError::Conflict(path)) => {
-                            return Err(tf!(
-                                "A different library already exists at {}.",
-                                path.display()
-                            ));
-                        }
-                        Err(e) => {
-                            return Err(tf!("Could not install library. {}", tr(&e.to_string())));
-                        }
-                    };
-                    Ok(Prepared::Manager(Outcome::StoreChanged(notice)))
-                });
+                if !m.pending.installs.contains(&path) {
+                    m.pending.installs.push(path);
+                }
             }
-            (Page::Browse(rows), Op::Add(token)) => {
+            (Page::Browse(_), Op::UndoInstall(i)) => {
+                m.pending.installs.remove(i);
+            }
+            (Page::Browse(rows), Op::Delete(token) | Op::Add(token) | Op::Undo(token)) => {
                 let row = m.unique(token, rows, |r| r.token).ok_or(CHANGED)?;
                 let path = row.path.clone();
-                let digest = row.digest.clone();
-                if row.kind == Kind::Plugin {
-                    let notice = tf!("Added {} to project.", row.title);
-                    self.load_plugin_checked(path, Some(digest), Some(notice), w, sim);
-                } else {
-                    let resume = self.begin_manager(Busy::Preparing);
-                    self.schedule(w, sim, resume, move |_, _| {
-                        let base = base.unwrap_or_else(|| plugins::base(document.as_deref()));
-                        let lib = inspect_circuit_library(&path)
-                            .map_err(|e| tr(&e.to_string()).to_owned())?;
-                        if lib.source.content_sha256 != digest {
-                            return Err(tr(CHANGED).into());
-                        }
-                        Ok(Prepared::Manager(Outcome::Import(
-                            bind_source(lib.source, &path, &base),
-                            Box::new(lib.project),
-                        )))
-                    });
-                }
-            }
-            (Page::Project(rows), Op::Relink(token)) => {
-                let row = m.unique(token, rows, |r| r.token).ok_or(CHANGED)?;
-                let Some(path) = pick else {
-                    let mode = if row.kind == Kind::Plugin {
-                        Mode::Plugin
-                    } else {
-                        Mode::NativeLibrary
-                    };
-                    self.library_picker(op, mode);
-                    return Ok(());
-                };
-                if row.kind == Kind::Plugin {
-                    let (id, version) = (row.id.clone(), row.version.clone());
-                    let mut project = w.project().clone();
-                    let resume = self.begin_manager(Busy::Preparing);
-                    self.schedule(w, sim, resume, move |sources, cancel| {
-                        let base = plugins::base(document.as_deref());
-                        let mut resolution = sources.resolve(&project, base, vec![], cancel)?;
-                        let i = resolution
-                            .rows
-                            .iter()
-                            .position(|r| r.source.plugin == id && r.source.version == version)
-                            .ok_or(CHANGED)?;
-                        resolution.rows[i].location = path.to_string_lossy().into_owned();
-                        resolution.recheck(Some(i), cancel);
-                        let checked = &resolution.rows[i];
-                        let path = checked.found.as_deref().ok_or_else(|| {
-                            checked.error.clone().unwrap_or_else(|| tr(CHANGED).into())
-                        })?;
-                        let source = plugins::located(&id, &version, path, &resolution.base);
-                        if let Some(old) = project
-                            .plugin_sources
-                            .iter_mut()
-                            .find(|s| s.plugin == id && s.version == version)
-                        {
-                            *old = source;
-                        } else {
-                            project.plugin_sources.push(source);
-                        }
-                        project.validate()?;
-                        Ok(Prepared::Manager(Outcome::Plugin(
-                            Box::new(resolution),
-                            project.plugin_sources,
-                            id,
-                        )))
-                    });
+                if matches!(op, Op::Undo(_)) && m.pending.deletions.remove(&path).is_some() {
                     return Ok(());
                 }
-                let mut source = w
-                    .project()
-                    .circuit_libraries
-                    .iter()
-                    .find(|s| s.id == row.id)
-                    .cloned()
-                    .ok_or(CHANGED)?;
-                let identities: Vec<_> = w
-                    .project()
-                    .circuits
-                    .iter()
-                    .filter_map(|c| c.library_origin.as_ref())
-                    .filter(|o| o.library_id == source.id && !o.transitive)
-                    .map(|o| o.source_circuit_agent_id.clone())
-                    .collect();
-                let resume = self.begin_manager(Busy::Preparing);
-                self.schedule(w, sim, resume, move |_, _| {
-                    let base = base.unwrap_or_else(|| plugins::base(document.as_deref()));
-                    let lib = inspect_circuit_library(&path)
-                        .map_err(|e| tr(&e.to_string()).to_owned())?;
-                    if source.content_sha256 != lib.source.content_sha256
-                        && !lib
-                            .circuits
-                            .iter()
-                            .any(|c| identities.contains(&c.agent_id))
-                    {
-                        return Err(tr(
-                            "The selected library does not match any imported circuit.",
-                        )
-                        .into());
+                let id = row.identity.clone().ok_or(CHANGED)?;
+                match op {
+                    Op::Delete(_) => {
+                        let entry = row.store_entry.clone().ok_or(CHANGED)?;
+                        m.pending.deletions.insert(path, (entry, id));
                     }
-                    source.path = lib.source.path;
-                    source.fallback = lib.source.fallback;
-                    Ok(Prepared::Manager(Outcome::Relink(bind_source(
-                        source, &path, &base,
-                    ))))
-                });
-            }
-            (Page::Project(rows), Op::Remove(token)) => {
-                let row = m.unique(token, rows, |r| r.token).ok_or(CHANGED)?;
-                let impact = w.inspect_library_removal(row)?;
-                m.notice = None;
-                m.show(Page::Removal {
-                    token,
-                    rows: rows.clone(),
-                    impact: impact.into(),
-                });
-            }
-            (Page::Removal { impact, .. }, Op::ConfirmRemove(_)) => {
-                let row = m.removal_row().ok_or(CHANGED)?;
-                // The retained impact is for presentation only. The editor
-                // checks the live graph again after finishing pending edits.
-                w.remove_project_library(impact)?;
-                let notice = tf!("Removed {} from this project.", row.name);
-                self.refresh_manager(List::Project, Some(notice), w, sim);
-            }
-            (Page::Project(rows) | Page::Removal { rows, .. }, Op::Detach(token)) => {
-                let row = m.unique(token, rows, |r| r.token).ok_or(CHANGED)?;
-                if let Page::Removal { impact, .. } = &m.page
-                    && w.inspect_library_removal(row)? != **impact
-                {
-                    return Err(CHANGED.into());
+                    Op::Add(_) => m.pending.bind(id, path, row.digest.clone(), w.project()),
+                    _ => {
+                        m.pending.project.remove(&id);
+                    }
                 }
-                w.editor.detach_library(&row.id)?;
-                let notice = tf!("Detached {}.", row.name);
-                self.refresh_manager(List::Project, Some(notice), w, sim);
+            }
+            (
+                Page::Project(rows),
+                Op::Relink(token) | Op::Detach(token) | Op::Remove(token) | Op::Undo(token),
+            ) => {
+                let row = m.unique(token, rows, |r| r.token).ok_or(CHANGED)?;
+                let id = row.identity();
+                let change = match op {
+                    Op::Relink(_) => {
+                        let Some(path) = pick else {
+                            let mode = if row.kind == Kind::Plugin {
+                                Mode::Plugin
+                            } else {
+                                Mode::NativeLibrary
+                            };
+                            self.library_picker(op, mode);
+                            return Ok(());
+                        };
+                        Change::Relink(path)
+                    }
+                    Op::Remove(_) => Change::Remove,
+                    Op::Detach(_) => Change::Detach,
+                    _ => {
+                        m.pending.project.remove(&id);
+                        return Ok(());
+                    }
+                };
+                m.pending.project.insert(id, change);
             }
             (Page::Project(rows), Op::Preview(token)) => {
                 let row = m.unique(token, rows, |r| r.token).ok_or(CHANGED)?;
                 let id = row.id.clone();
                 let digest = row.resolved_digest.clone().ok_or(CHANGED)?;
-                self.review(&id, digest, false, w, sim)?;
+                self.review(&id, digest, w, sim)?;
             }
             (Page::Preview { id, digest, .. }, Op::Apply) => {
                 let (id, digest) = (id.clone(), digest.clone());
-                self.review(&id, digest, true, w, sim)?;
+                m.pending
+                    .project
+                    .insert(Identity::Circuit(id), Change::Update(digest));
+                self.refresh_manager(List::Project, None, w, sim);
             }
             _ => return Err(CHANGED.into()),
         }
@@ -524,7 +473,6 @@ impl Files {
         &mut self,
         id: &str,
         expected: String,
-        apply: bool,
         w: &mut Workspace,
         sim: &mut impl Host,
     ) -> Result<(), String> {
@@ -544,11 +492,7 @@ impl Files {
             if expected != hit.sha256 {
                 return Err(tr(CHANGED).into());
             }
-            Ok(Prepared::Manager(Outcome::Review(
-                source,
-                Box::new(hit),
-                apply,
-            )))
+            Ok(Prepared::Manager(Outcome::Review(source, Box::new(hit))))
         });
         Ok(())
     }
@@ -577,72 +521,93 @@ impl Files {
                 m.scan_error = error;
                 m.show(page);
             }
-            Outcome::StoreChanged(notice) => {
-                self.store_epoch += 1;
-                self.refresh_manager(List::Browse, Some(notice), w, sim);
+            Outcome::Guard(guard, downloads) => {
+                let m = self.manager_mut();
+                m.busy = None;
+                m.guard = Some(guard);
+                m.verified = downloads;
+                m.generation += 1;
             }
-            Outcome::Import(source, project) => {
-                let id = source.id.clone();
-                let name = source.name.clone();
-                w.editor.import_circuit_library(source, &project, &[])?;
-                w.host.available_libraries.insert(id);
+            Outcome::Commit(commit) => {
+                let batch::Commit {
+                    project,
+                    publication,
+                    resolution,
+                    available,
+                } = *commit;
+                w.commit_libraries(project);
+                if let Some(store) = publication {
+                    store.commit();
+                    self.store_epoch += 1;
+                }
+                self.activate_plugins(&resolution, w, sim);
+                w.host.available_libraries = available;
+                let m = self.manager_mut();
+                let count = m.pending_count();
+                m.pending = Default::default();
+                m.generation += 1;
+                m.guard = None;
+                let list = match m.page {
+                    Page::Browse(_) => List::Browse,
+                    Page::Repositories(_) => List::Repositories,
+                    _ => List::Project,
+                };
                 self.refresh_manager(
-                    List::Browse,
-                    Some(tf!("Added {} to project.", name)),
+                    list,
+                    Some(if count == 1 {
+                        tr("Applied 1 library change.").into()
+                    } else {
+                        tf!("Applied {} library changes.", count)
+                    }),
                     w,
                     sim,
                 );
             }
-            Outcome::Plugin(resolution, sources, name) => {
-                w.set_plugin_sources(sources);
-                self.activate_plugins(&resolution, w, sim);
-                self.refresh_manager(List::Project, Some(tf!("Relinked {}.", name)), w, sim);
-            }
-            Outcome::Relink(source) => {
-                let before = w.editor.snapshot();
-                let old = w
-                    .editor
-                    .session
-                    .project
-                    .circuit_libraries
-                    .iter_mut()
-                    .find(|s| s.id == source.id)
-                    .ok_or(CHANGED)?;
-                let name = source.name.clone();
-                w.host.available_libraries.insert(source.id.clone());
-                *old = source;
-                w.editor.record(before);
-                self.refresh_manager(List::Project, Some(tf!("Relinked {}.", name)), w, sim);
-            }
-            Outcome::Review(source, hit, apply) => {
-                if apply {
+            Outcome::Review(source, hit) => {
+                let diff =
                     w.editor
-                        .apply_library_update(&source.id, &hit.project, &hit.sha256, true)
-                        .map_err(|e| e.to_string())?;
-                    self.refresh_manager(
-                        List::Project,
-                        Some(tf!("Updated {}.", source.name)),
-                        w,
-                        sim,
-                    );
-                } else {
-                    let diff =
-                        w.editor
-                            .preview_library_update(&source.id, &hit.project, &hit.sha256)?;
-                    if diff.status == LibraryStatus::Synced {
-                        return Err(CHANGED.into());
-                    }
-                    let m = self.manager_mut();
-                    m.busy = None;
-                    m.show(Page::Preview {
-                        id: source.id,
-                        name: source.name,
-                        digest: hit.sha256,
-                        diff: diff.into(),
-                    });
+                        .preview_library_update(&source.id, &hit.project, &hit.sha256)?;
+                if diff.status == LibraryStatus::Synced {
+                    return Err(CHANGED.into());
                 }
+                let m = self.manager_mut();
+                m.busy = None;
+                m.show(Page::Preview {
+                    id: source.id,
+                    name: source.name,
+                    digest: hit.sha256,
+                    diff: diff.into(),
+                });
             }
         }
         Ok(())
+    }
+}
+
+impl PendingChanges {
+    fn bind(&mut self, id: Identity, path: PathBuf, digest: String, project: &Project) {
+        let switch = match &id {
+            Identity::Circuit(id) => project.circuit_libraries.iter().any(|s| &s.id == id),
+            Identity::Plugin(id, version) => {
+                project
+                    .plugin_sources
+                    .iter()
+                    .any(|s| &s.plugin == id && &s.version == version)
+                    || project
+                        .circuits
+                        .iter()
+                        .flat_map(|d| &d.circuit.components)
+                        .filter_map(|c| c.plugin.as_ref())
+                        .any(|c| &c.plugin == id && &c.version == version)
+            }
+        };
+        self.project.insert(
+            id,
+            Change::Bind {
+                path,
+                digest,
+                switch,
+            },
+        );
     }
 }

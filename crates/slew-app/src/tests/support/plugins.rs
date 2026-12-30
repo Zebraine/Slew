@@ -4,8 +4,13 @@ use slew_core::{
 };
 
 pub(crate) fn fixture(id: &str, value: u32) -> (Project, Vec<u8>) {
-    fixture_with_contract(
+    versioned_fixture(id, "1.0", value)
+}
+
+pub(crate) fn versioned_fixture(id: &str, version: &str, value: u32) -> (Project, Vec<u8>) {
+    build(
         id,
+        version,
         value,
         api::Response::StableContract(api::StableContract {
             outputs: vec![api::OutputDependency {
@@ -24,10 +29,14 @@ pub(crate) fn fixture_with_contract(
     value: u32,
     contract: api::Response,
 ) -> (Project, Vec<u8>) {
+    build(id, "1.0", value, contract)
+}
+
+fn build(id: &str, version: &str, value: u32, contract: api::Response) -> (Project, Vec<u8>) {
     let manifest = api::Manifest {
         abi: 5,
         id: id.into(),
-        version: "1.0".into(),
+        version: version.into(),
         name: "External test".into(),
         tools: vec![api::Tool {
             id: "tool".into(),
@@ -59,7 +68,7 @@ pub(crate) fn fixture_with_contract(
         ));
     p.plugin_sources.push(PluginSource {
         plugin: id.into(),
-        version: "1.0".into(),
+        version: version.into(),
         path: "missing.wasm".into(),
         fallback: String::new(),
     });

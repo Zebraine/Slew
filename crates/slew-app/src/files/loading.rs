@@ -11,7 +11,6 @@ use crate::{
     preferences::recent,
     recovery::Autosave,
 };
-pub(super) use libraries::List;
 use slew_core::{LibraryImport, Project, plugin::PluginSource};
 use slew_editor::i18n::with_language;
 use slew_file::libraries::LibrarySearchPaths;
@@ -23,8 +22,6 @@ pub(super) struct Loading {
     pending: Option<(u64, Resume)>,
     session_id: u64,
     remote: libraries::repository::Jobs,
-    // Exactly one of cancellation and the final rename may win this gate.
-    delete_gate: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 // Preserve the continuation of a cancelled recovery or dependency dialog.
@@ -61,12 +58,13 @@ enum Prepared {
     Manager(libraries::Outcome),
     Recovered(Box<Autosave>, Box<Document>),
     Library(PathBuf, Box<LibraryImport>, Resolution),
-    Plugin(PathBuf, Registry, Vec<PluginSource>, Option<String>),
+    Plugin(PathBuf, Registry, Vec<PluginSource>),
     Repair(Resolution),
     Refresh(Resolution, std::collections::BTreeSet<String>),
     Checked(Box<Resolution>, bool),
 }
 
+#[derive(Clone)]
 struct Sources {
     loader: PluginLoader,
     paths: LibrarySearchPaths,
@@ -218,39 +216,14 @@ impl Files {
             self.loading.pending,
             Some((
                 _,
-                Resume::Manager(_, Busy::Preparing | Busy::Installing | Busy::Deleting)
+                Resume::Manager(_, Busy::Preparing | Busy::Validating | Busy::Applying)
             ))
         )
-    }
-    pub(super) fn cancel_deletion(&mut self) -> bool {
-        if self
-            .loading
-            .delete_gate
-            .as_ref()
-            .is_some_and(|gate| gate.swap(true, std::sync::atomic::Ordering::AcqRel))
-        {
-            return false;
-        }
-        if matches!(
-            self.loading.pending,
-            Some((_, Resume::Manager(_, Busy::Deleting | Busy::Inspecting)))
-        ) {
-            if let Some(worker) = &self.loading.worker {
-                worker.cancel();
-            }
-            self.loading.delete_gate = None;
-            self.loading.pending = None;
-        }
-        true
     }
     pub fn cancel_load(&mut self) {
         if self.loading.remote.active() {
             self.loading.remote.cancel();
             self.dialog = None;
-        }
-        if self.loading.delete_gate.is_some() && self.cancel_deletion() {
-            self.dialog = None;
-            return;
         }
         if self.mutation_pending() {
             return;
@@ -322,26 +295,20 @@ impl Files {
         if self.receive_repository(workspace, sim) {
             return true;
         }
-        if let Some((revision, Resume::Manager(_, Busy::Deleting | Busy::Inspecting))) =
-            &self.loading.pending
-            && *revision != workspace.document_revision()
-            && self.cancel_deletion()
-        {
-            self.refresh_after_history(workspace, sim);
-            return true;
-        }
         if self
             .loading
             .pending
             .as_ref()
-            .is_some_and(|(revision, resume)| {
-                *revision != workspace.document_revision()
-                    && !matches!(
-                        resume,
-                        Resume::Manager(_, Busy::Installing | Busy::Deleting)
-                    )
-            })
+            .is_some_and(|(revision, _)| *revision != workspace.document_revision())
         {
+            if self.mutation_pending() && matches!(self.dialog, Some(Dialog::Libraries(_))) {
+                self.loading.pending = None;
+                if let Some(worker) = &self.loading.worker {
+                    worker.cancel();
+                }
+                self.refresh_after_history(workspace, sim);
+                return true;
+            }
             if workspace.editor.session.checkpoint() != workspace.document_revision()
                 && let Some(Dialog::Libraries(m)) = &self.dialog
                 && m.busy == Some(Busy::Scanning)
@@ -350,11 +317,6 @@ impl Files {
                 // the same session and reject the superseded worker result.
                 self.refresh_after_history(workspace, sim);
                 return true;
-            }
-            if self.mutation_pending() {
-                // A prepared document edit has no side effects before commit.
-                self.loading.pending = None;
-                self.dialog = None;
             }
             self.cancel_load();
             return true;
@@ -380,7 +342,6 @@ impl Files {
         workspace: &mut Workspace,
         sim: &mut impl Host,
     ) -> bool {
-        self.loading.delete_gate = None;
         let Some((_, resume)) = self.loading.pending.take() else {
             return false;
         };
@@ -435,7 +396,7 @@ impl Files {
                 self.finish_resolution(resolution, false, workspace, sim);
                 self.remember_parent(&path);
             }
-            Ok(Prepared::Plugin(path, registry, sources, reopen_notice)) => {
+            Ok(Prepared::Plugin(path, registry, sources)) => {
                 self.plugins = registry;
                 let added = sources.last().expect("appended plugin source");
                 self.active_paths.insert(
@@ -448,9 +409,6 @@ impl Files {
                 workspace.libraries = self.plugins.libraries().collect();
                 sim.set_plugins(self.plugins.clone());
                 self.remember_parent(&path);
-                if let Some(notice) = reopen_notice {
-                    self.refresh_manager(List::Browse, Some(notice), workspace, sim);
-                }
             }
             Ok(Prepared::Refresh(resolution, available)) => {
                 workspace.host.available_libraries = available;
@@ -726,33 +684,13 @@ impl Files {
         workspace: &mut Workspace,
         sim: &mut impl Host,
     ) {
-        self.load_plugin_checked(path, None, None, workspace, sim)
-    }
-    fn load_plugin_checked(
-        &mut self,
-        path: PathBuf,
-        digest: Option<String>,
-        reopen_notice: Option<String>,
-        workspace: &mut Workspace,
-        sim: &mut impl Host,
-    ) {
         let mut project = workspace.project().clone();
         let mut registry = self.plugins.clone();
         let current = self.storage.path.clone();
-        let resume = if reopen_notice.is_some() {
-            self.begin_manager(Busy::Preparing)
-        } else {
-            Resume::None
-        };
-        self.schedule(workspace, sim, resume, move |sources, cancel| {
+        self.schedule(workspace, sim, Resume::None, move |sources, cancel| {
             let prepare = move |path: &Path| {
                 let bytes = storage::read_file(path, "Choose a regular .wasm file.")?;
                 cancel.check()?;
-                if digest.is_some_and(|d| d != slew_file::libraries::sha256(&bytes)) {
-                    return Err(
-                        tr("The library changed. Check updates and review it again.").into(),
-                    );
-                }
                 let plugin = sources.loader.load(&bytes)?;
                 cancel.check()?;
                 let manifest = plugin.manifest();
@@ -782,7 +720,6 @@ impl Files {
                     path.to_owned(),
                     registry,
                     project.plugin_sources,
-                    reopen_notice,
                 ))
             };
             prepare(&path).map_err(|error| format!("{}\n\n{error}", path.display()))
