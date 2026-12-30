@@ -1,7 +1,6 @@
 use super::*;
 use slew_app::dialogs::libraries::{
-    Busy, Manager, Op, Page, Removal, RepositoryRow, RepositoryStatus, RowToken, StoreImpact,
-    WINDOW, origin_label,
+    Busy, Guard, Manager, Op, Page, RepositoryRow, RepositoryStatus, RowToken, WINDOW, origin_label,
 };
 use slew_editor::{
     libraries::{LibraryPin, LibraryUpdatePreview},
@@ -98,7 +97,7 @@ fn repository_bar(s: &State, t: Theme, m: &Manager, width: f32) -> El {
     )
 }
 
-fn repository_item(s: &State, t: Theme, r: &RepositoryRow) -> El {
+fn repository_item(s: &State, t: Theme, m: &Manager, r: &RepositoryRow) -> El {
     let size = match r.size {
         n if n >= 1024 * 1024 => format!("{:.2} MiB", n as f64 / (1024. * 1024.)),
         n if n >= 1024 => format!("{:.1} KiB", n as f64 / 1024.),
@@ -131,27 +130,64 @@ fn repository_item(s: &State, t: Theme, r: &RepositoryRow) -> El {
         );
     if let RepositoryStatus::Incompatible(reason) = &r.status {
         card = card.child(label(t, reason).key("reason").color(t.danger).wrap());
-    } else if r.status.installable() {
-        card = card.child(
-            action_row(
+    } else {
+        let mut actions = vec![];
+        if r.status.installable() {
+            actions.push(control(
+                s,
                 t,
-                [control(
-                    s,
-                    t,
-                    "Download & Install",
-                    "download",
-                    Op::Download(r.token),
-                )],
-            )
-            .key("actions"),
-        );
+                "Download & Install",
+                "download",
+                Op::Download(r.token),
+            ));
+        }
+        actions.push(control(
+            s,
+            t,
+            "Stage for Project",
+            "stageProject",
+            Op::Stage(r.token),
+        ));
+        card = pending(s, t, m, r.token, card, &mut actions);
+        card = card.child(action_row(t, actions).key("actions"));
     }
     dialog::card(t, &r.token.widget_key(), card)
 }
 
+fn pending(
+    s: &State,
+    t: Theme,
+    m: &Manager,
+    token: RowToken,
+    mut card: El,
+    actions: &mut Vec<El>,
+) -> El {
+    if let Some(change) = m.pending_row(token) {
+        let mut info = line()
+            .key("pending")
+            .flex_wrap()
+            .child(badge(t, "change", change.label));
+        if change.download {
+            info = info.child(badge(t, "downloadPending", "Pending download"));
+        }
+        if let Some(path) = change.path {
+            info = info.child(
+                label(t, format!("→ {}", path.display()))
+                    .key("target")
+                    .min_w(0.)
+                    .shrink()
+                    .wrap(),
+            );
+        }
+        card = card.child(info);
+        actions.push(control(s, t, "Undo change", "undoChange", Op::Undo(token)));
+    }
+    card
+}
+
 fn item(s: &State, t: Theme, m: &Manager, i: usize) -> El {
     let (token, kind, name, origin, path, status, error, circuits, actions) = match &m.page {
-        Page::Repositories(rows) => return repository_item(s, t, &rows[i]),
+        Page::Repositories(rows) => return repository_item(s, t, m, &rows[i]),
         Page::Project(rows) => {
             let r = &rows[i];
             let name = if r.name == r.id {
@@ -194,7 +230,7 @@ fn item(s: &State, t: Theme, m: &Manager, i: usize) -> El {
                 r.actions().collect::<Vec<_>>(),
             )
         }
-        Page::Preview { .. } | Page::Removal { .. } | Page::Deletion { .. } => unreachable!(),
+        Page::Preview { .. } => unreachable!(),
     };
     let mut card = stack().child(
         line()
@@ -235,25 +271,24 @@ fn item(s: &State, t: Theme, m: &Manager, i: usize) -> El {
     if let Some(error) = error {
         card = card.child(label(t, error).key("error").color(t.danger).wrap());
     }
-    if !actions.is_empty() {
-        card = card.child(
-            action_row(
-                t,
-                actions.into_iter().map(|op| {
-                    let (caption, key) = match op {
-                        Op::Preview(_) => ("Preview & Update", "preview"),
-                        Op::Relink(_) => ("Relink…", "relink"),
-                        Op::Remove(_) => ("Remove from Project…", "removeLibrary"),
-                        Op::Detach(_) => ("Detach", "detach"),
-                        Op::Add(_) => ("Add to Project", "add"),
-                        Op::Delete(_) => ("Delete from Store…", "deleteFromStore"),
-                        _ => unreachable!(),
-                    };
-                    control(s, t, caption, key, op)
-                }),
-            )
-            .key("actions"),
-        );
+    let mut buttons = actions
+        .into_iter()
+        .map(|op| {
+            let (caption, key) = match op {
+                Op::Preview(_) => ("Preview & Update", "preview"),
+                Op::Relink(_) => ("Relink…", "relink"),
+                Op::Remove(_) => ("Remove from Project…", "removeLibrary"),
+                Op::Detach(_) => ("Detach", "detach"),
+                Op::Add(_) => ("Add to Project", "add"),
+                Op::Delete(_) => ("Delete from Store…", "deleteFromStore"),
+                _ => unreachable!(),
+            };
+            control(s, t, caption, key, op)
+        })
+        .collect::<Vec<_>>();
+    card = pending(s, t, m, token, card, &mut buttons);
+    if !buttons.is_empty() {
+        card = card.child(action_row(t, buttons).key("actions"));
     }
     dialog::card(t, &token.widget_key(), card)
 }
@@ -300,6 +335,9 @@ fn tabs(s: &State, t: Theme, m: &Manager) -> El {
 
 fn feedback(t: Theme, m: &Manager) -> El {
     let mut notes = stack().key("libraryFeedback");
+    if let Some(error) = &m.error {
+        notes = notes.child(label(t, error).key("libraryError").wrap().color(t.danger));
+    }
     if let Some(notice) = &m.notice {
         notes = notes.child(label(t, notice).key("notice").wrap().color(t.accent_text));
     }
@@ -325,16 +363,13 @@ fn feedback(t: Theme, m: &Manager) -> El {
 }
 
 pub(super) fn manager(s: &State, t: Theme, m: &Manager, viewport: [f32; 2]) -> DialogSpec {
-    if let Page::Deletion { token, impact, .. } = &m.page {
-        return deletion(t, m, *token, impact);
-    }
-    if let Page::Removal { token, impact, .. } = &m.page {
-        return removal(s, t, m, *token, impact);
+    if let Some(guard) = &m.guard {
+        return confirmation(t, guard);
     }
     if let Page::Preview { name, diff, .. } = &m.page {
         let mut actions = footer(
             vec![],
-            response("Apply Update", "applyUpdate", R::Library(Op::Apply)),
+            response("Stage update", "applyUpdate", R::Library(Op::Apply)),
         );
         actions.leading = Some(control(s, t, "Back", "back", Op::Project));
         let mut body = stack();
@@ -363,10 +398,19 @@ pub(super) fn manager(s: &State, t: Theme, m: &Manager, viewport: [f32; 2]) -> D
     let info = match m.busy {
         Some(Busy::Remote) => tr(m.progress_label()).into(),
         Some(Busy::Scanning) => tr("Scanning libraries…").into(),
-        Some(Busy::Installing) => tr("Installing library…").into(),
-        Some(Busy::Preparing | Busy::Inspecting) => tr("Preparing library…").into(),
-        Some(Busy::Deleting) => tr("Deleting file…").into(),
+        Some(Busy::Validating) => tr("Checking changes…").into(),
+        Some(Busy::Preparing) => tr("Preparing library…").into(),
+        Some(Busy::Applying) => tr("Applying changes…").into(),
         None => tf!("{} of {} libraries", m.match_count(), m.total()),
+    };
+    let summary = if m.busy.is_some() {
+        info.clone()
+    } else if m.error.is_some() {
+        tr("Changes not applied").to_owned()
+    } else if m.pending_count() == 1 {
+        tr("1 pending change").to_owned()
+    } else {
+        tf!("{} pending changes", m.pending_count())
     };
     let mut status = line()
         .key("libraryStatus")
@@ -403,6 +447,7 @@ pub(super) fn manager(s: &State, t: Theme, m: &Manager, viewport: [f32; 2]) -> D
     }
     panes = panes.child(status);
     if m.notice.is_some()
+        || m.error.is_some()
         || m.scan_error.is_some()
         || (repositories && m.repository_error.is_some())
     {
@@ -435,203 +480,122 @@ pub(super) fn manager(s: &State, t: Theme, m: &Manager, viewport: [f32; 2]) -> D
         };
         body = body.child(label(t, tr(message)).key("empty").wrap());
     }
+    if matches!(m.page, Page::Browse(_)) {
+        for (i, path) in m.installs().iter().enumerate() {
+            let pending = stack()
+                .child(badge(t, "change", "Pending install"))
+                .child(label(t, path.to_string_lossy()).key("path").wrap())
+                .child(
+                    action_row(
+                        t,
+                        [control(
+                            s,
+                            t,
+                            "Undo change",
+                            &format!("undoInstall{i}"),
+                            Op::UndoInstall(i),
+                        )],
+                    )
+                    .key("actions"),
+                );
+            body = body.child(dialog::card(t, &format!("install{i}"), pending));
+        }
+    }
     for &i in m.visible() {
         body = body.child(item(s, t, m, i));
     }
+    let mut secondary = vec![];
+    if m.busy == Some(Busy::Remote) && !repositories {
+        secondary.push(response(
+            "Cancel",
+            "cancelRepository",
+            R::Library(Op::CancelRemote),
+        ));
+    }
+    if m.pending_count() > 0 {
+        secondary.push(response(
+            "Discard changes",
+            "discardChanges",
+            R::Library(Op::Discard),
+        ));
+    }
+    let mut actions = footer(
+        secondary,
+        response("Confirm", "confirm", R::Library(Op::Confirm)),
+    );
+    actions.leading = Some(
+        label(t, summary)
+            .key("pendingSummary")
+            .color(if m.error.is_some() {
+                t.danger
+            } else {
+                t.text_secondary
+            })
+            .shrink()
+            .wrap(),
+    );
     let mut spec = page(
         "libraries",
         SizeClass::Libraries,
         "Manage Libraries…",
         Body::Panes(panes.child(body)),
-        None,
+        Some(actions),
     );
     spec.header_tools = Some(tools);
     spec
 }
 
-fn deletion(t: Theme, m: &Manager, token: RowToken, impact: &StoreImpact) -> DialogSpec {
-    let mut body = stack().key("storeDeletion");
-    if let Some(row) = m.deletion_row() {
-        body = body
-            .child(label(t, format!("{} · {}", tr(row.kind.label()), row.title))
-                .wrap().key("identity").color(t.accent_text))
-            .child(label(t, row.path.to_string_lossy()).wrap().key("path"))
-            .child(label(t, tr("This permanently deletes the file. Project Undo cannot restore it. Other projects and open sessions may also use it."))
-                .wrap().color(t.danger).key("permanent"));
-        match impact {
-            StoreImpact::Blocked(reason) => {
-                body = body
-                    .child(label(t, tr("This project needs the Wasm file. Remove or relink the dependency before deleting it."))
-                        .wrap().color(t.danger).key("blocked"))
-                    .child(label(t, reason).wrap().key("references"));
-            }
-            StoreImpact::Circuit => {
+fn confirmation(t: Theme, guard: &Guard) -> DialogSpec {
+    match guard {
+        Guard::Discard => page(
+            "libraryDiscard",
+            SizeClass::Compact,
+            "Discard changes?",
+            Body::Scroll(
+                label(
+                    t,
+                    tr("Close Manage Libraries and discard all pending changes?"),
+                )
+                .wrap(),
+            ),
+            Some(footer(
+                vec![cancel()],
+                response(
+                    "Discard & Close",
+                    "discardClose",
+                    R::Library(Op::DiscardClose),
+                ),
+            )),
+        ),
+        Guard::Store {
+            files, snapshots, ..
+        } => {
+            let mut body = stack().key("storeDeletion")
+                .child(label(t,tr("These file changes are permanent. Project Undo cannot restore the files. Other projects or sessions may also use them.")).wrap().color(t.danger).key("permanent"));
+            if *snapshots {
                 body = body.child(label(t, tr("Embedded snapshots stay usable. Updates, Open Source and bundle export with locked sources may fail until you relink. Slew may find another matching file in the search paths."))
                     .wrap().key("offlineWarning"));
             }
-            StoreImpact::Unreferenced => {}
-        }
-    } else {
-        body = body.child(
-            label(
-                t,
-                tr("The library file changed. Review it again before deleting."),
-            )
-            .wrap()
-            .key("changed"),
-        );
-    }
-    if m.notice.is_some() {
-        body = body.child(feedback(t, m));
-    }
-    if m.busy.is_some() {
-        body = body.child(label(t, tr("Deleting file…")).key("busy"));
-    }
-    page(
-        "libraryDeletion",
-        SizeClass::Libraries,
-        "Delete from Store…",
-        Body::Scroll(body),
-        Some(footer(
-            vec![cancel()],
-            response(
-                "Delete File",
-                "confirmDelete",
-                R::Library(Op::ConfirmDelete(token)),
-            ),
-        )),
-    )
-}
-
-fn removal(s: &State, t: Theme, m: &Manager, token: RowToken, impact: &Removal) -> DialogSpec {
-    let mut body = stack().key("removal");
-    if m.notice.is_some() {
-        body = body.child(feedback(t, m));
-    }
-    let blocked = !impact.removable();
-    let mut secondary = vec![if blocked {
-        response("Back", "cancel", R::Cancel)
-    } else {
-        cancel()
-    }];
-    let (name, detail, explanation, dictionary) = match impact {
-        Removal::Circuit(c) => {
-            if blocked {
-                secondary.push(response(
-                    "Detach to Local",
-                    "detachLocal",
-                    R::Library(Op::Detach(token)),
-                ));
-            }
-            (
-                &c.name,
-                tf!(
-                    "Circuit library · {} · Public exports {} · Helpers {}",
-                    c.id,
-                    c.exports,
-                    c.helpers
-                ),
-                if blocked {
-                    "Removing these snapshots would break existing connections. Detach to Local makes the entire library editable and keeps all instances and wires. Helpers may become visible. You can undo the detach."
+            for (i, (path, replace)) in files.iter().enumerate() {
+                let caption = if *replace {
+                    tf!("Replace {}", path.display())
                 } else {
-                    "This removes all embedded snapshots of this library from this project. Files on disk stay unchanged. Use Undo to restore the snapshots."
-                },
-                None,
-            )
-        }
-        Removal::Plugin(p) => {
-            if m.enabled(Op::Relink(token)) {
-                secondary.push(response(
-                    "Relink…",
-                    "relinkPlugin",
-                    R::Library(Op::Relink(token)),
-                ));
+                    tf!("Delete {}", path.display())
+                };
+                body = body.child(label(t, caption).key(format!("file{i}")).wrap());
             }
-            let dictionary =
-                s.m.libraries
-                    .iter()
-                    .find(|l| l.manifest.id == p.id && l.manifest.version == p.version)
-                    .map(|l| &l.presentation);
-            (
-                &p.name,
-                tf!("Wasm plugin · {} · Version {}", p.id, p.version),
-                if blocked {
-                    "Remove the listed instances before removing this plugin. Detaching a circuit keeps its plugin instances."
-                } else {
-                    "This removes only the plugin registration from this project. The module file stays unchanged. Use Undo to restore the registration."
-                },
-                dictionary,
+            page(
+                "libraryDeletion",
+                SizeClass::Libraries,
+                "Confirm permanent changes",
+                Body::Scroll(body),
+                Some(footer(
+                    vec![cancel()],
+                    response("Apply changes", "confirmDelete", R::Library(Op::Commit)),
+                )),
             )
-        }
-    };
-    body = body
-        .child(label(t, name).wrap().key("name").color(t.accent_text))
-        .child(label(t, detail).key("identity").wrap())
-        .child(label(t, tr(explanation)).key("effect").wrap());
-    if matches!(impact, Removal::Plugin(p) if !p.explicit) {
-        body = body.child(
-            label(
-                t,
-                tr("This dependency comes from instances and has no saved registration."),
-            )
-            .key("inferred")
-            .wrap(),
-        );
-    }
-    if blocked {
-        body = body.child(
-            label(
-                t,
-                tf!(
-                    "Removal blocked · Instances in use {}",
-                    impact.usage().instances
-                ),
-            )
-            .key("blocked")
-            .color(t.danger)
-            .wrap(),
-        );
-        for parent in &impact.usage().parents {
-            let count = parent.targets.values().map(Vec::len).sum::<usize>();
-            let mut card = stack().child(
-                label(
-                    t,
-                    tf!("{} · #{} · Instances {}", parent.name, parent.parent, count),
-                )
-                .key("parent")
-                .wrap(),
-            );
-            for (i, (target, ids)) in parent.targets.iter().enumerate() {
-                let name = slew_editor::plugins::text(dictionary, target);
-                let ids = ids
-                    .iter()
-                    .map(|id| format!("#{id}"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                card = card.child(
-                    label(t, format!("{name} · {ids}"))
-                        .key(format!("target{i}"))
-                        .wrap(),
-                );
-            }
-            body = body.child(dialog::card(t, &format!("parent{}", parent.parent), card));
         }
     }
-    let actions = footer(
-        secondary,
-        response(
-            "Remove from Project",
-            "confirmRemove",
-            R::Library(Op::ConfirmRemove(token)),
-        ),
-    );
-    page(
-        "libraryRemoval",
-        SizeClass::Libraries,
-        "Remove from Project",
-        Body::Scroll(body),
-        Some(actions),
-    )
 }
 
 fn point(p: Option<slew_core::Point>) -> String {

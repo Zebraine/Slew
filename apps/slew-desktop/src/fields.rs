@@ -406,9 +406,7 @@ impl State {
                 {
                     return false;
                 }
-                self.edit = None;
-                self.typed(edit, "");
-                tx.blur();
+                self.dismiss();
                 return true;
             }
             if self.edit == Some(edit)

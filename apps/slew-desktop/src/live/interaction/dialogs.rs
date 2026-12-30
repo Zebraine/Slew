@@ -191,32 +191,34 @@ impl Live {
                 {
                     click(rt, "add");
                 } else {
-                    key(rt, Key::Escape);
+                    click(rt, "clearLibrarySearch");
                     self.step = 50;
                 }
             }
             45 => {
+                assert!(rt.state.m.project().circuit_libraries.is_empty());
+                click(rt, "confirm");
+            }
+            46 => {
                 if rt.state.session.loading() {
                     return false;
                 }
                 assert_eq!(rt.state.m.project().circuit_libraries.len(), 1);
                 click(rt, "projectLibraries");
             }
-            46 => {
+            47 => {
                 if rt.state.session.loading() {
                     return false;
                 }
                 click(rt, "removeLibrary");
             }
-            47 => {
-                present(rt, "cancel");
-                present(rt, "confirmRemove");
-                key(rt, Key::Tab);
+            48 => {
+                present(rt, "undoChange");
+                present(rt, "discardChanges");
             }
-            48 => key(rt, Key::Enter),
             49 => {
                 assert_eq!(rt.state.m.project().circuit_libraries.len(), 1);
-                click(rt, "confirmRemove");
+                click(rt, "confirm");
             }
             50 => {
                 if rt.state.session.loading() {
@@ -224,7 +226,7 @@ impl Live {
                 }
                 assert!(rt.state.m.project().circuit_libraries.is_empty());
                 present(rt, "notice");
-                key(rt, Key::Escape);
+                click(rt, "clearLibrarySearch");
             }
             51 => {
                 assert!(

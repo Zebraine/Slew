@@ -233,7 +233,7 @@ fn library_browser_windows_long_results_and_restores_each_tab_at_narrow_width() 
             });
             w.rt.set_viewport(size, 1.);
             w.frame(None);
-            w.dialog_shell(&[]);
+            w.dialog_shell(&["confirm"]);
             for key in ["browse", "install", "nextPage", "add"] {
                 w.compact_dialog_action(key);
             }
@@ -303,7 +303,7 @@ fn library_and_bundle_dialogs_keep_canvas_focus_and_native_picker_continuations(
     w.act(A::Dialog(D::ProjectOptions));
     w.click("manageLibraries");
     w.until(|s| !s.session.loading());
-    w.dialog_shell(&[]);
+    w.dialog_shell(&["confirm"]);
     w.compact_dialog_action("checkUpdates");
     let [dlg_x, _, dlg_w, _] = w.rt.presented("dialog").unwrap().0;
     let [check_x, check_y, check_w, _] = w.rt.presented("checkUpdates").unwrap().0;
@@ -315,7 +315,7 @@ fn library_and_bundle_dialogs_keep_canvas_focus_and_native_picker_continuations(
     assert!(((close_x + close_w) - (dlg_x + dlg_w - 20.)).abs() < 4.);
     w.click("browse");
     w.until(|s| !s.session.loading());
-    w.dialog_shell(&[]);
+    w.dialog_shell(&["confirm"]);
     w.compact_dialog_action("install");
     let text = w.rt.a11y_json();
     for value in [
@@ -361,11 +361,12 @@ fn library_and_bundle_dialogs_keep_canvas_focus_and_native_picker_continuations(
     );
     w.compact_dialog_action("add");
     w.click("add");
+    w.click("confirm");
     assert!(matches!(&w.rt.state.panels.host,Some(H::Libraries(m)) if m.query()=="PARTS Reusable"));
     w.until(|s| !s.session.loading());
-    w.dialog_shell(&[]);
+    w.dialog_shell(&["confirm"]);
     assert!(
-        matches!(&w.rt.state.panels.host,Some(H::Libraries(m)) if m.query()=="PARTS Reusable" && m.notice.as_ref().unwrap().contains("Added Parts"))
+        matches!(&w.rt.state.panels.host,Some(H::Libraries(m)) if m.query()=="PARTS Reusable" && m.notice.as_ref().unwrap().contains("Applied 1 library change."))
     );
     assert_eq!(w.rt.state.m.project().circuit_libraries[0].id, "parts");
     w.replace("librarySearch", "unmatched 你好");
@@ -401,7 +402,7 @@ fn library_and_bundle_dialogs_keep_canvas_focus_and_native_picker_continuations(
             w.click("back");
         }
         w.until(|s| !s.session.loading());
-        w.dialog_shell(&[]);
+        w.dialog_shell(&["confirm"]);
         assert_eq!(w.rt.state.m.project(), &original);
     }
     fs::write(&path, bytes).unwrap();
@@ -417,8 +418,6 @@ fn library_and_bundle_dialogs_keep_canvas_focus_and_native_picker_continuations(
     w.key(Key::Escape, Mods::NONE);
     assert!(matches!(&w.rt.state.panels.host,Some(H::Libraries(m)) if m.query()=="PARTS"));
     w.rt.ime(Ime::Disabled);
-    w.key(Key::Escape, Mods::NONE);
-    assert!(matches!(&w.rt.state.panels.host,Some(H::Libraries(m)) if m.query().is_empty()));
     w.key(Key::Escape, Mods::NONE);
     assert!(w.rt.state.panels.host.is_none());
     w.frame(None);
@@ -559,6 +558,7 @@ fn project_removal_guards_keyboard_and_restores_native_and_wasm_libraries() {
     w.until(|s| !s.session.loading());
     w.replace("librarySearch", "Parts.lrs");
     w.click("add");
+    w.click("confirm");
     w.until(|s| !s.session.loading());
     w.click("projectLibraries");
     w.until(|s| !s.session.loading());
@@ -568,28 +568,36 @@ fn project_removal_guards_keyboard_and_restores_native_and_wasm_libraries() {
         w.compact_dialog_action("removeLibrary");
         w.click("removeLibrary");
         w.frame(None);
-        w.dialog_shell(&["cancel", "confirmRemove"]);
-        w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("cancel")));
-        assert!(w.rt.a11y_json().contains("Public exports 1"));
-        w.key(Key::Tab, Mods::NONE);
-        w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("confirmRemove")));
-        w.key(Key::Enter, Mods::NONE);
-        w.dialog_shell(&["cancel", "confirmRemove"]);
+        w.dialog_shell(&["discardChanges", "confirm"]);
+        assert!(w.rt.a11y_json().contains("Pending removal"));
+        w.compact_dialog_action("undoChange");
         if escape {
             w.key(Key::Escape, Mods::NONE);
+            w.frame(None);
+            w.dialog_shell(&["cancel", "discardClose"]);
+            w.click("cancel");
+            w.click("discardChanges");
         } else {
             w.click("dismiss");
+            w.frame(None);
+            w.dialog_shell(&["cancel", "discardClose"]);
+            w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("cancel")));
+            w.key(Key::Tab, Mods::NONE);
+            w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("discardClose")));
+            w.key(Key::Enter, Mods::NONE);
+            w.dialog_shell(&["cancel", "discardClose"]);
+            w.key(Key::Escape, Mods::NONE);
+            w.click("undoChange");
         }
         w.until(|s| !s.session.loading());
         assert!(matches!(&w.rt.state.panels.host, Some(H::Libraries(m))
-            if m.list_key()==Some("projectList") && m.query()=="Parts.lrs" && m.match_count()==1));
+            if m.list_key()==Some("projectList") && m.query()=="Parts.lrs" && m.match_count()==1 && m.pending_count()==0));
         assert_eq!(w.rt.state.m.project(), &before);
-        w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("removeLibrary")));
     }
     w.click("removeLibrary");
-    w.click("confirmRemove");
+    w.click("confirm");
     w.until(|s| !s.session.loading());
-    assert!(w.rt.a11y_json().contains("Removed Parts"));
+    assert!(w.rt.a11y_json().contains("Applied 1 library change."));
     assert!(w.rt.state.m.project().circuit_libraries.is_empty());
     assert_eq!(w.rt.state.m.libraries.len(), 1);
     w.click("dismiss");
@@ -600,9 +608,8 @@ fn project_removal_guards_keyboard_and_restores_native_and_wasm_libraries() {
     w.until(|s| !s.session.loading());
     w.replace("librarySearch", "tools.wasm");
     w.click("removeLibrary");
-    w.dialog_shell(&["cancel", "confirmRemove"]);
-    assert!(w.rt.a11y_json().contains("Wasm plugin"));
-    w.click("confirmRemove");
+    w.dialog_shell(&["discardChanges", "confirm"]);
+    w.click("confirm");
     w.until(|s| !s.session.loading());
     assert!(w.rt.state.m.libraries.is_empty());
     assert!(w.rt.state.m.project().plugin_sources.is_empty());
@@ -623,15 +630,10 @@ fn project_removal_guards_keyboard_and_restores_native_and_wasm_libraries() {
     w.replace("librarySearch", "Parts");
     w.click("removeLibrary");
     w.frame(None);
+    assert!(!w.rt.a11y_json().contains("Instances in use 1"));
+    w.click("confirm");
+    w.until(|s| !s.session.loading());
     assert!(w.rt.a11y_json().contains("Instances in use 1"));
-    assert!(
-        w.rt.elements()
-            .iter()
-            .any(|n| n.key.as_deref() == Some("confirmRemove") && n.disabled)
-    );
-    w.key(Key::Tab, Mods::NONE);
-    w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("detachLocal")));
-    w.key(Key::Enter, Mods::NONE);
     assert_eq!(w.rt.state.m.project(), &placed);
     for language in Language::ALL {
         for (size, scale, density, theme) in [
@@ -666,16 +668,20 @@ fn project_removal_guards_keyboard_and_restores_native_and_wasm_libraries() {
             });
             w.rt.set_viewport(size, 1.);
             w.frame(None);
-            w.dialog_shell(&["cancel", "detachLocal", "confirmRemove"]);
+            w.dialog_shell(&["discardChanges", "confirm"]);
+            w.compact_dialog_action("undoChange");
+            w.compact_dialog_action("relink");
+            assert!(w.rt.a11y_json().contains(language.translate("Confirm")));
             assert!(
                 w.rt.a11y_json()
-                    .contains(language.translate("Detach to Local"))
+                    .contains(language.translate("Discard changes"))
             );
         }
     }
     w.rt.update(|s, _| s.m.apply_settings(Default::default()));
     w.frame(None);
-    w.click("detachLocal");
+    w.click("detach");
+    w.click("confirm");
     w.until(|s| !s.session.loading());
     assert_eq!(w.rt.state.m.project().main_circuit(), placed.main_circuit());
     assert!(
@@ -795,35 +801,50 @@ fn managed_store_deletion_guards_both_tabs_and_permanent_confirmation() {
         w.compact_dialog_action("add");
         w.compact_dialog_action("deleteFromStore");
         w.click("add");
+        w.click("confirm");
         w.until(|s| !s.session.loading());
         w.click("deleteFromStore");
+        w.dialog_shell(&["discardChanges", "confirm"]);
+        assert!(w.rt.presented("libraryError").is_none());
+        w.click("confirm");
         w.until(|s| !s.session.loading());
-        w.dialog_shell(&["cancel", "confirmDelete"]);
-        assert!(
-            w.rt.elements()
-                .iter()
-                .any(|n| n.key.as_deref() == Some("confirmDelete") && n.disabled)
-        );
-        assert!(w.rt.presented("blocked").is_some());
+        assert!(w.rt.presented("libraryError").is_some());
         assert!(w.rt.a11y_json().contains(module.to_str().unwrap()));
-        w.click("cancel");
-        w.until(|s| !s.session.loading());
+        w.until(|s| !s.shell.library_focus);
+        w.reveal("browseList", "undoChange");
+        w.click("undoChange");
+        assert!(matches!(&w.rt.state.panels.host, Some(H::Libraries(m)) if m.pending_count()==0));
+        w.until(|s| !s.shell.library_focus);
         w.replace("librarySearch", "Parts.lrs");
+        assert!(
+            matches!(&w.rt.state.panels.host, Some(H::Libraries(m)) if m.query()=="Parts.lrs" && m.match_count()==1)
+        );
+        w.reveal("browseList", "add");
         w.click("add");
+        assert!(matches!(&w.rt.state.panels.host, Some(H::Libraries(m)) if m.pending_count()==1));
+        w.click("confirm");
         w.until(|s| !s.session.loading());
         let before = w.rt.state.m.project().clone();
+        if let Some(H::Libraries(m)) = &w.rt.state.panels.host {
+            assert_eq!(m.error, None);
+            assert_eq!(m.pending_count(), 0);
+        }
         assert_eq!(before.circuit_libraries.len(), 1);
         assert_eq!(before.plugin_sources.len(), 1);
         for how in ["cancel", "escape", "dismiss", "confirmDelete"] {
             w.compact_dialog_action("deleteFromStore");
             w.click("deleteFromStore");
+            w.click("confirm");
             w.until(|s| !s.session.loading());
             w.dialog_shell(&["cancel", "confirmDelete"]);
             w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("cancel")));
             assert!(w.rt.presented("offlineWarning").is_some());
             assert!(w.rt.presented("permanent").is_some());
             assert!(w.rt.a11y_json().contains(parts.to_str().unwrap()));
-            assert!(w.rt.a11y_json().contains(language.translate("Delete File")));
+            assert!(
+                w.rt.a11y_json()
+                    .contains(language.translate("Apply changes"))
+            );
             w.key(Key::Tab, Mods::NONE);
             w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("confirmDelete")));
             w.key(Key::Enter, Mods::NONE);
@@ -860,11 +881,12 @@ fn managed_store_deletion_guards_both_tabs_and_permanent_confirmation() {
                 w.rt.update(|s, tx| {
                     assert_eq!(
                         tx.focused(),
-                        Some("deleteFromStore"),
+                        Some("undoChange"),
                         "{language:?} {how} {:?}",
                         s.panels.ring.target()
                     )
                 });
+                w.click("undoChange");
             }
         }
         w.click("projectLibraries");
@@ -906,7 +928,7 @@ fn repository_fetch_search_and_install_keep_the_manager_open() {
         w.until(|s| !s.session.loading());
         w.click("repositories");
         w.until(|s| !s.session.loading());
-        w.dialog_shell(&[]);
+        w.dialog_shell(&["confirm"]);
         w.click("repositorySource0");
         assert!(
             matches!(&w.rt.state.panels.host,Some(H::Libraries(m)) if m.reference()=="maker/modules@v2")
@@ -970,11 +992,12 @@ fn repository_fetch_search_and_install_keep_the_manager_open() {
             });
             w.rt.set_viewport(viewport, 1.);
             w.frame(None);
-            w.dialog_shell(&[]);
+            w.dialog_shell(&["confirm"]);
             for key in [
                 "repositories",
                 "fetch",
                 "download",
+                "stageProject",
                 "repositorySource0",
                 "repositorySource1",
             ] {
@@ -1000,6 +1023,9 @@ fn repository_fetch_search_and_install_keep_the_manager_open() {
         let before = w.rt.state.m.project().clone();
         server.pause(true);
         w.click("download");
+        assert_eq!(server.requests(), 2);
+        w.dialog_shell(&["discardChanges", "confirm"]);
+        w.click("confirm");
         w.until(|s| !s.session.loading() || server.requests() == 3);
         assert_eq!(server.requests(), 3);
         assert!(
@@ -1008,10 +1034,10 @@ fn repository_fetch_search_and_install_keep_the_manager_open() {
         );
         server.pause(false);
         w.until(|s| !s.session.loading());
-        w.dialog_shell(&[]);
+        w.dialog_shell(&["confirm"]);
         assert!(matches!(&w.rt.state.panels.host,Some(H::Libraries(m))
             if matches!(&m.page,Page::Repositories(rows) if rows[1].status==RepositoryStatus::Installed)
-            && m.notice.as_ref().is_some_and(|notice| notice.contains(name) && notice.contains("1.0.0"))));
+            && m.notice.as_deref()==Some(language.translate("Applied 1 library change."))));
         assert!(w.rt.presented("download").is_none());
         assert!(w.rt.a11y_json().contains(language.translate("Installed")));
         assert_eq!(w.rt.state.m.project(), &before);
@@ -1021,6 +1047,7 @@ fn repository_fetch_search_and_install_keep_the_manager_open() {
         w.until(|s| !s.session.loading());
         w.reveal("browseList", "add");
         w.click("add");
+        w.click("confirm");
         w.until(|s| !s.session.loading());
         assert_eq!(
             w.rt.state.m.project().plugin_sources[0].plugin,
@@ -1029,6 +1056,86 @@ fn repository_fetch_search_and_install_keep_the_manager_open() {
         assert!(w.rt.state.m.editor.can_undo());
         assert_eq!(server.requests(), 3);
         w.click("dismiss");
+        w.close();
+    }
+}
+
+#[test]
+fn switch_a_local_plugin_instance_to_verified_repository_bytes_and_undo() {
+    use slew_app::test_support::repository::Server;
+    use slew_core::plugin::PluginSource;
+    let remote = slew_plugin_fixtures::keyboard();
+    let server = Server::new(remote);
+    let mut local = remote.to_vec();
+    local.extend_from_slice(&[0, 2, 1, b'x']);
+    for language in Language::ALL {
+        let temp = Temp::new();
+        let path = temp.path("plugins/input/input.wasm");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, &local).unwrap();
+        let installed = temp.path("libraries/input.wasm");
+        let document = temp.path("using.lrs");
+        let mut project = Project::default();
+        let plugin = slew_plugin::Plugin::load(&local).unwrap();
+        let component = plugin.manifest().components().remove(0);
+        project.plugin_sources.push(PluginSource {
+            plugin: component.plugin.clone(),
+            version: component.version.clone(),
+            path: "plugins/input/input.wasm".into(),
+            fallback: String::new(),
+        });
+        let c = &mut project.main_circuit_mut().circuit;
+        c.agent_ids.circuit = Some(42);
+        let id = c.add_component(Component::from_plugin(component, Point::new(100, 100)));
+        c.agent_ids.items.insert(id, 43);
+        fs::write(&document, slew_file::serialize_native(&project).unwrap()).unwrap();
+        let mut m = slew_app::WorkspaceState::default();
+        let prefs = slew_app::Preferences::at(Some(temp.path("preferences.json")), &mut m);
+        m.settings.language = language;
+        m.settings.reduce_motion = true;
+        let host = crate::window::Host::new(prefs.initial_window(&m), &[], false);
+        let mut w = TestWindow::with_state(State::start(Some(document), None, m, prefs, host));
+        w.until(|s| !s.session.loading());
+        w.rt.state.session.allow_loopback_repositories();
+        let before = w.rt.state.m.project().clone();
+        assert_eq!(before.plugin_sources[0].path, path.to_str().unwrap());
+        w.act(A::File(F::ManageLibraries));
+        w.until(|s| !s.session.loading());
+        w.compact_dialog_action("relink");
+        w.click("removeLibrary");
+        assert!(
+            w.rt.a11y_json()
+                .contains(language.translate("Pending removal"))
+        );
+        w.click("repositories");
+        w.until(|s| !s.session.loading());
+        w.replace("repositoryRef", &server.url("slew-plugins.json"));
+        w.click("fetch");
+        w.until(|s| !s.session.loading());
+        w.replace("librarySearch", "org.slew.input");
+        w.reveal("repositoryList", "stageProject");
+        w.click("stageProject");
+        w.dialog_shell(&["discardChanges", "confirm"]);
+        assert!(
+            w.rt.a11y_json()
+                .contains(language.translate("Pending switch"))
+        );
+        assert!(!installed.exists());
+        assert_eq!(w.rt.state.m.project(), &before);
+        w.click("confirm");
+        w.until(|s| !s.session.loading());
+        assert_eq!(
+            w.rt.state.m.project().plugin_sources[0].path,
+            installed.to_str().unwrap()
+        );
+        assert_eq!(w.rt.state.m.project().circuits, before.circuits);
+        assert_eq!(fs::read(&installed).unwrap(), remote);
+        w.click("dismiss");
+        w.act(A::Command(C::Undo));
+        w.until(|s| !s.session.loading());
+        assert_eq!(w.rt.state.m.project(), &before);
+        assert_eq!(fs::read(&path).unwrap(), local);
+        assert!(installed.exists());
         w.close();
     }
 }
