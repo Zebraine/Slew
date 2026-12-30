@@ -96,6 +96,7 @@ pub(crate) fn catalog(kind: Option<&str>, compact: bool) -> Result<Value> {
                 "requires_circuit_id": entry.requires_circuit_id(),
                 "properties": schema,
             });
+            geometry::annotation(entry.kind, &mut descriptor);
             if !entry.requires_circuit_id() && entry.kind != Kind::Plugin {
                 descriptor["ports"] = geometry::ports(&component, "offset");
                 if let Some(summary) = behavior::summary(entry.kind) {

@@ -6,8 +6,8 @@ use crate::Result;
 use serde_json::{Value, json};
 use slew_core::{
     Arithmetic, BitSearch, Component, ControlPosition, CounterOverflow, Extension, Facing,
-    FlipFlop, GateSize, HorizontalAlign, Kind, Latch, LatchEnable, MatrixInput, MemoryInterface,
-    Plexer, Pull, Shift, TransistorType, Trigger, VerticalAlign,
+    FlipFlop, FrameOptions, GateSize, HorizontalAlign, Kind, Latch, LatchEnable, MatrixInput,
+    MemoryInterface, Plexer, Pull, Shift, TransistorType, Trigger, VerticalAlign,
 };
 
 pub(super) struct Field {
@@ -98,6 +98,15 @@ field!(
     terminal.columns
 );
 field!(TEXT, "text", Rule::Label, label);
+const FRAME_SIDE: Rule = Rule::Integer(FrameOptions::MIN as i64, FrameOptions::MAX as i64);
+field!(FRAME_WIDTH, "width", FRAME_SIDE, frame.width);
+field!(FRAME_HEIGHT, "height", FRAME_SIDE, frame.height);
+field!(
+    FILL_ALPHA,
+    "fill_alpha",
+    Rule::Integer(0, 255),
+    frame.fill_alpha
+);
 field!(IN_WIDTH, "in_width", WIDTH, input_bits);
 field!(OUT_WIDTH, "out_width", WIDTH, bits);
 field!(SIGNED, "signed", Rule::Boolean, arithmetic.signed);
@@ -342,6 +351,7 @@ const CATALOG: &[Entry] = &[
     ),
     (Kind::Clock, None, &[HIGH, LOW, LABEL_FACING]),
     (Kind::Text, None, &[TEXT, HALIGN, VALIGN]),
+    (Kind::Frame, None, &[FRAME_WIDTH, FRAME_HEIGHT, FILL_ALPHA]),
     (Kind::BitExtender, None, &[IN_WIDTH, OUT_WIDTH, EXTENSION]),
     (Kind::Arithmetic(Arithmetic::Shifter), None, &[BITS, SHIFT]),
     (Kind::Arithmetic(Arithmetic::Adder), None, &[BITS]),

@@ -8,6 +8,7 @@ mod checkpoints;
 mod clearance;
 mod diagnostics;
 mod extraction;
+mod frame;
 mod guided;
 mod metrics;
 mod render;

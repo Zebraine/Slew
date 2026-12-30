@@ -2,7 +2,7 @@
 //! are normalized here, so even a noncanonical frozen wire keeps its identity.
 use super::*;
 use crate::project::{
-    geometry,
+    edit, geometry,
     journal::{self, Role},
     patch::{Change, axes::Axes, field_error, remap},
     reference, wire_summary,
@@ -427,8 +427,10 @@ impl Reroute {
             let mut axes = Axes::new(project, owner, aliases);
             let path = format!("moves[{i}].position");
             part.position = axes.point(&entry.position, Some(&part), &path)?;
-            slew_file::validate_component(&part, project)
-                .map_err(|e| field_error(&path, &e.to_string()))?;
+            edit::validate_component(&part, project).map_err(|mut e| {
+                e.details["field_path"] = path.into();
+                e
+            })?;
             let mut item = json!({"id":id, "circuit":owner, "agent_id":AgentIdKind::Component.encode(c.agent_ids.items[&id]),
                 "previous_position":point(old.position),"previous_facing":old.facing,
                 "position":point(part.position),"facing":part.facing});

@@ -13,6 +13,7 @@ pub(super) enum Rule {
     Font,
     FontFamily,
     Rgba { opaque: bool },
+    FrameColor,
     Position,
     Mapping,
     RomRuns,
@@ -40,7 +41,8 @@ impl Rule {
             Self::Integer(..) | Self::IntegerEnum(_) => "integer",
             Self::Enum(_) | Self::Direction { .. } | Self::Label | Self::FontFamily => "string",
             Self::Font => "object",
-            Self::Rgba { .. }
+            Self::FrameColor
+            | Self::Rgba { .. }
             | Self::Position
             | Self::Mapping
             | Self::RomRuns
@@ -68,6 +70,11 @@ impl Rule {
                 "x-maxUtf8Bytes":FAMILY_BYTES,"pattern":r"^(?=[\s\S]*\S)[^\u0000-\u001F\u007F-\u009F\uFFFE\uFFFF]+$"}),
             Self::Font => json!({"type":ty,"additionalProperties":false,
                 "properties":object(FONT_FIELDS)}),
+            Self::FrameColor => json!({
+                "type":[ty,"string"],"minItems":3,"maxItems":4,"items":BYTE.json(),
+                "pattern":"^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$",
+                "description":"RGB or RGBA bytes, #RRGGBB or #RRGGBBAA. Snapshots return four bytes."
+            }),
             Self::Rgba { opaque } => {
                 let mut schema = json!({"type":ty,"minItems":4,"maxItems":4,"items":BYTE.json()});
                 if opaque {
@@ -124,6 +131,7 @@ impl Rule {
                     false
                 }
             }
+            Self::FrameColor => frame_color(value).is_some(),
             Self::Rgba { opaque } => value.as_array().is_some_and(|a| {
                 a.len() == 4
                     && a.iter().all(|v| v.as_u64().is_some_and(|n| n <= 255))
@@ -153,6 +161,25 @@ impl Rule {
             ))
         }
     }
+}
+
+pub(super) fn frame_color(value: &Value) -> Option<[u8; 4]> {
+    if let Some(channels) = value.as_array() {
+        if !(3..=4).contains(&channels.len()) {
+            return None;
+        }
+        let mut rgba = [255; 4];
+        for (byte, channel) in rgba.iter_mut().zip(channels) {
+            *byte = u8::try_from(channel.as_u64()?).ok()?;
+        }
+        return Some(rgba);
+    }
+    let digits = value.as_str()?.strip_prefix('#')?;
+    if !matches!(digits.len(), 6 | 8) || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let n = u32::from_str_radix(digits, 16).ok()?;
+    Some(if digits.len() == 6 { (n << 8) | 255 } else { n }.to_be_bytes())
 }
 
 pub(super) fn object(fields: impl IntoIterator<Item = (&'static str, Rule)>) -> Value {

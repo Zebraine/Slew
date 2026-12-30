@@ -25,6 +25,49 @@ fn viewport(result: &Value) -> [[f64; 2]; 2] {
 }
 
 #[test]
+fn frame_png_keeps_wire_ink_above_the_fill_and_border() {
+    let mut board = Board::new();
+    board.patch(json!([
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[40,100]},
+        {"op":"add_component","circuit":1,"kind":"Pin","position":[240,100],"properties":{"output":true,"facing":"west"}},
+        {"op":"connect_ports","circuit":1,"from":{"id":1,"port":0},"to":{"id":2,"port":0}}
+    ]),false).unwrap();
+    // Crop entirely inside the wire stroke at 4x, crossing the left frame edge.
+    let wire = json!({"show_grid":false,"viewport":[280,399,240,2],"zoom":4});
+    let whole = json!({"show_grid":false,"viewport":[0,0,300,220]});
+    let original = render(&mut board, wire.clone());
+    let plain = render(&mut board, whole.clone());
+    let change = board
+        .patch(
+            json!([
+                {"op":"add_component","circuit":1,"kind":"Frame","position":[80,60],
+                    "properties":{"label":"Data","fill_alpha":255}}
+            ]),
+            false,
+        )
+        .unwrap();
+    let id = &change["changes"][0]["id"];
+    let opaque = render(&mut board, whole.clone());
+    assert_ne!(opaque["sha256"], plain["sha256"]);
+    assert_eq!(render(&mut board, wire)["sha256"], original["sha256"]);
+    board
+        .patch(
+            json!([{"op":"update_component","id":id,"properties":{"fill_alpha":41}}]),
+            false,
+        )
+        .unwrap();
+    let tinted = render(&mut board, whole.clone());
+    assert_ne!(tinted["sha256"], opaque["sha256"]);
+    board
+        .patch(
+            json!([{"op":"update_component","id":id,"properties":{"label":""}}]),
+            false,
+        )
+        .unwrap();
+    assert_ne!(render(&mut board, whole)["sha256"], tinted["sha256"]);
+}
+
+#[test]
 fn plain_png_is_unchanged_and_focus_unions_component_net_region_and_markers() {
     let mut board = Board::new();
     board.patch(json!([

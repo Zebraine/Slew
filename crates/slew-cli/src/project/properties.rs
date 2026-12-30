@@ -91,7 +91,9 @@ pub(super) fn fields(kind: Kind) -> Vec<(&'static str, Rule)> {
             fields.push(("label", Rule::Label));
         }
         fields.push(("font", Rule::Font));
-        if kind != Kind::Tunnel {
+        if kind == Kind::Frame {
+            fields.push(("color", Rule::FrameColor));
+        } else if kind != Kind::Tunnel {
             fields.push((
                 "color",
                 Rule::Rgba {
@@ -110,6 +112,11 @@ pub(super) fn fields(kind: Kind) -> Vec<(&'static str, Rule)> {
 pub(super) fn property_schema(kind: Kind, fields: &[(&'static str, Rule)]) -> Value {
     let mut schema = schema::object(fields.iter().copied());
     match kind {
+        Kind::Frame => {
+            schema["fill_alpha"]["description"] =
+                "Fill opacity byte multiplied by color alpha. Zero leaves the outline and title."
+                    .into();
+        }
         Kind::Counter => {
             schema["counter_max"]["description"] = "Must fit the final bits width.".into()
         }

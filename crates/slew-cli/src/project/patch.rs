@@ -304,6 +304,7 @@ struct Change {
     checks: Vec<connect::Verification>,
     planning: bool,
     value: Value,
+    preserves_wires: bool,
     // Reconciling a custom symbol can bring a new Pin onto a wire interior.
     fixed_parents: BTreeSet<Id>,
     // Final wire IDs and coordinates are only known after batch normalization.
@@ -367,6 +368,7 @@ impl ProjectOp {
             checks: vec![],
             planning,
             value: serde_json::to_value(self).expect("JSON edit"),
+            preserves_wires: self.preserves_wires(),
             fixed_parents: BTreeSet::new(),
             routed: BTreeMap::new(),
         };
@@ -428,7 +430,8 @@ impl ProjectOp {
                 c.position = resolved;
                 change["position"] = json!(super::point(resolved));
                 axes.record(change);
-                slew_file::validate_component(&c, project).map_err(invalid)?;
+                edit::validate_component(&c, project)?;
+                result.preserves_wires = c.kind.is_annotation();
                 super::geometry::placed(&c, change);
                 let facing = c.facing;
                 pin_edit = c.kind == Kind::Pin;
@@ -507,10 +510,13 @@ impl ProjectOp {
                     .and_then(|d| d.circuit.component(id))
                     .expect("resolved component");
                 pin_edit = old.kind == Kind::Pin;
+                result.preserves_wires = old.kind.is_annotation();
                 match self {
                     MoveComponent { position, .. } => {
                         let mut axes = axes::Axes::new(project, cid, aliases);
                         let at = axes.point(position, Some(old), "position")?;
+                        // Interactive moves clamp frames. A patch must reach its requested anchor.
+                        edit::validate_frame_at(old, at)?;
                         axes.record(change);
                         change["position"] = json!(super::point(at));
                         let delta = at - old.position;
@@ -526,7 +532,7 @@ impl ProjectOp {
                     UpdateComponent { properties, .. } => {
                         let mut c = old.clone();
                         apply_properties(&mut c, properties, change)?;
-                        slew_file::validate_component(&c, project).map_err(invalid)?;
+                        edit::validate_component(&c, project)?;
                         change["facing"] = json!(c.facing);
                         let delta = c.position - old.position;
                         if old.ports() != c.ports() {
@@ -1102,7 +1108,7 @@ fn preview(
                 || matches!(op, ProjectOp::LayoutCircuit(l) if l.keeps_coordinates())
             {
                 fixed.insert(owner, circuit(candidate, owner)?.wires.clone());
-            } else if !op.preserves_wires() {
+            } else if !change.preserves_wires {
                 fixed.remove(&owner);
             }
         }
@@ -1122,14 +1128,13 @@ fn preview(
                 old.circuit == def.circuit
                     || (old.circuit.wires == def.circuit.wires
                         && ops.iter().zip(&changes).any(|(op, change)| {
-                            op.preserves_wires()
+                            change.preserves_wires
                                 || matches!(op, ProjectOp::LayoutCircuit(_))
                                 || change.fixed_parents.contains(&def.id)
                         })
-                        && !ops
+                        && !changes
                             .iter()
-                            .zip(&changes)
-                            .any(|(op, c)| !op.preserves_wires() && c.value["circuit"] == def.id))
+                            .any(|c| !c.preserves_wires && c.value["circuit"] == def.id))
             });
         // A keep operation freezes its input segments even when earlier edits
         // touched this sheet. Filter retired prefix IDs without cutting interiors.

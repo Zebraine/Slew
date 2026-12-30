@@ -3,7 +3,34 @@ use super::properties::{PULL, RADIX, fields};
 use crate::{Error, Result};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
-use slew_core::{Component, Facing, GateSize, Kind, ParityOutput};
+use slew_core::{Component, Facing, FrameOptions, GateSize, Kind, ParityOutput, Point, Project};
+
+// The legacy component codec cannot validate a native-only annotation. Its
+// editable fields are checked by the schema, then by the native batch writer.
+pub(super) fn validate_component(c: &Component, project: &Project) -> Result<()> {
+    if c.kind == Kind::Frame {
+        return validate_frame_at(c, c.position);
+    }
+    slew_file::validate_component(c, project).map_err(|e| Error::new("invalid_edit", e))
+}
+
+pub(super) fn validate_frame_at(c: &Component, at: Point) -> Result<()> {
+    if c.kind == Kind::Frame && !c.frame.valid_at(at) {
+        let mut error = Error::new(
+            "invalid_edit",
+            format!(
+                "Both Frame corners must be within ±{} world units.",
+                FrameOptions::LIMIT
+            ),
+        );
+        error.details = serde_json::json!({
+            "reason":"out_of_range", "field_path":"position", "limit":FrameOptions::LIMIT,
+            "position":super::point(at), "width":c.frame.width, "height":c.frame.height
+        });
+        return Err(error);
+    }
+    Ok(())
+}
 
 pub(super) fn require_supported(kind: Kind) -> Result<()> {
     if fields(kind).is_empty() {
@@ -162,7 +189,11 @@ pub(super) fn apply_document_field(c: &mut Component, key: &str, v: &Value) -> R
             }
         }
         "color" => {
-            let [r, g, b, a]: [u8; 4] = decode(key, v)?;
+            let [r, g, b, a] = if c.kind == Kind::Frame {
+                super::schema::frame_color(v).ok_or_else(|| invalid("Invalid Frame color."))?
+            } else {
+                decode(key, v)?
+            };
             c.color = [r, g, b];
             c.color_alpha = a;
         }

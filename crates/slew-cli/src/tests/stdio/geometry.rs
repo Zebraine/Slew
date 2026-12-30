@@ -5,6 +5,115 @@ use std::path::Path;
 const MEASURE: &str = "component_geometry";
 
 #[test]
+fn frame_only_edits_preserve_individually_identified_collinear_segments() {
+    use slew_core::{Point, Project};
+    let mut doc = Project::default();
+    let circuit = &mut doc.main_circuit_mut().circuit;
+    circuit.add_wire(Point::ZERO, Point::new(40, 0));
+    circuit.add_wire(Point::new(40, 0), Point::new(80, 0));
+    let path = std::env::temp_dir().join(format!("split-{:016x}.lrs", getrandom::u64().unwrap()));
+    std::fs::write(&path, super::memory_project::native(doc)).unwrap();
+    let mut cli = Client::start(&["serve"]);
+    let session = cli.data("project_open", json!({"path":path}))["session_id"].clone();
+    let wires = |cli: &mut Client| {
+        cli.data("project_snapshot", json!({"session":session}))["circuits"][0]["wires"].clone()
+    };
+    let original = wires(&mut cli);
+    assert_eq!(original.as_array().unwrap().len(), 2);
+    let result = cli.data(
+        "project_patch",
+        json!({"session":session,"ops":[
+            {"op":"add_component","kind":"Frame","circuit":1,"position":[0,0]}
+        ]}),
+    );
+    assert_eq!(wires(&mut cli), original);
+    let id = &result["changes"][0]["id"];
+    for op in [
+        json!({"op":"update_component","id":id,"properties":{"label":"Data"}}),
+        json!({"op":"move_component","id":id,"position":[-20,-40]}),
+        json!({"op":"remove_component","id":id}),
+    ] {
+        cli.data("project_patch", json!({"session":session,"ops":[op]}));
+        assert_eq!(wires(&mut cli), original);
+    }
+    cli.finish();
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn frame_catalog_geometry_and_world_bounds_agree_with_the_shell() {
+    let mut cli = Client::start(&["serve"]);
+    let catalog = cli.data("component_catalog", json!({"kind":"Frame"}));
+    assert_eq!(command(&["inspect", "catalog", "--kind", "Frame"]), catalog);
+    let entry = &catalog["kinds"][0];
+    assert_eq!(entry["name"], "Frame");
+    assert_eq!(entry["category"], "Base");
+    assert_eq!(entry["rotatable"], false);
+    assert_eq!(entry["ports"], json!([]));
+    let fields = &entry["properties"];
+    assert_eq!(fields.as_object().unwrap().len(), 6);
+    assert_eq!(fields["label"]["type"], "string");
+    assert_eq!(fields["color"]["type"], json!(["array", "string"]));
+    assert_eq!(fields["font"]["properties"]["size"]["maximum"], 255);
+    let compact = cli.data("component_catalog", json!({"kind":"Frame","compact":true}));
+    for (name, min, max, default) in [
+        ("width", 20, 10000, 200),
+        ("height", 20, 10000, 140),
+        ("fill_alpha", 0, 255, 41),
+    ] {
+        assert_eq!(fields[name]["type"], "integer");
+        assert_eq!(fields[name]["minimum"], min);
+        assert_eq!(fields[name]["maximum"], max);
+        assert_eq!(compact["kinds"][0]["properties"][name]["default"], default);
+    }
+    let props = json!({"width":253,"height":117,"label":"Stage","color":"#1758cb7F"});
+    let geometry = cli.data(MEASURE, json!({"kind":"Frame","properties":props}));
+    assert_eq!(
+        geometry,
+        command(&[
+            "inspect",
+            "geometry",
+            "--kind",
+            "Frame",
+            "--props",
+            &props.to_string()
+        ])
+    );
+    assert_eq!(geometry["bounds"], json!([[0, 0], [253, 117]]));
+    assert_eq!(geometry["ports"], json!([]));
+    assert_eq!(geometry["annotation"], true);
+    assert_eq!(geometry["opaque"], false);
+    let path = std::env::temp_dir().join(format!("frame-{:016x}.lrs", getrandom::u64().unwrap()));
+    let session = cli.data("project_create", json!({"path":path}))["session_id"].clone();
+    let patch = cli.data(
+        "project_patch",
+        json!({"session":session,"ops":[
+            {"op":"add_component","circuit":1,"kind":"Frame","position":[-40,70],"properties":props}
+        ]}),
+    );
+    let snapshot = cli.data("project_snapshot", json!({"session":session}));
+    let part = &snapshot["circuits"][0]["components"][0];
+    assert_placed(&geometry, &patch["changes"][0], part);
+    assert_eq!(part["bounds"], json!([[-40, 70], [213, 187]]));
+    cli.data("project_save", json!({"session":session}));
+    cli.finish();
+    let file = command(&["inspect", "file", path.to_str().unwrap()]);
+    std::fs::remove_file(path).unwrap();
+    let raw = &file["circuits"][0]["components"][0];
+    assert_eq!(raw["kind"], "frame");
+    assert_eq!(raw["agent_id"], part["agent_id"]);
+    assert_eq!(raw["position"], json!({"x":-40,"y":70}));
+    let stored = &raw["properties"];
+    for key in ["width", "height", "fill_alpha"] {
+        assert_eq!(stored["frame"][key], part[key]);
+    }
+    assert_eq!(stored["label"], part["label"]);
+    assert_eq!(stored["font"], part["font"]);
+    assert_eq!(stored["color"], json!([23, 88, 203]));
+    assert_eq!(stored["color_alpha"], 127);
+}
+
+#[test]
 fn builtin_geometry_uses_the_placement_catalog_and_dynamic_layouts() {
     let mut cli = Client::start(&["serve", "--jobs", "4"]);
     let catalog = cli.data("component_catalog", json!({}));

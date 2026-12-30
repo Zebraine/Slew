@@ -2497,6 +2497,7 @@ BuiltinKind: TypeAlias = Literal[
     "Dip Switch",
     "Divider",
     "Even Parity",
+    "Frame",
     "Ground",
     "Hex Digit Display",
     "J-K Flip-Flop",
@@ -2608,7 +2609,15 @@ class PluginInfo(PluginIdentity):
 
     properties: dict[str, str]
 
-class _GeometrySource(TypedDict, total=False):
+class _AnnotationFields(TypedDict, total=False):
+    """Base annotation metadata. Opaque annotations reserve routing space."""
+
+    category: str
+    annotation: bool
+    rotatable: bool
+    opaque: bool
+
+class _GeometrySource(_AnnotationFields, total=False):
     """Additional identity for a Wasm tool or a circuit definition."""
 
     plugin: PluginIdentity
@@ -2673,7 +2682,7 @@ class ConditionalPorts(TypedDict):
     when: JsonObject
     ports: list[str]
 
-class _CatalogSource(TypedDict, total=False):
+class _CatalogSource(_AnnotationFields, total=False):
     """Built-in behavior and default geometry or plugin requirements."""
 
     behavior: str
@@ -2873,7 +2882,7 @@ class PluginCatalogResult(TypedDict):
     name: str
     tools: list[PluginToolMetadata]
 
-class _ComponentFields(TypedDict, total=False):
+class _ComponentFields(_AnnotationFields, total=False):
     """Kind-specific fields. Consult property_schema for writable keys and constraints."""
 
     active_high: bool
@@ -2892,10 +2901,12 @@ class _ComponentFields(TypedDict, total=False):
     disabled_zero: bool
     enable: bool
     fanout: int
+    fill_alpha: int
     font: FontFields
     gate_bottom_right: bool
     group_bits: int
     halign: str
+    height: int
     high_ticks: int
     in_width: int
     input_bits: int
@@ -2946,6 +2957,7 @@ class _ComponentFields(TypedDict, total=False):
     type: str
     valign: str
     value: int
+    width: int
     xor_odd: bool
     constant: int
     circuit_id: int
@@ -4348,7 +4360,7 @@ class _PinEffects(TypedDict, total=False):
     binding_changes: list[BindingChange]
     parent_contacts: list[ParentContactDelta]
 
-class AddComponentChange(_Placement, _PlacementOptions, _PinEffects):
+class AddComponentChange(_Placement, _PlacementOptions, _PinEffects, _AnnotationFields):
     """Placed built-in or subcircuit instance."""
 
     op: Literal["add_component"]
@@ -6958,7 +6970,7 @@ class DocumentProperties(TypedDict, total=False):
     background: Sequence[int]
     bit_inputs: int
     buffer_len: int
-    color: Sequence[int]
+    color: Sequence[int] | str
     columns: int
     contents: Sequence[Sequence[int]]
     control_left: bool
@@ -6969,10 +6981,12 @@ class DocumentProperties(TypedDict, total=False):
     disabled_zero: bool
     enable: bool
     fanout: int
+    fill_alpha: int
     font: FontFields
     gate_bottom_right: bool
     group_bits: int
     halign: str
+    height: int
     high_ticks: int
     in_width: int
     input_bits: int
@@ -7023,6 +7037,7 @@ class DocumentProperties(TypedDict, total=False):
     type: str
     valign: str
     value: int
+    width: int
     xor_odd: bool
     constant: int
     position: Point

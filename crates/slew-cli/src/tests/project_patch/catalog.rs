@@ -14,12 +14,16 @@ fn catalog_names_are_unique_and_all_statically_addable_kinds_can_be_placed_by_na
         .unwrap();
     assert_eq!(catalog["schema"], 1);
     let kinds = catalog["kinds"].as_array().unwrap();
-    assert_eq!(kinds.len(), 67);
-    assert_eq!(kinds.iter().filter(|c| c["addable"] == true).count(), 66);
+    assert_eq!(kinds.len(), 68);
+    assert_eq!(kinds.iter().filter(|c| c["addable"] == true).count(), 67);
     let mut names = BTreeSet::new();
     let mut dynamic = BTreeSet::new();
     let mut ops = vec![json!({"op":"add_circuit","name":"child"})];
     let mut f = Fixture::new(SOURCE);
+    // The complete catalog includes native-only annotations.
+    let path = f.path.with_extension("lrs");
+    f.call("project_convert", json!({"output":path})).unwrap();
+    f.id = super::open(&mut f.cli, &path);
     for entry in kinds {
         let name = entry["name"].as_str().unwrap();
         let instance = name == "Subcircuit";
@@ -75,7 +79,9 @@ fn catalog_names_are_unique_and_all_statically_addable_kinds_can_be_placed_by_na
         assert_eq!(writable, keys);
         assert_eq!(c["property_types"].as_object().unwrap().len(), keys.len());
         for (key, spec) in schema {
-            assert_eq!(c["property_types"][key], spec["type"]);
+            // For multiple accepted input types the first is the snapshot type.
+            let canonical = spec["type"].get(0).unwrap_or(&spec["type"]);
+            assert_eq!(c["property_types"][key], *canonical);
             assert_schema_value(spec, &c[key]);
         }
         assert!(keys.is_disjoint(&BTreeSet::from(["stored", "ticks", "ports", "circuit_id"])));
@@ -94,7 +100,11 @@ fn assert_schema_value(spec: &Value, v: &Value) {
     if !spec["const"].is_null() {
         assert_eq!(v, &spec["const"]);
     }
-    match spec["type"].as_str() {
+    let ty = &spec["type"];
+    if v.is_null() && ty == &json!(["integer", "null"]) {
+        return;
+    }
+    match ty.get(0).unwrap_or(ty).as_str() {
         Some("integer") => {
             let n = v.as_i64().unwrap();
             if let Some(min) = spec["minimum"].as_i64() {
@@ -126,15 +136,6 @@ fn assert_schema_value(spec: &Value, v: &Value) {
                 let item = spec["prefixItems"].get(i).unwrap_or(&spec["items"]);
                 assert_schema_value(item, value);
             }
-        }
-        None if spec["type"] == json!(["integer", "null"]) => {
-            assert!(
-                v.is_null()
-                    || v.as_i64()
-                        .is_some_and(|n| (spec["minimum"].as_i64().unwrap()
-                            ..=spec["maximum"].as_i64().unwrap())
-                            .contains(&n))
-            );
         }
         _ => panic!("unsupported field schema {spec}"),
     }

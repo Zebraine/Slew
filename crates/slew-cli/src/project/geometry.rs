@@ -76,8 +76,7 @@ impl GeometryRequest {
                         "Geometry is relative to the anchor at [0, 0].",
                     ));
                 }
-                slew_file::validate_component(&c, &Project::default())
-                    .map_err(|e| Error::new("invalid_edit", e))?;
+                edit::validate_component(&c, &Project::default())?;
                 (c, labels)
             }
             Self::Plugin {
@@ -119,6 +118,7 @@ impl GeometryRequest {
             "bounds": [point(min), point(max)], "size": point(max - min),
             "anchor_offset": point(Point::ZERO - min), "ports": ports(&c, "offset")
         });
+        annotation(c.kind, &mut data);
         let geometry = labels.geometry(&service.cache.fonts);
         data["label_source"] = geometry.source().into();
         let visual_size = write_visual_bounds((min, max), geometry.label_bounds(&c)?, &mut data);
@@ -135,7 +135,17 @@ impl GeometryRequest {
     }
 }
 
+pub(super) fn annotation(kind: Kind, data: &mut Value) {
+    if kind.is_annotation() {
+        data["category"] = "Base".into();
+        data["annotation"] = true.into();
+        data["rotatable"] = kind.rotatable().into();
+        data["opaque"] = (kind != Kind::Frame).into();
+    }
+}
+
 pub(super) fn placed(c: &Component, data: &mut Value) {
+    annotation(c.kind, data);
     let (min, max) = c.grid_bounds();
     data["bounds"] = json!([point(min), point(max)]);
     write_visual_bounds((min, max), c.label_bounds(), data);

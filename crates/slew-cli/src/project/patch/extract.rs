@@ -176,7 +176,7 @@ fn add(
     item: &mut Value,
     path: &str,
 ) -> Result<Id> {
-    slew_file::validate_component(&component, project).map_err(invalid)?;
+    super::edit::validate_component(&component, project)?;
     let c = circuit(project, owner)?;
     let id = c.add_component(component);
     ids.add_item(owner, c, AgentIdKind::Component, id, item, path);
@@ -777,6 +777,9 @@ fn placement(
     let ports = instance.ports();
     let mut obstacles = Vec::new();
     for part in &c.components {
+        if part.kind == Kind::Frame {
+            continue;
+        }
         obstacles.push(("component_id", part.id, part.grid_bounds()));
         obstacles.extend(
             part.ports()
