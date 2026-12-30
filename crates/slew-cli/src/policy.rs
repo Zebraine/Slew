@@ -3,7 +3,9 @@ use crate::{Error, Result};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::Value;
 
-pub use slew_core::routing::{RoutePreset as RoutingPreset, TunnelMode as TunnelPolicy};
+pub use slew_core::routing::{
+    RoutePreset as RoutingPreset, RouteQuality, TunnelMode as TunnelPolicy,
+};
 
 pub type KeepoutRect = [[i32; 2]; 2];
 
@@ -20,6 +22,14 @@ pub enum LabelAvoidance {
     None,
     Estimated,
     Measured,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LabelPolicy {
+    #[default]
+    Hard,
+    Soft,
 }
 
 /// Per-operation overrides of the corresponding policy fields.
@@ -39,8 +49,51 @@ pub struct Avoidance {
     pub keepouts: Option<Vec<KeepoutRect>>,
 }
 
-impl Avoidance {
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub struct RouteOptions {
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    avoid_labels: Option<LabelAvoidance>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    keepouts: Option<Vec<KeepoutRect>>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    label_policy: Option<LabelPolicy>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    quality: Option<RouteQuality>,
+    #[serde(
+        default,
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    forbid_unrelated_label_hits: Option<bool>,
+}
+
+impl RouteOptions {
     pub fn resolve(&self, mut policy: RoutingPolicy) -> RoutingPolicy {
+        if let Some(quality) = self.quality {
+            policy.quality = quality;
+        }
+        if self.label_policy.is_some() {
+            policy.label_policy = self.label_policy;
+        }
+        if let Some(strict) = self.forbid_unrelated_label_hits {
+            policy.forbid_unrelated_label_hits = strict;
+        }
         if let Some(mode) = self.avoid_labels {
             policy.avoid_labels = mode;
         }
@@ -60,9 +113,12 @@ impl From<&RoutingPolicy> for slew_core::routing::BatchConfig {
                 .map(|&[[x, y], [u, v]]| slew_core::routing::Keepout {
                     min: slew_core::Point::new(x, y),
                     max: slew_core::Point::new(u, v),
-                    label: false,
+                    label: None,
                 })
                 .collect(),
+            quality: p.quality,
+            protect_tunnel_captions: p.label_policy == Some(LabelPolicy::Soft)
+                || p.forbid_unrelated_label_hits,
             preset: p.preset,
             tunnel_policy: p.tunnel_policy,
             max_wire_span: p.max_wire_span,
@@ -81,6 +137,20 @@ impl RoutingPolicy {
             e.details["phase"] = "route".into();
             e
         };
+        if self.avoid_labels == LabelAvoidance::None {
+            if self.label_policy.is_some() {
+                return Err(error(
+                    "label_policy",
+                    "Select estimated or measured labels first.",
+                ));
+            }
+            if self.forbid_unrelated_label_hits {
+                return Err(error(
+                    "forbid_unrelated_label_hits",
+                    "Select estimated or measured labels first.",
+                ));
+            }
+        }
         if let Some(index) = self.keepouts.iter().position(|rect| !valid_keepout(rect)) {
             return Err(error(
                 &format!("keepouts[{index}]"),
@@ -101,7 +171,10 @@ impl RoutingPolicy {
         );
         for (key, unused) in [
             ("max_wire_span", !cost && self.max_wire_span.is_some()),
-            ("max_crossings", !cost && self.max_crossings.is_some()),
+            (
+                "max_crossings",
+                !cost && self.quality.legacy() && self.max_crossings.is_some(),
+            ),
             (
                 "max_fanout_direct",
                 !cost
@@ -123,6 +196,15 @@ impl RoutingPolicy {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RoutingPolicy {
+    #[serde(
+        deserialize_with = "crate::supplied",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub label_policy: Option<LabelPolicy>,
+    #[serde(skip_serializing_if = "RouteQuality::legacy")]
+    pub quality: RouteQuality,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub forbid_unrelated_label_hits: bool,
     #[serde(skip_serializing_if = "LabelAvoidance::disabled")]
     pub avoid_labels: LabelAvoidance,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -160,6 +242,9 @@ impl LabelAvoidance {
 impl Default for RoutingPolicy {
     fn default() -> Self {
         Self {
+            label_policy: None,
+            quality: RouteQuality::Legacy,
+            forbid_unrelated_label_hits: false,
             avoid_labels: LabelAvoidance::None,
             keepouts: vec![],
             forbid_dangling: false,

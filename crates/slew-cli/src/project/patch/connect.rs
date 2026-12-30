@@ -7,7 +7,9 @@ mod selective;
 use super::{Aliases, BatchIds, Reference, Scope, circuit, invalid};
 use crate::{
     Error, Result,
-    policy::{Avoidance, LabelAvoidance, RoutingPolicy, RoutingPreset, TunnelPolicy},
+    policy::{
+        LabelAvoidance, LabelPolicy, RouteOptions, RoutingPolicy, RoutingPreset, TunnelPolicy,
+    },
     project::point,
 };
 pub use constraints::Controls;
@@ -552,7 +554,7 @@ impl Options {
         endpoints: impl Iterator<Item = &'a Endpoint>,
         guide: &GuideOptions,
         controls: &Controls,
-        avoidance: &Avoidance,
+        avoidance: &RouteOptions,
         pair: bool,
         aliases: &Aliases,
         ids: &mut BatchIds,
@@ -925,7 +927,7 @@ pub struct Batch {
     )]
     forbid_dangling: Option<bool>,
     #[serde(flatten)]
-    avoidance: Avoidance,
+    avoidance: RouteOptions,
     #[serde(
         default,
         deserialize_with = "crate::supplied",
@@ -1156,21 +1158,28 @@ fn plan_batch(
         LabelAvoidance::Estimated => Some(LabelMode::Estimated),
         LabelAvoidance::Measured => Some(LabelMode::Measured),
     };
-    if let Some(mode) = labels {
-        let geometry = mode.geometry(&change.fonts);
-        let mut families = Default::default();
-        for component in &circuit.components {
-            for item in geometry.items(component, &mut families)? {
-                let (min, max) = item.bounds;
-                config.keepouts.push(routing::Keepout {
-                    min,
-                    max,
-                    label: true,
-                });
-            }
-        }
+    let geometry = labels.map(|mode| mode.geometry(&change.fonts));
+    if let Some(geometry) = &geometry {
+        config.keepouts.extend(
+            geometry.route_labels(circuit, policy.label_policy == Some(LabelPolicy::Soft))?,
+        );
     }
-    let plan = routing::route_batch_ordered(circuit, requests, &config, ordered).map_err(|e| {
+    let measurement_error = std::cell::OnceCell::new();
+    let plan = routing::route_batch_with_labels(circuit, requests, &config, ordered, &|t| {
+        let Some(geometry) = &geometry else {
+            return t.estimated_labels();
+        };
+        geometry
+            .items(t, &mut Default::default())
+            .unwrap_or_else(|e| {
+                let _ = measurement_error.set(e);
+                Vec::new()
+            })
+    });
+    if let Some(e) = measurement_error.into_inner() {
+        return Err(e);
+    }
+    let plan = plan.map_err(|e| {
         let (ports, guide) = match &e {
             RouteError::InNet { index, .. } => {
                 let r = &requests[*index];
@@ -1239,6 +1248,9 @@ fn plan_batch(
         )?;
         if let Some(inputs) = inputs
             && (explain
+                || policy.forbid_unrelated_label_hits
+                || !net.label_hits.is_empty()
+                || (!policy.quality.legacy() && policy.max_crossings.is_some())
                 || inputs[index].controls.checked()
                 || request.constraints.exact_name && !route.tunnels.is_empty())
         {

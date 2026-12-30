@@ -83,7 +83,7 @@ pub struct Reroute {
     )]
     forbid_dangling: Option<bool>,
     #[serde(flatten)]
-    avoidance: Avoidance,
+    avoidance: RouteOptions,
     #[serde(flatten)]
     scope: Scope,
     #[serde(flatten)]

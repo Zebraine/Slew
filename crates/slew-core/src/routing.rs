@@ -7,14 +7,20 @@ pub use attempts::{Attempt, Attempts};
 mod diagnostics;
 mod guide;
 mod metrics;
+mod objective;
+use objective::Objective;
+pub use objective::{RouteQuality, RouteScore};
 mod polyline;
 pub use polyline::{GeometryError, MAX_SEGMENTS, check_polyline, polyline};
 mod search;
+mod text;
+use text::TextMap;
+pub use text::{LabelHit, RouteLabel};
 mod simplify;
 mod tunnels;
 pub use batch::{
     BatchConfig, BatchRoute, NetRequest, NetRoute, RouteConstraints, RoutePreset, TapSearch,
-    TunnelMode, route_batch, route_batch_ordered,
+    TunnelMode, route_batch, route_batch_ordered, route_batch_with_labels,
 };
 pub use diagnostics::{
     BlockerSummary, BlockingComponent, BoundaryHuggingWire, ComponentOverlap, CrossingPoint,
@@ -259,7 +265,7 @@ fn resolve<'a>(
 pub struct Keepout {
     pub min: Point,
     pub max: Point,
-    pub label: bool,
+    pub label: Option<RouteLabel>,
 }
 
 #[derive(Clone, Copy)]
@@ -340,7 +346,10 @@ impl Columns {
     }
 }
 
+type CaptionGeometry<'a> = &'a dyn Fn(&Component) -> Vec<crate::LabelEstimate>;
+
 struct Layout<'a> {
+    captions: Option<CaptionGeometry<'a>>,
     circuit: &'a Circuit,
     nets: &'a Connectivity<'a>,
     pins: BTreeMap<Point, usize>,
@@ -348,6 +357,9 @@ struct Layout<'a> {
     wires: WireIndex<'a>,
     bodies: Vec<(Id, Rect)>,
     keepouts: Vec<(Rect, &'static str, Option<Id>)>,
+    text: TextMap,
+    objective: Option<Objective>,
+    requested: BTreeSet<usize>,
     off_grid: bool,
     attempts: std::cell::RefCell<Attempts>,
     costs: search::Costs<'a>,
@@ -373,6 +385,7 @@ impl<'a> Layout<'a> {
         }
         Self {
             circuit,
+            captions: None,
             attempts: Default::default(),
             costs: search::Costs::default(),
             body_index,
@@ -387,6 +400,9 @@ impl<'a> Layout<'a> {
             wires: WireIndex::new(&circuit.wires),
             bodies,
             keepouts: vec![],
+            text: TextMap::default(),
+            objective: None,
+            requested: BTreeSet::new(),
             off_grid,
         }
     }
@@ -396,16 +412,42 @@ impl<'a> Layout<'a> {
         boxes: impl IntoIterator<Item = &'k Keepout>,
         terminals: &[&Terminal<'_>],
     ) {
-        // Exempt only rectangles covering a requested port, on this net only.
-        // A label can surround its pin by more than one grid step.
+        // Resolve electrical ownership once, and only for soft text. An unbound
+        // label on a multiport component has no unique terminal to escape from.
+        let bindings = std::cell::LazyCell::new(|| {
+            let mut map = BTreeMap::new();
+            for t in &self.nets.terminals {
+                if terminals.iter().any(|port| port.net == t.net) {
+                    let escape = terminals
+                        .iter()
+                        .any(|port| port.component.id == t.component.id && port.index == t.index)
+                        .then_some(t.point);
+                    map.insert((t.component.id, Some(t.index)), escape);
+                    if t.component.ports().len() == 1 {
+                        map.insert((t.component.id, None), escape);
+                    }
+                }
+            }
+            map
+        });
+        // Hard rectangles containing a requested terminal stay exempt on this net.
         for k in boxes {
             let rect = Rect::new(k.min, k.max);
-            if !terminals.iter().any(|t| rect.contains(t.point)) {
+            if let Some(label) = k.label.filter(|l| l.soft) {
+                let binding = label
+                    .owner
+                    .and_then(|id| bindings.get(&(id, label.port_index)));
+                self.text.insert(rect, label, binding);
+            } else if !terminals.iter().any(|t| rect.contains(t.point)) {
                 self.keepout_index.insert(self.keepouts.len(), rect);
                 self.keepouts.push((
                     rect,
-                    if k.label { "label_keepout" } else { "keepout" },
-                    None,
+                    if k.label.is_some() {
+                        "label_keepout"
+                    } else {
+                        "keepout"
+                    },
+                    k.label.and_then(|label| label.owner),
                 ));
             }
         }

@@ -28,6 +28,9 @@ pub enum TunnelMode {
 
 #[derive(Clone, Debug)]
 pub struct BatchConfig {
+    pub quality: RouteQuality,
+    /// Protect prospective captions even on sheets that currently have no text.
+    pub protect_tunnel_captions: bool,
     pub keepouts: Vec<Keepout>,
     pub preset: RoutePreset,
     pub tunnel_policy: TunnelMode,
@@ -39,6 +42,8 @@ pub struct BatchConfig {
 impl Default for BatchConfig {
     fn default() -> Self {
         Self {
+            quality: RouteQuality::Legacy,
+            protect_tunnel_captions: false,
             keepouts: vec![],
             preset: RoutePreset::Balanced,
             tunnel_policy: TunnelMode::Never,
@@ -69,6 +74,10 @@ pub enum TapSearch {
 
 #[derive(Clone, Debug, Default)]
 pub struct RouteConstraints {
+    /// Candidate caps. The host independently verifies the normalized net.
+    pub max_crossings: Option<u32>,
+    pub max_wire_length: Option<u32>,
+    pub max_wire_span: Option<u32>,
     pub keepouts: Vec<Keepout>,
     /// Ordered stops from the root to its projected corridor junction.
     pub approach: Vec<RouteWaypoint>,
@@ -103,6 +112,10 @@ impl RouteError {
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub struct NetRoute {
+    pub score: Option<RouteScore>,
+    /// An unnormalized plan can still require final validation by a host.
+    pub exceeds_limits: bool,
+    pub label_hits: Vec<LabelHit>,
     pub route: Route,
     pub recovered: bool,
     pub recovery_strategy: Option<&'static str>,
@@ -159,6 +172,9 @@ fn label(c: &Circuit, requested: Option<&str>) -> Option<String> {
 }
 
 struct Trial<'a> {
+    captions: Option<CaptionGeometry<'a>>,
+    frozen_components: usize,
+    preset: RoutePreset,
     owners: &'a [Option<usize>],
     escapes: &'a [clearance::Escape],
     pending: &'a BTreeSet<usize>,
@@ -198,17 +214,42 @@ impl BatchConfig {
                 .chain(&job.request.constraints.keepouts),
             &terminals,
         );
+        layout.captions = trial.captions;
+        layout.reserve_captions(trial.frozen_components);
         for escape in trial.escapes {
             if trial.pending.contains(&escape.job) && !job.original.contains(&escape.net) {
                 escape.reserve(&mut layout, &terminals);
             }
         }
         let pass = trial.pass;
-        let (crossing, turn) = match self.preset {
-            RoutePreset::Compact => (3, 25),
-            RoutePreset::LowCrossing => (80, 10),
-            _ => (8, 15),
-        };
+        let (crossing, mut turn) = self.preset.prices();
+        if self.quality == RouteQuality::Tidy {
+            turn = trial.preset.prices().1;
+        }
+        if self.quality == RouteQuality::Tidy {
+            layout.requested = terminals.iter().map(|t| t.net).collect();
+            let pair = (terminals.len() == 2
+                && terminals.iter().all(|t| t.component.kind != Kind::Tunnel)
+                && topology
+                    .terminals
+                    .iter()
+                    .filter(|t| layout.requested.contains(&t.net))
+                    .count()
+                    == 2
+                && terminals[0].point != terminals[1].point)
+                .then(|| [terminals[0].point, terminals[1].point]);
+            let caps = &job.request.constraints;
+            layout.objective = Some(Objective {
+                preset: trial.preset,
+                pair,
+                crossing_limit: self
+                    .max_crossings
+                    .into_iter()
+                    .chain(caps.max_crossings)
+                    .min(),
+                length_limit: caps.max_wire_length,
+            });
+        }
         layout.costs = search::Costs {
             allow_boundary_hug: job.allow_boundary_hug,
             crossing: crossing + u64::from(pass) * 80,
@@ -335,6 +376,19 @@ impl BatchConfig {
                 Err(e) => Err(e),
             }
         })();
+        if let Ok(route) = &result {
+            decision.label_hits.clear();
+            let soft_text = layout
+                .text
+                .assess(&route.wires, |hit| decision.label_hits.push(hit));
+            if layout.objective.is_some() {
+                decision.score = Some(RouteScore {
+                    soft_text,
+                    boundary_hug: layout.boundary_cost(&route.wires),
+                    ..Default::default()
+                });
+            }
+        }
         let mut trace = layout.attempts.into_inner();
         // Temporary wire IDs are local to this candidate. Resolve them
         // before merging evidence across trials with different routing orders.
@@ -377,6 +431,9 @@ struct Candidate {
     plan: BatchRoute,
     blocked: BTreeMap<usize, RouteError>,
     segments: usize,
+    tunnels: usize,
+    violations: BTreeSet<usize>,
+    total: u64,
     length: u64,
     retry: Vec<usize>,
 }
@@ -398,11 +455,59 @@ impl Candidate {
         )
     }
 
+    fn prefer(&self, old: &Self, floors: &[usize], tidy: bool) -> bool {
+        if !tidy {
+            return self.score() < old.score();
+        }
+        let over = |c: &Self| {
+            c.plan
+                .nets
+                .iter()
+                .zip(floors)
+                .filter(|(n, x)| n.crossings > x.saturating_add(1))
+                .count()
+        };
+        let rank = |c: &Self| (c.blocked.len(), c.violations.len(), over(c), c.tunnels);
+        if rank(self) != rank(old) {
+            return rank(self) < rank(old);
+        }
+        for (new, prior) in self.plan.nets.iter().zip(&old.plan.nets) {
+            if new.crossings > prior.crossings
+                && new
+                    .score
+                    .zip(prior.score)
+                    .is_some_and(|(a, b)| a.total >= b.total)
+            {
+                return false;
+            }
+        }
+        let stable = |n: &NetRoute| n.trial_index;
+        (self.total, self.plan.total_crossings)
+            .cmp(&(old.total, old.plan.total_crossings))
+            .then_with(|| {
+                self.plan
+                    .nets
+                    .iter()
+                    .map(stable)
+                    .cmp(old.plan.nets.iter().map(stable))
+            })
+            .then_with(|| {
+                self.plan
+                    .nets
+                    .iter()
+                    .map(|n| &n.route.wires)
+                    .cmp(old.plan.nets.iter().map(|n| &n.route.wires))
+            })
+            .is_lt()
+    }
+
     fn assess(
         &mut self,
         c: &Circuit,
         owners: &[Option<usize>],
         history: &mut BTreeMap<Point, u64>,
+        jobs: &[Job<'_>],
+        config: &BatchConfig,
     ) {
         let topology = c.connectivity();
         for net in &mut self.plan.nets {
@@ -419,6 +524,55 @@ impl Candidate {
             }
             *history.entry(p).or_default() += 120;
         });
+        if config.quality == RouteQuality::Tidy {
+            // Measure both ends, including junctions formed by subsequent taps.
+            let metrics = c.route_measurements();
+            let ports: BTreeMap<_, _> = topology
+                .terminals
+                .iter()
+                .map(|t| ((t.component.id, t.index), t.net))
+                .collect();
+            let mut counted = BTreeSet::new();
+            for (i, net) in self.plan.nets.iter_mut().enumerate() {
+                let Some(score) = &mut net.score else {
+                    continue;
+                };
+                let request = jobs[i].request;
+                let id = ports[&request.endpoints[0]];
+                let m = &metrics.top_longest_nets[id];
+                let q = m.quality.as_ref().unwrap();
+                score.price(
+                    config.preset,
+                    m.wire_length,
+                    m.crossings,
+                    q.counts.bends,
+                    q.counts.forward_backtracks,
+                    q.endpoint_span,
+                );
+                self.tunnels += net.route.tunnels.len();
+                self.total += score.boundary_hug + score.soft_text;
+                if counted.insert(id) {
+                    self.total += score.total - score.boundary_hug - score.soft_text;
+                }
+                net.exceeds_limits = false;
+                let caps = &request.constraints;
+                if caps
+                    .max_crossings
+                    .into_iter()
+                    .chain(config.max_crossings)
+                    .any(|max| m.crossings > max as usize)
+                    || caps
+                        .max_wire_length
+                        .is_some_and(|max| m.wire_length > u64::from(max))
+                    || caps
+                        .max_wire_span
+                        .is_some_and(|max| m.span > u64::from(max))
+                {
+                    net.exceeds_limits = true;
+                    self.violations.insert(i);
+                }
+            }
+        }
         self.retry.clear();
         self.segments = 0;
         self.length = 0;
@@ -432,7 +586,10 @@ impl Candidate {
             self.length += length;
             self.segments += net.route.wires.len();
             if self.blocked.contains_key(&i)
-                || (net.route.tunnels.is_empty() && (net.crossings > 0 || length > net.span * 2))
+                || (net.route.tunnels.is_empty()
+                    && (net.crossings > 0
+                        || length > net.span * 2
+                        || net.score.is_some_and(|s| s.flagged())))
             {
                 self.retry.push(i);
             }
@@ -474,6 +631,37 @@ pub fn route_batch_ordered(
     config: &BatchConfig,
     request_order: bool,
 ) -> Result<BatchRoute, RouteError> {
+    let plan = route_batch_with_labels(
+        circuit,
+        requests,
+        config,
+        request_order,
+        &Component::estimated_labels,
+    )?;
+    if let Some(i) = plan.nets.iter().position(|n| n.exceeds_limits) {
+        return Err(RouteError::Blocked.in_net(i));
+    }
+    Ok(plan)
+}
+
+/// The host can supply measured geometry for newly proposed tunnel captions.
+/// Ordinary legacy jobs never call the provider. The caller must enforce caps
+/// on the normalized graph, including later patch operations. An over-limit
+/// provisional winner is flagged for precise host-side diagnostics.
+pub fn route_batch_with_labels(
+    circuit: &Circuit,
+    requests: &[NetRequest],
+    config: &BatchConfig,
+    request_order: bool,
+    geometry: CaptionGeometry<'_>,
+) -> Result<BatchRoute, RouteError> {
+    let protect_captions = config.protect_tunnel_captions
+        || config.quality == RouteQuality::Tidy
+        || config
+            .keepouts
+            .iter()
+            .chain(requests.iter().flat_map(|r| &r.constraints.keepouts))
+            .any(|k| k.label.is_some_and(|l| l.soft));
     let topology = circuit.connectivity();
     let mut jobs = Vec::new();
     let mut escapes = Vec::new();
@@ -541,6 +729,8 @@ pub fn route_batch_ordered(
     let mut history = BTreeMap::new();
     let mut attempts = vec![Attempts::default(); jobs.len()];
     let mut stale = 0;
+    let mut floors = vec![usize::MAX; jobs.len()];
+    let tidy = config.quality == RouteQuality::Tidy;
     let passes = config.congestion_passes.clamp(1, 16);
     // Even one-pass optimized batches may reopen a blocked local channel
     // twice. Explicit request order never promotes a later job.
@@ -662,6 +852,9 @@ pub fn route_batch_ordered(
         for (trial_index, &i) in order.iter().enumerate() {
             pending.remove(&i);
             let trial = Trial {
+                captions: protect_captions.then_some(geometry),
+                frozen_components: circuit.components.len(),
+                preset: config.preset,
                 owners: &owners,
                 escapes: &escapes,
                 pending: &pending,
@@ -673,6 +866,9 @@ pub fn route_batch_ordered(
             net.trial_index = trial_index;
             net.pass = pass;
             let job = &jobs[i];
+            if tidy && pass > 0 {
+                attempts[i].retries += 1;
+            }
             let route = config
                 .plan(&c, job, &trial, net, &mut attempts[i])
                 .or_else(|error| {
@@ -730,6 +926,10 @@ pub fn route_batch_ordered(
                         continue 'passes;
                     }
                 }
+                Err(_) if tidy && best.as_ref().is_some_and(|b| b.blocked.is_empty()) => {
+                    stale += 1;
+                    continue 'passes;
+                }
                 Err(error) => {
                     return Err(RouteError::InNet {
                         attempts: Box::new(std::mem::take(&mut attempts[i])),
@@ -760,11 +960,33 @@ pub fn route_batch_ordered(
             history.clear();
             continue;
         }
-        candidate.assess(&c, &owners, &mut history);
+        candidate.assess(&c, &owners, &mut history, &jobs, config);
+        if tidy && candidate.blocked.is_empty() && !oversized && candidate.violations.is_empty() {
+            for (floor, net) in floors.iter_mut().zip(&candidate.plan.nets) {
+                *floor = (*floor).min(net.crossings);
+            }
+        }
         candidate.retry.retain(|&i| {
             jobs[i].request.guide.is_none() && jobs[i].request.constraints.taps.is_empty()
         });
-        if best.as_ref().is_none_or(|b| candidate.score() < b.score()) {
+        let better = best
+            .as_ref()
+            .is_none_or(|b| candidate.prefer(b, &floors, tidy));
+        if tidy && let Some(prior) = &best {
+            let loser = if better { prior } else { &candidate };
+            for (i, (trace, net)) in attempts.iter_mut().zip(&loser.plan.nets).enumerate() {
+                if net.score != (if better { &candidate } else { prior }).plan.nets[i].score {
+                    trace.losing_score = net.score.or(trace.losing_score);
+                }
+                if loser.violations.contains(&i) {
+                    trace.failed_constraints.insert("hard_limits");
+                }
+                if net.crossings > floors[i].saturating_add(1) {
+                    trace.failed_constraints.insert("crossing_allowance");
+                }
+            }
+        }
+        if better {
             best = Some(candidate);
             stale = 0;
         } else {

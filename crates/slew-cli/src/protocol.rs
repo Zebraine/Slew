@@ -243,7 +243,7 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
     match value {
         Value::Object(map) => {
             if edit
-                && value["op"] == "route_nets"
+                && matches!(value["op"].as_str(), Some("route_nets" | "connect_nets"))
                 && !map.contains_key("nets")
                 && !map.contains_key("bundles")
             {
@@ -290,6 +290,25 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
                         check("", column, "", &format!("{child}.{name}"))?;
                     }
                     continue;
+                }
+                if edit
+                    && matches!(
+                        value["op"].as_str(),
+                        Some(
+                            "connect_ports"
+                                | "connect_net"
+                                | "connect_nets"
+                                | "route_nets"
+                                | "reroute_nets"
+                        )
+                    )
+                    && matches!(
+                        key.as_str(),
+                        "label_policy" | "quality" | "forbid_unrelated_label_hits"
+                    )
+                {
+                    crate::policy::RoutingPolicy::deserialize(json!({key:item}))
+                        .map_err(|e| invalid(&child, e))?;
                 }
                 if edit && key == "avoid_labels" {
                     crate::policy::LabelAvoidance::deserialize(item)
@@ -417,6 +436,7 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
                             Some(
                                 "connect_ports"
                                     | "connect_net"
+                                    | "connect_nets"
                                     | "route_nets"
                                     | "reroute_nets"
                                     | "auto_partition"
@@ -475,7 +495,8 @@ fn check(tool: &str, value: &Value, field: &str, path: &str) -> Result<()> {
                 }
                 if edit
                     && key == "nets"
-                    && (value["op"] == "route_nets" || field == "bundle")
+                    && (matches!(value["op"].as_str(), Some("route_nets" | "connect_nets"))
+                        || field == "bundle")
                     && let Some(nets) = item.as_array()
                 {
                     for (i, net) in nets.iter().enumerate() {

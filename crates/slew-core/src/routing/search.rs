@@ -27,7 +27,7 @@ impl Default for Costs<'_> {
 }
 
 const PIN_TURN: u64 = 50;
-const BOUNDARY_HUG: u64 = 4_000;
+pub(super) const BOUNDARY_HUG: u64 = 4_000;
 // Only used after a failed search or a plan exceeding the sheet item limit.
 // Favor a short outline run over a route that adds two extra bends per port.
 const COMPACT_BOUNDARY_HUG: u64 = 8;
@@ -39,7 +39,10 @@ enum Dir {
     Vertical,
 }
 
-type State = (Point, Dir);
+// Phase 1..=3 counts signed departure runs until crossing the port plane.
+// Legacy and ineligible legs always use phase zero.
+type State = (Point, Dir, u8);
+type Visited = BTreeMap<State, (u64, Option<State>, u64)>;
 
 impl Rect {
     pub(super) fn nearest(self, p: Point) -> Point {
@@ -90,6 +93,8 @@ impl Layout<'_> {
         let mut plan = Route::default();
         let mut connected = BTreeSet::from([first.net]);
         let mut remaining = terminals[1..].to_vec();
+        // The crossing allowance belongs to the whole tree, not to each sink.
+        let mut extra_crossing = true;
         while !remaining.is_empty() {
             let mut goals = Vec::new();
             if exact {
@@ -129,22 +134,34 @@ impl Layout<'_> {
                 connected: &connected,
                 goals,
             };
-            let mut path = leg
-                .path(
-                    &if exact {
-                        BTreeSet::from([terminal.point])
-                    } else {
-                        leg.starts()
-                    },
+            let starts = if exact {
+                BTreeSet::from([terminal.point])
+            } else {
+                leg.starts()
+            };
+            let before = self.attempts.borrow().pops;
+            let mut path =
+                leg.path(&starts, window, RouteCorner::Auto, None)
+                    .map_err(|mut failure| {
+                        failure.start = Some(terminal.point);
+                        RouteError::SearchFailed(failure)
+                    })?;
+            if self.objective.is_some() {
+                let budget = self
+                    .costs
+                    .pops
+                    .saturating_sub(self.attempts.borrow().pops - before);
+                path = leg.refine(
+                    path,
+                    &plan.wires,
+                    &starts,
                     window,
-                    RouteCorner::Auto,
-                    None,
-                )
-                .map_err(|mut failure| {
-                    failure.start = Some(terminal.point);
-                    RouteError::SearchFailed(failure)
-                })?;
-            self.simplify(&mut path, &plan.wires);
+                    budget,
+                    &mut extra_crossing,
+                );
+            } else {
+                self.simplify(&mut path, &plan.wires);
+            }
             plan.wires.extend(path);
             connected.insert(terminal.net);
         }
@@ -162,6 +179,81 @@ pub(super) struct Leg<'a> {
 }
 
 impl Leg<'_> {
+    /// Compare complete leg geometries, including both unsimplified searches.
+    /// A failed second search cannot invalidate the first one.
+    fn refine(
+        &self,
+        path: Vec<(Point, Point)>,
+        trunk: &[(Point, Point)],
+        starts: &BTreeSet<Point>,
+        window: Rect,
+        budget: usize,
+        extra_crossing: &mut bool,
+    ) -> Vec<(Point, Point)> {
+        let objective = self.layout.objective.unwrap();
+        let crossing = objective.preset.prices().0;
+        let mut candidates = Vec::with_capacity(4);
+        let mut consider = |path: Vec<(Point, Point)>| {
+            let score = self.layout.price_leg(&path);
+            let mut clean = path.clone();
+            self.layout.simplify(&mut clean, trunk);
+            if clean != path {
+                candidates.push((self.layout.price_leg(&clean), clean));
+            }
+            candidates.push((score, path));
+            score.flagged()
+        };
+        if consider(path) && budget > 0 {
+            self.layout.attempts.borrow_mut().retries += 1;
+            if let Ok(alt) = self.path_windows(
+                starts,
+                window,
+                RouteCorner::Auto,
+                None,
+                budget,
+                &BTreeSet::new(),
+                true,
+            ) {
+                consider(alt);
+            }
+        }
+        let floor = candidates
+            .iter()
+            .filter(|(s, _)| objective.legal(*s))
+            .map(|(s, _)| s.crossings)
+            .min();
+        let cap = floor.map(|x| x + crossing * u64::from(*extra_crossing));
+        // Ties at the same cost never buy an additional crossing.
+        candidates.sort_by(|(a, x), (b, y)| {
+            let rank = |s: &RouteScore| {
+                (
+                    !objective.legal(*s),
+                    cap.is_some_and(|max| s.crossings > max),
+                    s.total,
+                    s.crossings,
+                )
+            };
+            rank(a).cmp(&rank(b)).then_with(|| x.cmp(y))
+        });
+        let (score, selected) = candidates.remove(0);
+        if floor.is_some_and(|x| score.crossings > x) {
+            *extra_crossing = false;
+        }
+        let mut trace = self.layout.attempts.borrow_mut();
+        for (loser, _) in candidates {
+            if !objective.legal(loser) {
+                trace.failed_constraints.insert("hard_limits");
+            }
+            if cap.is_some_and(|max| loser.crossings > max) {
+                trace.failed_constraints.insert("crossing_allowance");
+            }
+            if loser != score {
+                trace.losing_score = Some(loser);
+            }
+        }
+        selected
+    }
+
     pub(super) fn starts(&self) -> BTreeSet<Point> {
         let mut starts = BTreeSet::new();
         let mut source_wires = Vec::new();
@@ -385,6 +477,20 @@ impl Leg<'_> {
         limit: usize,
         avoid: &BTreeSet<Point>,
     ) -> Result<Vec<(Point, Point)>, Box<SearchFailure>> {
+        self.path_windows(starts, window, corner, preferred, limit, avoid, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn path_windows(
+        &self,
+        starts: &BTreeSet<Point>,
+        window: Rect,
+        corner: RouteCorner,
+        preferred: Option<Rect>,
+        limit: usize,
+        avoid: &BTreeSet<Point>,
+        discounted: bool,
+    ) -> Result<Vec<(Point, Point)>, Box<SearchFailure>> {
         let mut budget = limit;
         // Prefer the projected span on the first pass. Reserve half the budget
         // for the full corridor if all nearby junctions are blocked.
@@ -431,6 +537,7 @@ impl Leg<'_> {
                 &mut evidence,
                 avoid,
                 penalize_boundary,
+                discounted,
             );
             self.layout.attempts.borrow_mut().record(
                 "search",
@@ -463,6 +570,13 @@ impl Leg<'_> {
         } else {
             "window_exhausted"
         };
+        if self.layout.objective.is_some() {
+            self.layout
+                .attempts
+                .borrow_mut()
+                .failed_constraints
+                .insert(evidence.reason);
+        }
         Err(Box::new(evidence))
     }
 
@@ -484,6 +598,7 @@ impl Leg<'_> {
         evidence: &mut SearchFailure,
         avoid: &BTreeSet<Point>,
         penalize_boundary: bool,
+        discounted: bool,
     ) -> Option<Vec<(Point, Point)>> {
         // On long legs a broad front of nearly equal-cost paths can
         // exhaust the pop budget before reaching even a simple obstacle.
@@ -492,7 +607,13 @@ impl Leg<'_> {
         // The full ordering, including point and axis, breaks ties independently
         // of hashing, allocation order and the platform's heap implementation.
         let mut queue = BinaryHeap::new();
-        let mut best = BTreeMap::new();
+        let mut best = Visited::new();
+        let objective = self.layout.objective;
+        let departure = starts
+            .first()
+            .copied()
+            .filter(|_| starts.len() == 1)
+            .and_then(|p| Some((p, self.layout.forward_normal(p)?)));
         for &start in starts {
             if !routable(start) {
                 continue;
@@ -505,20 +626,21 @@ impl Leg<'_> {
             }
             for dir in [Dir::Horizontal, Dir::Vertical] {
                 if self.cost(start, dir) == Some(0) {
-                    let state = (start, dir);
+                    let state = (start, dir, 0);
                     let bias = u64::from(matches!(
                         (corner, dir),
                         (RouteCorner::Hv, Dir::Vertical) | (RouteCorner::Vh, Dir::Horizontal)
                     ));
                     queue.push(Reverse((estimate(distance) + bias, distance, state)));
-                    best.insert(state, (bias, None));
+                    best.insert(state, (bias, None, 0));
                 }
             }
         }
-        while let Some(Reverse((total, distance, state @ (p, dir)))) = queue.pop() {
+        while let Some(Reverse((total, distance, state @ (p, dir, phase)))) = queue.pop() {
             *budget = budget.checked_sub(1)?;
             let cost = total - estimate(distance);
-            if cost != best[&state].0 {
+            let (known, previous, length) = best[&state];
+            if cost != known {
                 continue;
             }
             let crossing = self.cost(p, dir)? != 0;
@@ -541,7 +663,8 @@ impl Leg<'_> {
                     Dir::Vertical
                 };
                 let q = p + facing.transform(Point::new(GRID, 0));
-                if avoid.contains(&q)
+                if (objective.is_some() && previous.is_some_and(|s| s.0 == q))
+                    || avoid.contains(&q)
                     || (crossing && axis != dir)
                     || !window.contains(q)
                     || !routable(q)
@@ -549,6 +672,12 @@ impl Leg<'_> {
                     continue;
                 }
                 let step = self.step(p, q, axis).and_then(|cost| {
+                    let cost = if discounted && cost > 0 {
+                        // Never change the actual crossing predicate.
+                        cost / self.layout.costs.crossing
+                    } else {
+                        cost
+                    };
                     let mut hugs = false;
                     for i in self.layout.hugging_bodies(p, q) {
                         // An explicit bend may request a sideways port exit. It
@@ -590,8 +719,11 @@ impl Leg<'_> {
                     }
                 };
                 // A tree search grows from the next sink back to the root.
-                if corner == RouteCorner::Auto && !self.layout.costs.allow_boundary_hug {
-                    if best[&state].1.is_none() && self.layout.non_normal(p, q) {
+                if objective.is_none()
+                    && corner == RouteCorner::Auto
+                    && !self.layout.costs.allow_boundary_hug
+                {
+                    if previous.is_none() && self.layout.non_normal(p, q) {
                         penalty += PORT_NON_NORMAL;
                     }
                     // Leave space for a corridor to continue through a movable tap.
@@ -611,7 +743,8 @@ impl Leg<'_> {
                 }
                 // A turn beside a foreign pin can seal its only exit.
                 // A straight crossing here leaves the exit usable.
-                if axis != dir
+                if objective.is_none()
+                    && axis != dir
                     && Facing::ALL.iter().any(|f| {
                         let adjacent = p + f.transform(Point::new(GRID, 0));
                         self.layout
@@ -622,11 +755,53 @@ impl Leg<'_> {
                 {
                     penalty += PIN_TURN;
                 }
-                let next = (q, axis);
+                penalty += self
+                    .layout
+                    .text
+                    .step(previous.map(|s| s.0), p, q, || segments(state, &best));
+                let mut next_phase = phase;
+                let next_length = length + GRID as u64;
+                if let Some(objective) = objective {
+                    let span = objective.span();
+                    penalty +=
+                        objective::detour(next_length, span) - objective::detour(length, span);
+                    if let Some((origin, normal)) = departure {
+                        if previous.is_none() {
+                            next_phase = u8::from(metrics::direction(origin, q, normal).is_gt());
+                        } else if phase > 0 && axis != dir {
+                            next_phase = (phase + 1) % 4;
+                        }
+                        if next_phase == 3 && metrics::direction(origin, q, normal).is_lt() {
+                            next_phase = 0;
+                            penalty += 2 * self.layout.costs.turn;
+                        }
+                    }
+                    // The opposite port sees the last three runs in reverse.
+                    if self.layout.forward_normal(q).is_some() && self.distance(q) == 0 {
+                        let mut end = state;
+                        let mut run = 1;
+                        let mut last_axis = axis;
+                        while let Some(prior) = best[&end].1 {
+                            if last_axis != end.1 {
+                                run += 1;
+                            }
+                            if run > 3 {
+                                break;
+                            }
+                            last_axis = end.1;
+                            end = prior;
+                        }
+                        if run == 3 && self.layout.backtrack(q, p, end.0) {
+                            penalty += 2 * self.layout.costs.turn;
+                        }
+                    }
+                }
+                let next = (q, axis, next_phase);
                 penalty += self
                     .layout
                     .costs
                     .history
+                    .filter(|_| !discounted)
                     .and_then(|h| h.get(&q))
                     .copied()
                     .unwrap_or(0);
@@ -638,10 +813,10 @@ impl Leg<'_> {
                     } else {
                         0
                     };
-                if best.get(&next).is_some_and(|&(old, _)| old <= next_cost) {
+                if best.get(&next).is_some_and(|&(old, ..)| old <= next_cost) {
                     continue;
                 }
-                best.insert(next, (next_cost, Some(state)));
+                best.insert(next, (next_cost, Some(state), next_length));
                 let remaining = self.distance(q);
                 queue.push(Reverse((next_cost + estimate(remaining), remaining, next)));
             }
@@ -650,7 +825,7 @@ impl Leg<'_> {
     }
 }
 
-fn segments(mut state: State, best: &BTreeMap<State, (u64, Option<State>)>) -> Vec<(Point, Point)> {
+fn segments(mut state: State, best: &Visited) -> Vec<(Point, Point)> {
     let mut wires = Vec::new();
     let mut end = state.0;
     while let Some(previous) = best[&state].1 {

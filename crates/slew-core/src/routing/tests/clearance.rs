@@ -131,14 +131,25 @@ fn a_dense_sheet_can_retry_without_losing_outline_diagnostics() {
         congestion_passes: 2,
         ..Default::default()
     };
-    let mut batch = route_batch(&c, &[net], &config).unwrap();
-    let net = batch.nets.pop().unwrap();
-    assert_eq!(net.pass, 1);
-    apply(&mut c, net.route);
-    assert!(c.components.len() + c.wires.len() <= crate::MAX_CIRCUIT_ITEMS);
-    let layout = c.layout_diagnostics();
-    assert!(layout.wire_body_collisions.is_empty());
-    assert_eq!(layout.boundary_hugging_wires.len(), 2);
+    for quality in [RouteQuality::Legacy, RouteQuality::Tidy] {
+        let mut c = c.clone();
+        let mut batch = route_batch(
+            &c,
+            std::slice::from_ref(&net),
+            &BatchConfig {
+                quality,
+                ..config.clone()
+            },
+        )
+        .unwrap();
+        let net = batch.nets.pop().unwrap();
+        assert_eq!(net.pass, 1);
+        apply(&mut c, net.route);
+        assert!(c.components.len() + c.wires.len() <= crate::MAX_CIRCUIT_ITEMS);
+        let layout = c.layout_diagnostics();
+        assert!(layout.wire_body_collisions.is_empty());
+        assert_eq!(layout.boundary_hugging_wires.len(), 2);
+    }
 }
 
 #[test]
@@ -153,7 +164,7 @@ fn trapped_port_can_use_a_reported_outline_without_crossing_a_keepout() {
         keepouts: vec![Keepout {
             min: blocked,
             max: blocked,
-            label: false,
+            label: None,
         }],
         ..Default::default()
     };
@@ -224,7 +235,7 @@ fn optimized_retry_routes_the_only_exit_before_a_flexible_neighbor() {
         .map(|(x, y)| Keepout {
             min: Point::new(x, y),
             max: Point::new(x, y),
-            label: false,
+            label: None,
         })
         .into();
     let jobs = [vertical, corner];

@@ -867,7 +867,13 @@ Each constraint takes at least two distinct `members` selected by `id`, `agent_i
 
 - `keepouts` is a list of inclusive world rectangles `[[min_x,min_y],[max_x,max_y]]` within ±1,000,000. Both minima must be at most their maxima. Corners may lie between grid points. Placement checks every reserved bound, including pinned components. New route segments cannot touch a rectangle. A rectangle containing or touching a requested terminal is exempt for that net alone so the terminal can exit.
 - `avoid_labels` defaults to `none`. Choose `estimated` for deterministic core estimates or `measured` for the same host-dependent ink boxes as `project_metrics` with `labels:"measured"`. Placement extends body and port bounds to include text. Routing avoids each label separately. Existing wires stay in place unless selected for rerouting. Check `layout.label_overlaps` and `layout.wire_label_collisions` with the same metrics mode.
-- Route failure samples identify `keepout` or `label_keepout` with world `bounds`, a conflict `point` and the attempted `segment`. Direct paths fail on a blocked segment. Guided searches may find a detour.
+- Route failure samples identify `keepout` or `label_keepout` with world `bounds`, a conflict `point` and the attempted `segment`. Label rejections also identify the owner in `component_id` and contribute to `blocker_summary.top_components`. Direct paths fail on a blocked segment. Guided searches may find a detour.
+
+Routing operations accept `label_policy` only with `avoid_labels:"estimated"` or `"measured"`. The default `"hard"` keeps the inclusive document rectangles and requested-terminal exemption above. Choose `"soft"` to include static text such as Splitter branch captions, Frame badges and interface artwork. The router uses outward-rounded world boxes. Static inspection can exclude a hit when the wire clears the fractional ink bounds. Component bodies, user rectangles, reserved port escapes and electrical contacts keep their usual protections.
+
+Soft text charges once per entry plus the length inside the box. A positive-length intersection with unrelated text costs 48 plus three times the distance. Own text costs 8 plus the distance. A point touch alone is free. Only the connected branch or a uniquely bound terminal owns a caption. An unbound multiport label counts as unrelated. A terminal inside its own box may escape to the first exit at zero cost. Re-entry is charged. Bending in a text box is allowed. Inspect `explanation.label_hits` for clipped segments, bounds, owner, kind, branch, port index, source, relation, distance and penalty, including free escapes.
+
+Set `forbid_unrelated_label_hits:true` with either text source to reject a final physical net that intersects unrelated text. This independent check includes existing wires on the net and later edits in the patch. Look for `reason:"unrelated_label_hit"` and `label_hit`. Soft or tidy routing also checks proposed Tunnel labels and width captions against frozen wires, tries offsets of two through four grid steps in each direction and reserves accepted captions for later routes.
 
 ### Draw exact wire geometry
 
@@ -945,6 +951,27 @@ Each lane uses the ordinary [trunk router](#guide-a-wire). Bundle `mode:"manhatt
 
 The flat `nets` results and lane errors include zero-based `bundle_index`, `lane_index` and the world `lane_coordinate`. The flat `net_index` on failure includes preceding ordinary nets. A member error points into `bundles[b].nets[i]`. Planning returns the same normalized routing proposal as a dry run using the same prefix.
 
+### Choose a routing objective
+
+Protocol 2 accepts `quality`, `label_policy` and `forbid_unrelated_label_hits` in the routing policy or as overrides on `connect_ports`, `connect_net`, `route_nets` (also `connect_nets`) and `reroute_nets`. Routing `quality` defaults to `"legacy"`, which ranks complete plans by crossings, segments and length. The separate boolean `metrics_options.quality` requests inspections.
+
+```jsonl
+{"op":"reroute_nets","circuit":1,"endpoints":[{"id":2,"port":0}],"quality":"tidy","avoid_labels":"estimated","label_policy":"soft","policy":{"preset":"low_crossing"},"explain":true}
+```
+
+With `quality:"tidy"` the router keeps complete legal plans, prefers fewer new tunnels and compares integer costs. Let L be wire length, B bends, X crossings, F forward backtracks and S the Manhattan distance between eligible endpoints. The cost is
+
+```text
+L + turn * B + crossing * X + max(0, 2 * L - 3 * S)
+  + 2 * turn * F + boundary_hug + soft_text
+```
+
+Only two-terminal, wired, tunnel-free nets with distinct endpoint positions receive the distance and forward-backtrack terms. A peer behind the port plane contributes no forward penalty. Turn and crossing costs are 25 and 3 for `compact`, 15 and 8 for `balanced` and `zero_tunnel`, and 10 and 80 for `low_crossing`. A boundary run costs 4,000 per grid step in the final score. Search may steer around previous conflicts, then prices candidates without congestion history.
+
+A flagged net may spend one extra crossing over its lowest legal trial for a strictly lower cost. Explicit crossing caps still apply. Before attaching later taps, the router tries shortcuts across three to five runs on new automatic legs. Legs with a crossing, forward reversal or length over 1.5 times the peer distance can try a lower crossing cost within the remaining 40,000 initial or 12,000 negotiation pops per leg. Exhaustion preserves a successful route. Ties favor fewer crossings, then stable request order and geometry. The bounded search does not guarantee a global minimum.
+
+With `explain:true`, `score` gives the weighted terms `length`, `turns`, `crossings`, `detour`, `forward_backtracks`, `boundary_hug`, `soft_text` and `total`. Inspect `losing_score` for a discarded leg or trial when available, `retries`, `failed_constraints`, `pops_used` and sampled `windows`. The score describes the routing decision. Later patch operations can change the normalized `measured` net.
+
 ### Constrain and explain a route
 
 ```jsonl
@@ -962,7 +989,7 @@ Batch routing holds the first two outward grid steps open for pending terminals 
 - `tap_search:"reject"` (default) rejects any path reaching a different spine contact first. `"bounded"` allows up to eight retries across automatic or guided branches. A retry excludes the observed alternate contact and spends the remaining leg budget. It preserves the spine, root, taps, order and caps. Direct routes reject bounded search.
 - The host rechecks the assembled graph and the final normalized net, including existing wires and tunnel links. Removed or ambiguous spine lineage, missing junctions or a later bypass reject the whole patch even if the requested point remains a wire end. Inspect `constraint_op_index`, contributing `op_indices` and `contact_proof`.
 - A supplied `name` defaults to `name_mode:"exact"`. Supply 1–64 characters without surrounding whitespace or controls. An exact tunnel needs a fresh label. Each created tunnel must retain that label through normalization. If the router chose wires, the name imposes no final constraint. `name_mode:"automatic"` allows suffixing.
-- `hard_limits` accepts unsigned 32-bit caps `max_crossings`, `max_wire_length`, `max_wire_span` and `max_fanout_direct`. The host measures the whole final physical net after every operation and normalization. Length sums segments. Span adds bounding-box width and height across terminals and segments. Fanout counts non-tunnel terminals, including drivers. Crossings count perpendicular interior crossings with foreign nets. These checks include pre-existing segments and later additions. Omitted caps impose no restriction. Policy thresholds remain soft.
+- `hard_limits` accepts unsigned 32-bit caps `max_crossings`, `max_wire_length`, `max_wire_span` and `max_fanout_direct`. The host measures the whole final physical net after every operation and normalization. Length sums segments. Span adds bounding-box width and height across terminals and segments. Fanout counts non-tunnel terminals, including drivers. Crossings count perpendicular interior crossings with foreign nets. These checks include pre-existing segments and later additions. Omitted caps impose no restriction. With tidy routing, an explicit policy `max_crossings` also caps the final net under any tunnel policy. Other policy thresholds remain soft.
 - A violation rejects the entire patch with `invalid_edit`, `phase:"normalize"`, `constraint_op_index`, contributing `op_indices`, batch `net_index`, `trial_index`, `field_path`, `limit`, `actual` and `net_id`. Inspect up to 16 relevant `crossing_points` and 16 `segments`. Geometry failures retain the [guide diagnostics](#guide-a-wire).
 - `explain:true` adds `routing_order` to a batch and `explanation` to each `nets` entry, or to the single change. Use `request_index` for the original net and `pass_index` and `trial_index` for the winning attempt. Evidence includes the effective `policy`, `order`, `endpoint_order`, `attempts`, `spine`, final `junctions`, resolved `guide`, `root` and `taps`, effective turn, crossing and search costs, reversal permission and result, `mode`, label, naming mode, `tunnel_trigger` (explicit, global fanout, span, fanout, crossings, blockage or null), `hard_limits` and final `measured` data. Join `measured.id` to the sheet's physical netlist and metrics. `wire_ids` maps segments introduced for that request to surviving normalized IDs. Different requests can share an ID after merging. A reused net can have no newly introduced segments. The host also reports this evidence for checked constraints. For hard limits or fixed choices, keep the selected ports on one net through the end of the patch. With explanation alone, later edits such as extraction can remove that net. In this case `measured` is null and `wire_ids` lists any surviving segments on the original sheet.
 

@@ -120,7 +120,7 @@ fn xy(p: Point) -> [i32; 2] {
     [p.x, p.y]
 }
 
-fn direction(from: Point, to: Point, normal: Facing) -> Ordering {
+pub(in crate::routing) fn direction(from: Point, to: Point, normal: Facing) -> Ordering {
     match normal {
         Facing::East => to.x.cmp(&from.x),
         Facing::West => from.x.cmp(&to.x),

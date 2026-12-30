@@ -891,6 +891,10 @@ class ByteLaneRam:
 class RoutingPolicy:
     """Routing defaults for connections, batches and extraction. Never tunnels unless enabled by tunnel_policy.
 
+    Routing quality defaults to "legacy". Choose "tidy" for bounded crossing
+    tradeoffs. With estimated or measured text, label_policy defaults to hard.
+    Soft text incurs an entry and distance cost. Set forbid_unrelated_label_hits
+    for a final normalized-net check. MetricsOptions.quality is a separate bool.
     Span 100–100000, crossings 0–500, direct fanout 2–64, passes 1–16.
     RoutingPolicy(tunnel_policy="auto", max_wire_span=800) allows long nets
     to use tunnels. The zero_tunnel preset always forces wires."""
@@ -905,6 +909,9 @@ class RoutingPolicy:
     avoid_labels: LabelAvoidance = "none"
     keepouts: Sequence[KeepoutRect] | None = None
     forbid_dangling: bool = False
+    label_policy: LabelPolicy | None = None
+    quality: RouteQuality = "legacy"
+    forbid_unrelated_label_hits: bool = False
 
     def to_dict(self) -> RoutingOptions:
         """Serialize policy fields and omit unset thresholds."""
@@ -1252,6 +1259,9 @@ class PatchBuilder:
         corner: RouteCorner | None = None,
         explain: bool | None = None,
         avoid_labels: LabelAvoidance | None = None,
+        label_policy: LabelPolicy | None = None,
+        quality: RouteQuality | None = None,
+        forbid_unrelated_label_hits: bool | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
         forbid_dangling: bool | None = None,
     ) -> PatchBuilder:
@@ -1278,6 +1288,9 @@ class PatchBuilder:
         explain: bool | None = None,
         corner: RouteCorner | None = None,
         avoid_labels: LabelAvoidance | None = None,
+        label_policy: LabelPolicy | None = None,
+        quality: RouteQuality | None = None,
+        forbid_unrelated_label_hits: bool | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
         forbid_dangling: bool | None = None,
     ) -> PatchBuilder:
@@ -1344,6 +1357,9 @@ class PatchBuilder:
         order: Literal["request", "optimized"] | None = None,
         explain: bool | None = None,
         avoid_labels: LabelAvoidance | None = None,
+        label_policy: LabelPolicy | None = None,
+        quality: RouteQuality | None = None,
+        forbid_unrelated_label_hits: bool | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
         forbid_dangling: bool | None = None,
     ) -> PatchBuilder:
@@ -1363,6 +1379,9 @@ class PatchBuilder:
         order: Literal["request", "optimized"] | None = None,
         explain: bool | None = None,
         avoid_labels: LabelAvoidance | None = None,
+        label_policy: LabelPolicy | None = None,
+        quality: RouteQuality | None = None,
+        forbid_unrelated_label_hits: bool | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
         forbid_dangling: bool | None = None,
     ) -> PatchBuilder:
@@ -1382,6 +1401,9 @@ class PatchBuilder:
         order: Literal["request", "optimized"] | None = None,
         explain: bool | None = None,
         avoid_labels: LabelAvoidance | None = None,
+        label_policy: LabelPolicy | None = None,
+        quality: RouteQuality | None = None,
+        forbid_unrelated_label_hits: bool | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
         forbid_dangling: bool | None = None,
     ) -> PatchBuilder:
@@ -1398,6 +1420,9 @@ class PatchBuilder:
         explain: bool | None = None,
         bundles: Sequence[RouteBundle] | None = None,
         avoid_labels: LabelAvoidance | None = None,
+        label_policy: LabelPolicy | None = None,
+        quality: RouteQuality | None = None,
+        forbid_unrelated_label_hits: bool | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
         forbid_dangling: bool | None = None,
     ) -> PatchBuilder:
@@ -1414,10 +1439,15 @@ class PatchBuilder:
         explain: bool | None = None,
         bundles: Sequence[RouteBundle],
         avoid_labels: LabelAvoidance | None = None,
+        label_policy: LabelPolicy | None = None,
+        quality: RouteQuality | None = None,
+        forbid_unrelated_label_hits: bool | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
         forbid_dangling: bool | None = None,
     ) -> PatchBuilder:
         """Route ordered bundle lanes, optionally after ordinary nets."""
+
+    connect_nets = route_nets
 
     def auto_partition(
         self,
@@ -1853,6 +1883,9 @@ class CircuitBuilder:
         explain: bool | None = None,
         corner: RouteCorner | None = None,
         avoid_labels: LabelAvoidance | None = None,
+        label_policy: LabelPolicy | None = None,
+        quality: RouteQuality | None = None,
+        forbid_unrelated_label_hits: bool | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
         forbid_dangling: bool | None = None,
     ) -> None:
@@ -1882,6 +1915,9 @@ class CircuitBuilder:
         explain: bool | None = None,
         corner: RouteCorner | None = None,
         avoid_labels: LabelAvoidance | None = None,
+        label_policy: LabelPolicy | None = None,
+        quality: RouteQuality | None = None,
+        forbid_unrelated_label_hits: bool | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
         forbid_dangling: bool | None = None,
     ) -> None:
@@ -1970,6 +2006,9 @@ class CircuitBuilder:
         order: Literal["request", "optimized"] | None = None,
         explain: bool | None = None,
         avoid_labels: LabelAvoidance | None = None,
+        label_policy: LabelPolicy | None = None,
+        quality: RouteQuality | None = None,
+        forbid_unrelated_label_hits: bool | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
         forbid_dangling: bool | None = None,
     ) -> None:
@@ -1988,6 +2027,9 @@ class CircuitBuilder:
         order: Literal["request", "optimized"] | None = None,
         explain: bool | None = None,
         avoid_labels: LabelAvoidance | None = None,
+        label_policy: LabelPolicy | None = None,
+        quality: RouteQuality | None = None,
+        forbid_unrelated_label_hits: bool | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
         forbid_dangling: bool | None = None,
     ) -> None:
@@ -2006,6 +2048,9 @@ class CircuitBuilder:
         order: Literal["request", "optimized"] | None = None,
         explain: bool | None = None,
         avoid_labels: LabelAvoidance | None = None,
+        label_policy: LabelPolicy | None = None,
+        quality: RouteQuality | None = None,
+        forbid_unrelated_label_hits: bool | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
         forbid_dangling: bool | None = None,
     ) -> None:
@@ -2021,6 +2066,9 @@ class CircuitBuilder:
         explain: bool | None = None,
         bundles: Sequence[SheetRouteBundle | RouteBundle] | None = None,
         avoid_labels: LabelAvoidance | None = None,
+        label_policy: LabelPolicy | None = None,
+        quality: RouteQuality | None = None,
+        forbid_unrelated_label_hits: bool | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
         forbid_dangling: bool | None = None,
     ) -> None:
@@ -2036,10 +2084,15 @@ class CircuitBuilder:
         explain: bool | None = None,
         bundles: Sequence[SheetRouteBundle | RouteBundle],
         avoid_labels: LabelAvoidance | None = None,
+        label_policy: LabelPolicy | None = None,
+        quality: RouteQuality | None = None,
+        forbid_unrelated_label_hits: bool | None = None,
         keepouts: Sequence[KeepoutRect] | None = None,
         forbid_dangling: bool | None = None,
     ) -> None:
         """Route ordered bundle lanes, optionally after ordinary nets."""
+
+    connect_nets = route_nets
 
     def partition(
         self,
@@ -2428,6 +2481,8 @@ Selector: TypeAlias = int | str
 
 Facing: TypeAlias = Literal["east", "west", "north", "south"]
 
+LabelPolicy: TypeAlias = Literal["hard", "soft"]
+RouteQuality: TypeAlias = Literal["legacy", "tidy"]
 LabelAvoidance: TypeAlias = Literal["none", "estimated", "measured"]
 
 BundleAxis: TypeAlias = Literal["vertical", "horizontal"]
@@ -4077,7 +4132,11 @@ class _MetricsOptions(TypedDict, total=False):
     net_cursor: str
 
 class MetricsOptions(_MetricsOptions, total=False):
-    """Select a candidate circuit and control its metrics in a plan, patch or edit."""
+    """Select a candidate circuit and control its metrics in a plan, patch or edit.
+
+    The quality boolean requests geometry statistics. Use RoutingPolicy.quality
+    to select a routing objective.
+    """
 
     circuit: Selector
     nets: NetSelection
@@ -4141,7 +4200,45 @@ class AttemptEvidence(TypedDict, total=False):
     contact_proof: list[list[int]]
     truncated: bool
 
-class RouteExplanation(AttemptEvidence):
+class RouteScore(TypedDict):
+    """History-free integer costs, including each term and their sum."""
+
+    length: int
+    turns: int
+    crossings: int
+    detour: int
+    forward_backtracks: int
+    boundary_hug: int
+    soft_text: int
+    total: int
+
+
+class RouteLabelHit(_WireEnds):
+    """One clipped text intersection, including zero-cost terminal escapes."""
+
+    owner: int | None
+    branch: int | None
+    port_index: int | None
+    kind: str
+    source: LabelSource
+    relation: Literal["self_width_caption", "self_branch_caption", "self_label", "unrelated"]
+    soft: bool
+    bounds: list[list[int]]
+    distance: int
+    penalty: int
+
+
+class _RouteScores(TypedDict, total=False):
+    """Extra evidence supplied by tidy routing or soft text avoidance."""
+
+    score: RouteScore
+    losing_score: RouteScore | None
+    retries: int
+    failed_constraints: list[str]
+    label_hits: list[RouteLabelHit]
+
+
+class RouteExplanation(AttemptEvidence, _RouteScores):
     """Selected search decisions and final net measurements."""
 
     request_index: int
@@ -4617,6 +4714,14 @@ class _Avoidance(TypedDict, total=False):
     keepouts: Sequence[KeepoutRect]
     avoid_labels: LabelAvoidance
 
+class _RouteAvoidance(_Avoidance, total=False):
+    """Routing quality is independent of the metrics quality boolean."""
+
+    label_policy: LabelPolicy
+    quality: RouteQuality
+    forbid_unrelated_label_hits: bool
+
+
 class _Alignment(TypedDict, total=False):
     """Match anchors by default or a specified placement edge."""
 
@@ -4765,7 +4870,7 @@ class _GuideFields(TypedDict, total=False):
     route_mode: RouteMode
     corner: RouteCorner
 
-class _Connection(_RouteEnds, _Evidence, _Wiring, _SinglePolicy, _GuideFields, _Avoidance):
+class _Connection(_RouteEnds, _Evidence, _Wiring, _SinglePolicy, _GuideFields, _RouteAvoidance):
     """One planned connection."""
 
     mode: Literal["wire", "tunnel", "already_connected"]
@@ -4800,7 +4905,7 @@ class ConnectNetChange(_Connection, _NetFields):
     op: Literal["connect_net"]
     endpoints: list[Endpoint]
 
-class _Order(_Avoidance, total=False):
+class _Order(_RouteAvoidance, total=False):
     """Request indices in the chosen routing order."""
 
     explain: bool
@@ -4816,7 +4921,7 @@ class _BundleFields(TypedDict, total=False):
 class RouteNetsChange(_RouteEnds, _Wiring, _Order, _BundleFields):
     """Batch route results in request order."""
 
-    op: Literal["route_nets"]
+    op: Literal["route_nets", "connect_nets"]
     nets: list[RouteOutcome]
     policy: RoutingOptions
     summary: RouteSummary
@@ -5522,13 +5627,14 @@ class PlannedBoundary(TypedDict):
     pin_at: list[int]
     symbol_at: list[int]
 
-class Proposal(_Avoidance, _BundleFields, total=False):
+class Proposal(_RouteAvoidance, _BundleFields, total=False):
     """Operation-specific decisions on a disposable candidate."""
 
     circuit: int
     op: Literal[
         "layout_circuit",
         "route_nets",
+        "connect_nets",
         "connect_ports",
         "connect_net",
         "synthesize_circuit",
@@ -6907,6 +7013,7 @@ class BlockerSummary(TypedDict):
 class RouteFailure(AttemptEvidence, _Lane, total=False):
     """Available evidence depends on the routing phase and failure kind."""
 
+    label_hit: WireLabelCollision
     phase: str
     op_index: int
     attribution: Literal["exact", "joint", "aggregate", "request"]
@@ -7026,7 +7133,7 @@ class _RoutingLimits(TypedDict, total=False):
     max_crossings: int
     max_fanout_direct: int
 
-class RoutingOptions(_RoutingLimits, _Avoidance, total=False):
+class RoutingOptions(_RoutingLimits, _RouteAvoidance, total=False):
     """Serialized routing options."""
 
     tunnel_policy: TunnelPolicy
@@ -7381,7 +7488,7 @@ class RouteBundle(_BundleOptions):
     coordinate: int
     nets: Sequence[BundleNet]
 
-class _RouteOptions(Guide, _SinglePolicy, _Avoidance, total=False):
+class _RouteOptions(Guide, _SinglePolicy, _RouteAvoidance, total=False):
     """Fields for route options."""
 
     style: RouteStyle
@@ -7459,7 +7566,7 @@ class _LabelInput(TypedDict, total=False):
     font: FontFields
     color: RGB
 
-class _RouteBatch(_Avoidance, total=False):
+class _RouteBatch(_RouteAvoidance, total=False):
     """Fields for route batch."""
 
     forbid_dangling: bool
@@ -7778,7 +7885,7 @@ class _WithBundles(_RouteBatch, total=False):
 class _RouteNets(_WithBundles):
     """Fields for route nets."""
 
-    op: Literal["route_nets"]
+    op: Literal["route_nets", "connect_nets"]
     nets: Sequence[NetRequest]
 
 class _RouteNetsLocalOwner(_RouteNets, _LocalOwner):
@@ -7793,7 +7900,7 @@ class _RouteNetsPersistentOwner(_RouteNets, _PersistentOwner):
 class _RouteBundles(_RouteBatch):
     """Bundle-only form of the routing operation."""
 
-    op: Literal["route_nets"]
+    op: Literal["route_nets", "connect_nets"]
     bundles: Sequence[RouteBundle]
 
 class _RouteBundlesLocal(_RouteBundles, _LocalOwner):

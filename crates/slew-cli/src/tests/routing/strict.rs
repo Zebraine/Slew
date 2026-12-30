@@ -369,3 +369,101 @@ fn w3_placement_search_counts_distinct_positions_and_bounds_samples() {
     assert_eq!(e.details, b.patch(json!(ops), false).unwrap_err().details);
     assert_eq!(b.snapshot(), before);
 }
+
+#[test]
+fn tidy_soft_text_reports_the_owner_and_strict_final_checks_are_atomic() {
+    let mut board = Board::new();
+    let mut ops = pins(200);
+    ops.push(
+        json!({"op":"add_component","kind":"Pin","circuit":1,"position":[110,40],
+        "properties":{"label":"Notice","label_facing":"north"}}),
+    );
+    board.patch(json!(ops), false).unwrap();
+    let before = board.snapshot();
+    let guide = json!({"route_mode":"direct","waypoints":[[100,0]]});
+    let hard = route(false, json!({"avoid_labels":"estimated"}), guide.clone());
+    let blocked = board.patch(json!([hard]), true).unwrap_err();
+    assert_eq!(blocked.details["blockers"][0]["reason"], "label_keepout");
+    assert_eq!(blocked.details["blockers"][0]["component_id"], 3);
+    assert_eq!(
+        blocked.details["blocker_summary"]["top_components"][0]["component_id"],
+        3
+    );
+    let policy = json!({"quality":"tidy","avoid_labels":"estimated","label_policy":"soft"});
+    let mut op = route(false, policy.clone(), guide.clone());
+    let plan = board
+        .call(
+            "project_plan",
+            json!({"op":op,"inspect":["metrics"],"metrics_options":{"quality":true}}),
+        )
+        .unwrap();
+    let selected = &plan["proposal"]["explanation"];
+    assert_eq!(selected["label_hits"][0]["owner"], 3);
+    assert_eq!(selected["label_hits"][0]["relation"], "unrelated");
+    assert_eq!(selected["score"]["length"], 200);
+    assert!(selected["score"]["soft_text"].as_u64().unwrap() > 0);
+    assert_eq!(
+        selected["score"]["total"].as_u64().unwrap(),
+        200 + selected["score"]["soft_text"].as_u64().unwrap()
+    );
+    assert_eq!(selected["pops_used"], 0);
+    let mut batch = route(true, policy, guide);
+    batch["op"] = "connect_nets".into();
+    let dry = board.patch(json!([batch]), true).unwrap();
+    assert_eq!(
+        dry["changes"][0]["nets"][0]["explanation"]["score"],
+        selected["score"]
+    );
+    op["forbid_unrelated_label_hits"] = true.into();
+    let err = board.patch(json!([op]), false).unwrap_err();
+    assert_eq!(err.details["reason"], "unrelated_label_hit");
+    assert_eq!(err.details["label_hit"]["owner"]["id"], 3);
+    let moved =
+        json!({"op":"update_component","id":3,"circuit":1,"properties":{"label_facing":"south"}});
+    assert!(board.patch(json!([op, moved]), true).is_ok());
+    op["keepouts"] = json!([[[51, -2], [53, 2]]]);
+    let err = board.patch(json!([op]), false).unwrap_err();
+    assert_eq!(err.details["reason"], "keepout");
+    assert_eq!(board.snapshot(), before);
+}
+
+#[test]
+fn routing_options_are_typed_and_defaults_preserve_legacy_wires() {
+    let mut b = Board::new();
+    b.patch(json!(pins(200)), false).unwrap();
+    let before = b.snapshot();
+    let old = route(false, json!({"avoid_labels":"estimated"}), json!({}));
+    let base = b.patch(json!([old]), true).unwrap();
+    let mut op = old.clone();
+    op["quality"] = "legacy".into();
+    op["label_policy"] = "hard".into();
+    let explicit = b.patch(json!([op]), true).unwrap();
+    assert_eq!(explicit["changes"][0]["wires"], base["changes"][0]["wires"]);
+    assert_eq!(
+        explicit["changes"][0]["explanation"]["pops_used"],
+        base["changes"][0]["explanation"]["pops_used"]
+    );
+    assert!(base["changes"][0]["explanation"].get("score").is_none());
+    for bad in [
+        json!({"quality":true}),
+        json!({"quality":"balanced"}),
+        json!({"label_policy":"strict"}),
+        json!({"quality":null}),
+        json!({"label_policy":null}),
+        json!({"forbid_unrelated_label_hits":true}),
+        json!({"avoid_labels":"none","label_policy":"hard"}),
+        json!({"label_policy":"soft"}),
+    ] {
+        let mut op = route(false, json!({}), json!({}));
+        op.as_object_mut()
+            .unwrap()
+            .extend(bad.as_object().unwrap().clone());
+        assert!(b.patch(json!([op]), false).is_err(), "{bad}");
+        assert!(
+            b.patch(json!([route(true, bad.clone(), json!({}))]), false)
+                .is_err(),
+            "{bad}"
+        );
+    }
+    assert_eq!(b.snapshot(), before);
+}

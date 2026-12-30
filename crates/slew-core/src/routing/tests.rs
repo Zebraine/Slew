@@ -4,6 +4,7 @@ use crate::Wire;
 mod clearance;
 mod diagnostics;
 mod guided;
+mod tidy;
 mod trunk;
 
 fn pin(circuit: &mut Circuit, x: i32, y: i32, facing: Facing) -> (Id, usize) {
@@ -470,10 +471,24 @@ fn six_hundred_local_nets() {
             ]));
         }
     }
-    let batch = route_batch(&c, &jobs, &BatchConfig::default()).unwrap();
-    assert_eq!(batch.nets.len(), 600);
-    assert_eq!(batch.total_crossings, 0);
-    assert!(batch.nets.iter().all(|r| r.route.wires.len() == 3));
+    for quality in [RouteQuality::Legacy, RouteQuality::Tidy] {
+        let start = std::time::Instant::now();
+        let batch = route_batch(
+            &c,
+            &jobs,
+            &BatchConfig {
+                quality,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let elapsed = start.elapsed();
+        let pops: usize = batch.nets.iter().map(|n| n.attempts.pops).sum();
+        eprintln!("{quality:?} {elapsed:?} {pops} pops");
+        assert_eq!(batch.nets.len(), 600);
+        assert_eq!(batch.total_crossings, 0);
+        assert!(batch.nets.iter().all(|r| r.route.wires.len() == 3));
+    }
 }
 
 #[test]
@@ -600,12 +615,12 @@ fn keepouts_cover_unsnapped_steps_shortcuts_and_only_exempt_own_terminals() {
             Keepout {
                 min: Point::ZERO,
                 max: Point::new(22, 20),
-                label: true,
+                label: Some(RouteLabel::default()),
             },
             Keepout {
                 min: Point::new(75, -15),
                 max: Point::new(76, 15),
-                label: false,
+                label: None,
             },
         ],
         ..Default::default()
@@ -623,7 +638,7 @@ fn keepouts_cover_unsnapped_steps_shortcuts_and_only_exempt_own_terminals() {
         let barrier = Keepout {
             min: Point::new(75, -500),
             max: Point::new(76, 500),
-            label,
+            label: label.then(RouteLabel::default),
         };
         constraints.keepouts[1] = barrier;
         let Err(RouteError::SearchFailed(e)) = route_fixed(&c, &ports, None, &constraints) else {

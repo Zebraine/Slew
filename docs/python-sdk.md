@@ -885,7 +885,34 @@ assert result["changes"][-1] == plan["proposal"]
 
 `sheet.route_nets` accepts ordinary nets, `SheetRouteBundle` entries with port lists or `NetSpec` members, or both. For low-level `patch.route_nets(1, bundles=[...])`, use `RouteBundle` entries whose `nets` contain `BundleNet` dictionaries with `endpoints`. Each bundle takes 1–64 wire nets. `"vertical"` selects X and `"horizontal"` selects Y. The default `pitch` is 10. The default `mode="manhattan"` permits detours. Set `mode="direct"` and optionally `corner="hv"` or `"vh"` on the bundle to constrain all its lanes. Use member waypoints for the root approach and taps for exact junctions. Inspect `bundle_index`, `lane_index` and `lane_coordinate` on routed results or via `error.route_details()`.
 
-Pass `keepouts` as a sequence of `KeepoutRect` corner pairs to layout, connections, batch routing or rerouting. Choose `avoid_labels="estimated"` for portable estimates or `"measured"` for host font geometry. Both options also work in `RoutingPolicy`. Explicit keywords override the corresponding policy fields. Defaults are no rectangles and `"none"`. A box touching a requested terminal is exempt for that net. Review [rectangle and lane rules](cli.md#reserve-space-and-avoid-labels) and check `project.metrics(labels="measured")` after routing.
+Pass `keepouts` as a sequence of `KeepoutRect` corner pairs to layout, connections, batch routing or rerouting. Choose `avoid_labels="estimated"` for portable estimates or `"measured"` for host font geometry. Both options also work in `RoutingPolicy`. Explicit keywords override the corresponding policy fields. Defaults are no rectangles and `"none"`. A hard box touching a requested terminal is exempt for that net. Review [rectangle and lane rules](cli.md#reserve-space-and-avoid-labels) and check `project.metrics(labels="measured")` after routing.
+
+### Preview tidy routing and soft labels
+
+`RoutingPolicy.quality` accepts `"legacy"` (default) or `"tidy"`. The independent boolean `MetricsOptions.quality` enables measurements on the candidate. This example previews rerouting an existing net with a Pin at component ID 2 on sheet 1.
+
+```python
+from slew import MetricsOptions, PatchBuilder, RoutingPolicy
+
+policy = RoutingPolicy(
+    quality="tidy", preset="low_crossing",
+    avoid_labels="estimated", label_policy="soft",
+)
+patch = PatchBuilder(policy=policy)
+patch.reroute_nets(1, endpoints=[{"id": 2, "port": 0}], explain=True)
+options: MetricsOptions = {
+    "circuit": 1, "quality": True, "labels": "measured", "text_scope": "static",
+}
+preview = project.plan(patch.pop_plan(), inspect=["metrics"], metrics_options=options)
+for net in preview["proposal"].get("nets", []):
+    if isinstance(net, dict) and "explanation" in net:
+        proof = net["explanation"]
+        print(proof.get("score"), proof.get("label_hits"), proof.get("pops_used"))
+```
+
+Both builders accept the same overrides on `connect_net`, `route_nets` (alias `connect_nets`) and `reroute_nets`. Set `label_policy` only with estimated or measured labels. The default `"hard"` avoids inclusive document rectangles. `"soft"` prices static captions by entry and distance. The attached terminal may leave its own box once. Re-entry costs extra and other branches retain their own port bindings. Set `forbid_unrelated_label_hits=True` to reject unrelated text intersections on the final normalized physical net. Direct guides and user keepouts keep their geometric constraints.
+
+Tidy routing considers length, turns, crossings, long two-terminal detours, forward reversals, boundary runs and soft text. It can spend one extra crossing for a strictly cheaper route within explicit caps. Inspect `score`, `losing_score`, `retries` and `failed_constraints` alongside the final `measured` values. The [routing objective](cli.md#choose-a-routing-objective) gives the integer weights and search budgets.
 
 ### Draw checked wires and polylines
 
@@ -1015,7 +1042,7 @@ For an in-place reroute, omit `moves` and select `endpoints=[gate[0]]` or `compo
 | `congested` | Try wires first. Allow tunnels on blockage or when an explicit threshold is exceeded. |
 | `auto` | Consider span, crossings, fanout and blockage. Defaults are 1600 units, 14 crossings and 10 endpoints. |
 
-Choose `compact`, `balanced` (default), `low_crossing` or `zero_tunnel` as the preset. The last preset and `zero_tunnel=True` require `never`. Use `max_wire_span` (100–100000) and `max_crossings` (0–500) with `congested` or `auto`. Those policies and `global_only` accept `max_fanout_direct` (2–64). `congestion_passes` accepts 1–16 (default 4). These are soft policy controls. Unused thresholds fail validation.
+Choose `compact`, `balanced` (default), `low_crossing` or `zero_tunnel` as the preset. The last preset and `zero_tunnel=True` require `never`. Use `max_wire_span` (100–100000) and `max_crossings` (0–500) with `congested` or `auto`. Those policies and `global_only` accept `max_fanout_direct` (2–64). `congestion_passes` accepts 1–16 (default 4). With `quality="tidy"`, `max_crossings` also works under any tunnel policy and caps the final net. Other thresholds are soft. Unused thresholds fail validation.
 
 Use `style="auto"` (default), `"wire"` or `"tunnel"`. For an explicit tunnel use `sheet.connect(a, b, style="tunnel", name="Bus", policy=RoutingPolicy(tunnel_policy="explicit"))`. A supplied `name` defaults to `name_mode="exact"`. Use 1–64 characters without surrounding whitespace or controls. `"automatic"` allows suffixes on collision. Omit the name on wire-only paths. An empty waypoint list with only `corner="auto"` has no effect. Direct mode without a trunk takes two endpoints.
 

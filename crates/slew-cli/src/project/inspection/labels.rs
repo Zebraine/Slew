@@ -77,6 +77,78 @@ impl Geometry {
         Ok(items)
     }
 
+    pub(crate) fn route_labels(
+        &self,
+        c: &Circuit,
+        soft: bool,
+    ) -> Result<Vec<slew_core::routing::Keepout>> {
+        use slew_core::routing::{Keepout, RouteLabel};
+        let make = |item: Item<'_>| Keepout {
+            min: item.label.bounds.0,
+            max: item.label.bounds.1,
+            label: Some(RouteLabel {
+                owner: Some(item.component.id),
+                branch: item.branch,
+                port_index: item.port,
+                kind: item.label.kind,
+                source: self.source(),
+                soft,
+            }),
+        };
+        if soft {
+            return Ok(self
+                .scoped_layout(c, TextScope::Static)?
+                .items
+                .into_iter()
+                .map(make)
+                .collect());
+        }
+        // Preserve the document scope and source order of legacy hard obstacles.
+        let mut families = BTreeSet::new();
+        let mut boxes = vec![];
+        for component in &c.components {
+            for label in self.items(component, &mut families)? {
+                boxes.push(make(Item::new(component, label)));
+            }
+        }
+        Ok(boxes)
+    }
+
+    /// Independent final check, including frozen wires already attached to this net.
+    pub(crate) fn unrelated_hits(
+        &self,
+        c: &Circuit,
+        soft: bool,
+        ports: &BTreeMap<(Id, usize), usize>,
+        wires: &BTreeMap<Id, usize>,
+    ) -> Result<BTreeMap<usize, Value>> {
+        let labels = self.scoped_layout(
+            c,
+            if soft {
+                TextScope::Static
+            } else {
+                TextScope::Document
+            },
+        )?;
+        let mut findings = BTreeMap::new();
+        for (i, wire, [from, to]) in labels.collisions() {
+            let item = &labels.items[i];
+            let net = wires[&wire];
+            let binding = item
+                .port
+                .or_else(|| (item.component.ports().len() == 1).then_some(0));
+            if !binding.is_some_and(|port| ports.get(&(item.component.id, port)) == Some(&net)) {
+                findings.entry(net).or_insert_with(|| {
+                    json!({
+                        "wire_id":wire,"net_id":net,"owner":item.owner(),"from":from,"to":to,
+                        "relation":"unrelated","source":self.source(),"space":"world"
+                    })
+                });
+            }
+        }
+        Ok(findings)
+    }
+
     pub(crate) fn label_bounds(&self, c: &Component) -> Result<Option<(Point, Point)>> {
         if self.sink.is_none() {
             return Ok(c.label_bounds());

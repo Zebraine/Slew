@@ -13,6 +13,9 @@ pub struct Attempt {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Attempts {
+    pub retries: usize,
+    pub losing_score: Option<RouteScore>,
+    pub failed_constraints: BTreeSet<&'static str>,
     pub samples: Vec<Attempt>,
     pub count: usize,
     pub pops: usize,
@@ -32,6 +35,9 @@ impl Attempts {
         }
         self.wire_hits.extend(other.wire_hits);
         self.neighbors.extend(other.neighbors);
+        self.retries += other.retries;
+        self.losing_score = other.losing_score.or(self.losing_score);
+        self.failed_constraints.extend(other.failed_constraints);
         self.count += other.count;
         self.pops += other.pops;
         self.blocker_count += other.blocker_count;
@@ -54,6 +60,9 @@ impl Attempts {
         pops: usize,
         rejection: Option<&'static str>,
     ) {
+        if let Some(reason) = rejection {
+            self.failed_constraints.insert(reason);
+        }
         self.count += 1;
         self.pops += pops;
         if self.samples.len() < 32 {

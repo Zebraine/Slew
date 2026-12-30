@@ -452,7 +452,9 @@ impl search::Leg<'_> {
         for edge in &mut path {
             *edge = (edge.1, edge.0);
         }
-        self.layout.simplify(&mut path, protected);
+        if self.layout.objective.is_none() {
+            self.layout.simplify(&mut path, protected);
+        }
         Ok(path)
     }
 

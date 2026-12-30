@@ -2,6 +2,7 @@
 mod quality;
 use super::*;
 use crate::Wire;
+pub(super) use quality::direction;
 pub use quality::{
     CircuitQuality, NetQuality, QualityCounts, QualitySample, QualitySummary, Ratio,
 };

@@ -128,7 +128,7 @@ pub enum ProjectOp {
         #[serde(flatten)]
         options: connect::Options,
         #[serde(flatten)]
-        avoidance: crate::policy::Avoidance,
+        avoidance: crate::policy::RouteOptions,
         #[serde(flatten)]
         guide: connect::GuideOptions,
     },
@@ -141,7 +141,7 @@ pub enum ProjectOp {
         #[serde(flatten)]
         options: connect::Options,
         #[serde(flatten)]
-        avoidance: crate::policy::Avoidance,
+        avoidance: crate::policy::RouteOptions,
         #[serde(flatten)]
         guide: connect::GuideOptions,
     },
@@ -175,6 +175,7 @@ pub enum ProjectOp {
     },
     LayoutCircuit(layout::Layout),
     SynthesizeCircuit(synthesis::Spec),
+    ConnectNets(connect::Batch),
     RouteNets(connect::Batch),
     DisconnectNet(connect::Disconnect),
     RerouteNets(connect::Reroute),
@@ -619,7 +620,9 @@ impl ProjectOp {
                 pin_edit = true;
             }
             SynthesizeCircuit(spec) => spec.apply(project, aliases, ids, &mut result)?,
-            RouteNets(batch) => batch.apply(project, aliases, ids, &mut result)?,
+            ConnectNets(batch) | RouteNets(batch) => {
+                batch.apply(project, aliases, ids, &mut result)?
+            }
             DisconnectNet(op) => op.apply(project, aliases, ids, &mut result, previous)?,
             RerouteNets(op) => {
                 pin_edit = op.apply(project, aliases, ids, &mut result, previous)?;
@@ -1313,6 +1316,7 @@ impl Session {
             ops.last(),
             Some(
                 ProjectOp::LayoutCircuit(_)
+                    | ProjectOp::ConnectNets(_)
                     | ProjectOp::RouteNets(_)
                     | ProjectOp::ConnectPorts { .. }
                     | ProjectOp::ConnectNet { .. }

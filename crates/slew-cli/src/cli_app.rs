@@ -173,9 +173,10 @@ pub fn app() -> Command {
             Use component_catalog for built-ins and lowercase directions for facing.\n\
             Guard edits with guard.revision and first publication with guard.destination_sha256.\n\
             In project_patch, use waypoints for two ports or a trunk for 2 to 64 ports.\n\
-            route_nets supports bundles, request order, exact taps, hard_limits, forbid_dangling and explain.\n\
+            route_nets (connect_nets) supports bundles, request order, exact taps, hard_limits, forbid_dangling and explain.\n\
             Use metrics_options with metrics in inspect on project_plan and project_patch.\n\
             Use align and distribute in layout_circuit. Placement and routing accept avoid_labels and keepouts.\n\
+            Routing accepts quality (legacy or tidy), label_policy (hard or soft) and forbid_unrelated_label_hits.\n\
             Choose route_mode (guided or direct) and corner (auto, hv or vh).\n\
             Read committed signal bits with simulation_explain.\n\
             Close stdin to drain outstanding requests and end all sessions.",

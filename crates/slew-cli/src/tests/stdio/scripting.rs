@@ -309,6 +309,20 @@ for layer in (sdk.PatchBuilder, sdk.CircuitBuilder):
     for name in ("route_nets", "reroute_nets", "connect_net"):
         assert "forbid_dangling" in inspect.signature(getattr(layer,name)).parameters
 assert sdk.RoutingPolicy.from_dict({"forbid_dangling":True}).to_dict()["forbid_dangling"]
+assert set(typing.get_args(sdk.RouteQuality)) == {"legacy","tidy"}
+assert set(typing.get_args(sdk.LabelPolicy)) == {"hard","soft"}
+assert "quality" not in sdk.RoutingPolicy().to_dict()
+routing = {"quality":"tidy","label_policy":"soft","avoid_labels":"estimated","forbid_unrelated_label_hits":True}
+assert sdk.RoutingPolicy.from_dict(routing).to_dict().items() >= routing.items()
+for layer in (sdk.PatchBuilder, sdk.CircuitBuilder):
+    for name in ("connect_net","route_nets","connect_nets","reroute_nets"):
+        assert routing.keys() <= inspect.signature(getattr(layer,name)).parameters.keys()
+builder = sdk.PatchBuilder()
+ports = [{"id":1,"port":0},{"id":2,"port":0}]
+builder.connect_net(ports,owner=1,**routing)
+builder.connect_nets(1,[{"endpoints":ports}],**routing)
+builder.reroute_nets(endpoints=ports,owner=1,**routing)
+assert all(op.items() >= routing.items() for op in builder.ops)
 assert "world_viewport" in sdk.RenderResult.__required_keys__
 assert sdk.RenderResult.__optional_keys__ == {"overlay_counts","visible_overlay_counts","omitted_overlays",
     "clipped_captions","overlay_electrical_scope","visual_inspection"}
@@ -2548,6 +2562,7 @@ ops = (s.PatchBuilder().add_circuit("Child").rename_circuit("Other").remove_circ
        .remove_wire(target=1).connect_ports(*ports).connect_net(ports)
        .disconnect_net(1, endpoints=ports).reroute_nets(1, components=[{"id":2}])
        .synthesize_circuit(name="Synth", inputs=["A"], outputs=["Y"], table={"Y":"10"})
+       .append({"op":"connect_nets","circuit":1,"nets":[{"endpoints":ports}],"quality":"tidy"})
        .route_nets(1, [{"endpoints":ports}]).layout_circuit(1, wire_action="clear")
        .set_appearance().update_appearance(materialize_default=True, bindings=[
            {"pin":{"id":1}, "position":[100,110]}, {"pin":{"id":3}, "position":[160,110]}
@@ -2829,6 +2844,10 @@ def selective(project:s.Project, sheet:s.CircuitBuilder, change:s.PatchChange)->
         new_ends:list[s.DanglingWireEnd]=outcome["new_dangling_ends"]
         op_ends:list[s.DanglingWireEnd]=change["new_dangling_ends"]
     sheet.route_nets([s.NetSpec([gate[0],gate[1]],forbid_dangling=True)],forbid_dangling=False)
+    policy=s.RoutingPolicy(quality="tidy",label_policy="soft",avoid_labels="measured")
+    sheet.connect_nets([s.NetSpec([gate[0],gate[1]])],policy=policy,forbid_unrelated_label_hits=True)
+    sheet.connect_net([gate[0],gate[1]],quality="tidy",label_policy="hard",avoid_labels="estimated")
+    sheet.reroute_nets(components=[gate],quality="legacy")
     sheet.connect(gate[0],gate[1],policy=s.RoutingPolicy(forbid_dangling=True))
     sheet.reroute_nets(components=[gate],forbid_dangling=True,net_overrides=[{"endpoint":gate[0],"forbid_dangling":False}])
 def stub_failure(error:s.CliError)->None:
@@ -3150,6 +3169,8 @@ def bad_condition(run:s.SimRunResult)->None: print(run["matched_condition"])
 def bad_sort(p:s.Project)->None: p.metrics(sort="length")
 def bad_scope(p:s.Project)->None: p.metrics(text_scope="all")
 def bad_quality(p:s.Project)->None: p.metrics(quality="tidy")
+bad_routing=s.RoutingPolicy(quality=True)
+bad_label_policy:s.RoutingOptions={"label_policy":"optional"}
 def bad_candidate(p:s.Project)->None: p.patch([],metrics_options={"quality":1})
 def bad_nets(p:s.Project)->None: p.metrics(nets="top")
 def bad_labels(p:s.Project)->None: p.metrics(labels="exact")

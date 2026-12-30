@@ -108,6 +108,9 @@ impl Controls {
         name: Option<&str>,
     ) -> Result<RouteConstraints> {
         let mut result = RouteConstraints {
+            max_crossings: self.hard_limits.and_then(|l| l.max_crossings),
+            max_wire_length: self.hard_limits.and_then(|l| l.max_wire_length),
+            max_wire_span: self.hard_limits.and_then(|l| l.max_wire_span),
             exact_name: matches!(self.name_mode, Some(NameMode::Exact))
                 || self.name_mode.is_none() && name.is_some(),
             tap_search: self.tap_search,
@@ -213,6 +216,8 @@ pub(in crate::project::patch) struct Verification {
     ports: Vec<(Id, usize)>,
     constraints: RouteConstraints,
     limits: Option<HardLimits>,
+    strict_labels: Option<(LabelAvoidance, bool)>,
+    crossing_cap: Option<u32>,
     evidence: Value,
     original_wires: Vec<Id>,
     spine: Vec<(slew_core::Point, slew_core::Point)>,
@@ -265,6 +270,8 @@ impl Verification {
             ports: ports.to_vec(),
             constraints: constraints.clone(),
             limits,
+            strict_labels: None,
+            crossing_cap: None,
             evidence,
             original_wires: wires.to_vec(),
             spine: vec![],
@@ -314,6 +321,15 @@ impl Verification {
             .map(|&(a, b)| json!([point(a), point(b)]))
             .collect();
         self.spine = spine;
+        if policy.forbid_unrelated_label_hits {
+            self.strict_labels = Some((
+                policy.avoid_labels,
+                policy.label_policy == Some(LabelPolicy::Soft),
+            ));
+        }
+        if !policy.quality.legacy() {
+            self.crossing_cap = policy.max_crossings;
+        }
         self.evidence["policy"] = json!(policy);
         self.evidence["order"] = if ordered { "request" } else { "optimized" }.into();
         self.evidence["tap_search"] = json!(self.constraints.tap_search);
@@ -323,6 +339,15 @@ impl Verification {
         }
         self.evidence["endpoint_order"] = json!(order);
         evidence(&mut self.evidence, &net.attempts);
+        if let Some(score) = &net.score {
+            self.evidence["score"] = json!(score);
+            self.evidence["losing_score"] = json!(net.attempts.losing_score);
+            self.evidence["retries"] = json!(net.attempts.retries);
+            self.evidence["failed_constraints"] = json!(net.attempts.failed_constraints);
+        }
+        if policy.label_policy == Some(LabelPolicy::Soft) {
+            self.evidence["label_hits"] = json!(net.label_hits);
+        }
         Ok(())
     }
 
@@ -481,6 +506,7 @@ pub(in crate::project::patch) fn verify(
     journal: &crate::project::journal::Journal,
 ) -> Result<()> {
     let mut sheets = BTreeMap::new();
+    let mut label_checks = BTreeMap::new();
     for (op, change) in changes.iter_mut().enumerate() {
         for mut check in change.checks.drain(..) {
             let mut subjects: BTreeSet<_> = check.ports.iter().map(|p| p.0).collect();
@@ -489,8 +515,11 @@ pub(in crate::project::patch) fn verify(
             let mut validate = || {
                 // Explanation alone cannot constrain later edits. A split or
                 // removed net has no single final metric to attribute to this route.
-                let enforce =
-                    check.constraints.fixed() || !check.labels.is_empty() || check.limits.is_some();
+                let enforce = check.constraints.fixed()
+                    || !check.labels.is_empty()
+                    || check.limits.is_some()
+                    || check.strict_labels.is_some()
+                    || check.crossing_cap.is_some();
                 let Some(def) = project.circuit(check.owner) else {
                     if enforce {
                         subjects = BTreeSet::from([0]);
@@ -576,11 +605,45 @@ pub(in crate::project::patch) fn verify(
                         return Err(e);
                     }
                 }
+                if let Some((mode, soft)) = check.strict_labels {
+                    use crate::project::inspection::LabelMode;
+                    let measured = mode == LabelAvoidance::Measured;
+                    let key = (check.owner, measured, soft);
+                    if let std::collections::btree_map::Entry::Vacant(entry) =
+                        label_checks.entry(key)
+                    {
+                        let source = if measured {
+                            LabelMode::Measured
+                        } else {
+                            LabelMode::Estimated
+                        };
+                        entry.insert(
+                            source
+                                .geometry(&change.fonts)
+                                .unrelated_hits(c, soft, ports, wires)?,
+                        );
+                    }
+                    if let Some(hit) = label_checks[&key].get(&net) {
+                        let mut e = check.error(
+                            "forbid_unrelated_label_hits",
+                            "Final physical net intersects unrelated text.",
+                        );
+                        e.details["label_hit"] = hit.clone();
+                        e.details["reason"] = "unrelated_label_hit".into();
+                        subjects.extend(hit["wire_id"].as_u64());
+                        subjects.extend(hit["owner"]["id"].as_u64());
+                        return Err(e);
+                    }
+                }
                 let limits = check.limits.unwrap_or_default();
                 for (field, limit, actual) in [
                     (
                         "max_crossings",
-                        limits.max_crossings,
+                        limits
+                            .max_crossings
+                            .into_iter()
+                            .chain(check.crossing_cap)
+                            .min(),
                         metric.crossings as u64,
                     ),
                     ("max_wire_span", limits.max_wire_span, metric.span),
@@ -599,7 +662,11 @@ pub(in crate::project::patch) fn verify(
                         && actual > u64::from(limit)
                     {
                         let mut e = check.error(
-                            &format!("hard_limits.{field}"),
+                            &if field == "max_crossings" && check.crossing_cap == Some(limit) {
+                                "policy.max_crossings".to_string()
+                            } else {
+                                format!("hard_limits.{field}")
+                            },
                             "Final physical net exceeds the requested hard limit.",
                         );
                         subjects.clear();
