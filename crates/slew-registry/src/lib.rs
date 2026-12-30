@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod install;
+mod lock;
 mod manifest;
 #[cfg(test)]
 mod tests;
@@ -9,6 +10,10 @@ mod transport;
 mod urls;
 
 pub use install::{fetch_manifest, install_entry, pull_from_repository};
+pub use lock::{
+    LockedModule, Lockfile, OFFICIAL_MODULES, OFFICIAL_REPOSITORY, SyncReport, parse_lockfile,
+    read_lockfile, sync_lockfile, verify_lockfile_offline,
+};
 pub use manifest::{Entry, Manifest, parse_manifest};
 use std::sync::atomic::{AtomicBool, Ordering};
 pub use transport::{Progress, Transport};
@@ -51,6 +56,10 @@ pub enum Error {
     Plugin(String),
     #[error(transparent)]
     Install(#[from] slew_file::libraries::InstallError),
+    #[error("Locked module {name}: {source}")]
+    LockedModule { name: String, source: Box<Error> },
+    #[error("Could not publish locked module: {0}")]
+    Publication(String),
     #[error("Cancelled")]
     Cancelled,
 }

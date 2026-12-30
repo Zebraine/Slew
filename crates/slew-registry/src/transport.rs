@@ -103,10 +103,17 @@ impl Transport {
         }
         if url.scheme() == "file" {
             let path = urls::file_path(&url)?;
-            if directory.is_some_and(|dir| !path.starts_with(dir)) {
-                return Err(Error::InvalidUrl);
-            }
             let canonical = Url::from_file_path(&path).map_err(|_| Error::InvalidUrl)?;
+            if size.is_some() {
+                // Compare in URL form so a Windows verbatim disk prefix from
+                // canonicalize() matches a regular file URL. Keep the trailing
+                // slash so a sibling with the same prefix cannot match.
+                let root = Url::from_directory_path(directory.ok_or(Error::InvalidUrl)?)
+                    .map_err(|_| Error::InvalidUrl)?;
+                if !canonical.as_str().starts_with(root.as_str()) {
+                    return Err(Error::InvalidUrl);
+                }
+            }
             if canonical.as_str().len() > slew_preferences::repository::MAX_URL_BYTES {
                 return Err(Error::InvalidUrl);
             }

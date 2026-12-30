@@ -147,8 +147,8 @@ fn verifies_exact_size_digest_imports_and_described_identity() {
 fn rejects_symlink_escape_from_the_canonical_manifest_directory() {
     let dir = ModuleDir::create();
     let source = repo(&dir, entry(keyboard()));
-    dir.write("outside/input.wasm", keyboard());
-    std::os::unix::fs::symlink(dir.path("outside"), dir.path("repo/assets")).unwrap();
+    dir.write("repo-sibling/input.wasm", keyboard());
+    std::os::unix::fs::symlink(dir.path("repo-sibling"), dir.path("repo/assets")).unwrap();
     let result = pull_from_repository(
         &source,
         "org.slew.input",
