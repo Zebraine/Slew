@@ -53,6 +53,7 @@ These commands assume `slew-cli` is on your PATH. In the extracted archive use `
 ```bash
 slew-cli inspect check examples/counter.lrs
 slew-cli sim run examples/counter.lrs --ticks 6 --watch '[3]'
+slew-cli sim run examples/instruments.lrs --ticks 20
 slew-cli render examples/counter.lrs --ticks 6 --output counter.png
 slew-cli python init demo && slew-cli run demo/circuit.py
 slew-cli run examples/scripts/build_all.py -- --verify --quick
@@ -66,11 +67,12 @@ Run `slew-cli --help` (or `<command> --help`) to explore `run`, `python`, `libra
 | Example | Highlights |
 | --- | --- |
 | [Basics](examples/README.md) | Try a four-bit adder, a modulo-16 counter and a dual-read register file. |
-| [RISC-V processors](examples/pipeline-interrupt.lrs) | Explore instruction coverage, forwarding, branch prediction and nested interrupts across four single-cycle and six five-stage CPUs. |
+| [Native v4 instruments](examples/instruments.lrs) | Pause at tick 2 when reset ends. Resume to watch the four-digit counter and low-byte LED bar, then Poke **Boot** to reset and re-arm. |
+| [RISC-V processors](examples/pipeline-interrupt.lrs) | Explore forwarding, branch prediction and nested interrupts. All four single-cycle and six five-stage CPUs show `LedData` on an eight-digit hex display. |
 | [Snake](examples/game.lrs) and [Ping-Pong](examples/ping-pong.lrs) | Play two assembly programs on the shared G16 processor and peripheral library. |
-| [LumenOS 1.0](examples/lumen_soc.lrs) | Boot an RV32IM shell and try RAMFS, Fibonacci and a Pixel Array sunset. |
+| [LumenOS 1.0](examples/lumen_soc.lrs) | Boot an RV32IM shell and try RAMFS, Fibonacci and a Pixel Array sunset. Type `halt` to pause at the HALT breakpoint and inspect the hex display and LED bar. |
 
-The [example guide](examples/README.md) lists all 16 boards, three shared libraries and the Python SDK rebuild and verification commands.
+The [example guide](examples/README.md) lists all 17 boards, three shared libraries and the Python SDK rebuild and verification commands.
 
 ## Documentation
 

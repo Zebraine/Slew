@@ -41,7 +41,7 @@ The architecture decision records in the source repository describe the design c
   - Moved CPAL playback into the desktop so the shared runtime stays independent of audio libraries.
   - Verified offscreen rendering on software Vulkan and reproduced the Linux release archive byte for byte.
 - **Unified Libraries and Portable Bundles** ([ADR 0022](https://github.com/Zebraine/slew/blob/main/docs/adr/0022-unified-libraries-and-portable-bundles.md)) — Unified circuit and Wasm discovery, added read-only snapshots with update previews and enabled [portable `.lrsb` transfers](formats.md#portable-bundles) across the desktop, CLI and Python SDK.
-- **Reproducible examples** — Published [16 runnable boards and three shared libraries](../examples/README.md) with relative dependency hints, source assets and Python SDK builders in both the repository and release packages.
+- **Reproducible examples** — Added [17 runnable boards and three shared libraries](../examples/README.md) with relative dependency hints, source assets and Python SDK builders in both the repository and release packages.
 
 ## Active & upcoming
 

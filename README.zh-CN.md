@@ -53,6 +53,7 @@ Slew 是用 Rust 独立实现的数字逻辑电路编辑器与仿真器，采用
 ```bash
 slew-cli inspect check examples/counter.lrs
 slew-cli sim run examples/counter.lrs --ticks 6 --watch '[3]'
+slew-cli sim run examples/instruments.lrs --ticks 20
 slew-cli render examples/counter.lrs --ticks 6 --output counter.png
 slew-cli python init demo && slew-cli run demo/circuit.py
 slew-cli run examples/scripts/build_all.py -- --verify --quick
@@ -66,11 +67,12 @@ slew-cli run examples/scripts/verify_lumenos.py -- --jobs 4
 | 示例 | 亮点 |
 | --- | --- |
 | [入门电路](examples/README.md) | 用四位加法器、计数器和双读端口寄存器文件练习输入与观测。 |
-| [RISC-V 处理器](examples/pipeline-interrupt.lrs) | 四个单周期和六个五级流水线电路，涵盖指令覆盖、转发、分支预测和嵌套中断。 |
+| [原生 v4 仪表](examples/instruments.lrs) | 第 2 个时钟节拍结束时复位解除，仿真在断点处暂停。继续运行，观察四位十六进制计数值和低字节 LED 灯条。点击 **Boot** 可再次复位并重新启用断点。 |
+| [RISC-V 处理器](examples/pipeline-interrupt.lrs) | 四个单周期和六个五级流水线电路都用八位十六进制显示器显示 `LedData`，可观察转发、分支预测和嵌套中断。 |
 | [贪吃蛇](examples/game.lrs) 和 [乒乓球](examples/ping-pong.lrs) | 共用 G16 处理器和外设库，游戏逻辑来自汇编程序。 |
-| [LumenOS 1.0](examples/lumen_soc.lrs) | 在 RV32IM 上启动交互式 Shell，体验 RAMFS、斐波那契和像素阵列日落演示。 |
+| [LumenOS 1.0](examples/lumen_soc.lrs) | 在 RV32IM 上启动交互式 Shell，体验 RAMFS、斐波那契和像素阵列日落演示。输入 `halt` 后，仿真在 HALT 断点处暂停，可查看十六进制显示器和 LED 灯条。 |
 
-[示例指南](examples/README.md)列出全部 16 个电路、3 个共享库以及 Python SDK 重建与验证命令。
+[示例指南](examples/README.md)列出全部 17 个电路、3 个共享库以及 Python SDK 重建与验证命令。
 
 ## 文档索引
 
