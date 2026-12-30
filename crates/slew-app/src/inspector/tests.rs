@@ -601,3 +601,210 @@ fn frame_properties_round_trip_without_requantizing_untouched_opacity() {
     m.editor.redo();
     assert_eq!(target(&m).frame.fill_alpha, 255);
 }
+
+#[test]
+fn native_properties_preserve_wires_and_each_edit_is_one_transaction() {
+    use Value::*;
+    use slew_core::{BreakpointMode, CalloutArrow, CalloutElbow, LedBarOrder, ReductionOp};
+    let exercise = |kind, edits: &[(&str, Value)]| {
+        let mut m = selected(Component::new(kind, Point::new(200, 100)));
+        for port in target(&m).ports() {
+            m.editor
+                .session
+                .circuit
+                .add_wire(port, port + Point::new(0, 30));
+        }
+        m.editor.sync_project();
+        let wires = m.editor.session.circuit.wires.clone();
+        for (field, value) in edits {
+            let before = target(&m).clone();
+            change(&mut m, field, value.clone());
+            let after = target(&m).clone();
+            assert_ne!(before, after, "{kind:?} {field}");
+            assert_eq!(m.editor.session.circuit.wires, wires, "{kind:?} {field}");
+            m.editor.undo();
+            assert_eq!(target(&m), &before, "{kind:?} {field}");
+            m.editor.redo();
+            assert_eq!(target(&m), &after, "{kind:?} {field}");
+        }
+        m
+    };
+    let facing = ("Facing", Index(1));
+    let active = ("Active high", Check(false));
+    let bits = ("Data bits", Number(16));
+    let mut m = exercise(
+        Kind::BitSlice,
+        &[
+            facing.clone(),
+            ("Input bits", Number(16)),
+            ("LSB", Number(7)),
+            ("Output bits", Number(9)),
+        ],
+    );
+    let c = target(&m);
+    assert_eq!((c.input_bits, c.bit_slice.lsb, c.bits), (16, 7, 9));
+    change(&mut m, "Input bits", Number(4));
+    assert_eq!((target(&m).bit_slice.lsb, target(&m).bits), (3, 1));
+    change(&mut m, "Output bits", Number(32));
+    assert_eq!(target(&m).bits, 1);
+    m.editor.undo();
+    assert_eq!(
+        (
+            target(&m).input_bits,
+            target(&m).bit_slice.lsb,
+            target(&m).bits
+        ),
+        (16, 7, 9)
+    );
+
+    let m = exercise(
+        Kind::ReductionGate,
+        &[facing.clone(), bits.clone(), ("Operation", Index(5))],
+    );
+    assert_eq!(
+        (target(&m).bits, target(&m).reduction.op),
+        (16, ReductionOp::Xnor)
+    );
+    let m = exercise(
+        Kind::ResetPulse,
+        &[
+            facing.clone(),
+            ("Pulse ticks", Number(70_000)),
+            active.clone(),
+        ],
+    );
+    assert_eq!(target(&m).reset_pulse.ticks, 65_535);
+    assert!(!target(&m).reset_pulse.active_high);
+
+    let m = exercise(
+        Kind::LedBar,
+        &[
+            facing.clone(),
+            ("Data bits", Number(1)),
+            ("Bit order", Index(1)),
+            active.clone(),
+            ("On color", Color(vec![1, 2, 3, 255])),
+            ("Off color", Color(vec![4, 5, 6, 255])),
+        ],
+    );
+    let bar = target(&m);
+    assert_eq!(
+        (bar.bits, bar.led_bar.bit_order),
+        (2, LedBarOrder::LsbFirst)
+    );
+    assert!(!bar.io.active_high);
+    assert_eq!(bar.io.on_color, [1, 2, 3, 255]);
+    assert_eq!(bar.io.off_color, [4, 5, 6, 255]);
+    let mut m = exercise(
+        Kind::HexDisplay,
+        &[("Digits", Number(10)), ("Decimal point", Check(true))],
+    );
+    assert_eq!((target(&m).io.hex_digits, target(&m).bits), (8, 4));
+    assert_eq!(target(&m).ports().len(), 2);
+    m.editor.undo();
+    assert_eq!(target(&m).ports().len(), 1);
+    change(&mut m, "Digits", Number(0));
+    assert!(target(&m).io.hex_show_dp && target(&m).io.hex_digits == 1);
+
+    let m = exercise(
+        Kind::Breakpoint,
+        &[
+            facing,
+            active,
+            ("Mode", Index(1)),
+            bits,
+            ("Enabled", Check(false)),
+            ("Message", Text("stop here".into())),
+        ],
+    );
+    let c = target(&m);
+    assert_eq!(c.breakpoint.mode, BreakpointMode::AssertEqual);
+    assert!(!c.breakpoint.active_high && !c.breakpoint.enabled);
+    assert_eq!(c.breakpoint.message, "stop here");
+    assert_eq!(c.bits, 16);
+    assert!(
+        !Form::build(&m)
+            .rows
+            .iter()
+            .any(|r| matches!(r,Row::Field(_,k,_) if k=="Active high"))
+    );
+
+    let mut m = exercise(
+        Kind::Callout,
+        &[
+            ("Delta X", Number(-100)),
+            ("Delta Y", Number(230)),
+            ("Elbow", Index(2)),
+            ("Arrow", Index(1)),
+            ("Color", Color(vec![7, 8, 9, 189])),
+            ("Label", Text("Path".into())),
+            ("Font family", Text("DejaVu Sans".into())),
+            ("Font size", Number(18)),
+            ("Bold", Check(true)),
+            ("Italic", Check(true)),
+        ],
+    );
+    let c = target(&m);
+    assert_eq!(
+        (c.callout.dx, c.callout.dy, c.callout.elbow, c.callout.arrow),
+        (-100, 230, CalloutElbow::Vh, CalloutArrow::Both)
+    );
+    assert_eq!((c.color, c.color_alpha), ([7, 8, 9], 189));
+    assert_eq!(c.label, "Path");
+    assert_eq!(c.font.family, "DejaVu Sans");
+    assert!(c.font.size == 18 && c.font.bold && c.font.italic);
+    change(&mut m, "Delta X", Number(0));
+    change(&mut m, "Delta Y", Number(0));
+    assert_eq!(target(&m).callout.dy, 230);
+}
+
+#[test]
+fn native_inspector_translates_choices_without_changing_control_slots() {
+    use slew_editor::i18n::{Language, with_language};
+    for kind in [
+        Kind::BitSlice,
+        Kind::ReductionGate,
+        Kind::ResetPulse,
+        Kind::LedBar,
+        Kind::HexDisplay,
+        Kind::Breakpoint,
+        Kind::Callout,
+    ] {
+        let m = selected(Component::new(kind, Point::ZERO));
+        let fields = |lang| {
+            with_language(lang, || {
+                Form::build(&m)
+                    .rows
+                    .into_iter()
+                    .filter_map(|r| match r {
+                        Row::Field(i, label, c) => Some((
+                            i,
+                            label,
+                            if let Control::Choice(options, _) = c {
+                                options
+                            } else {
+                                vec![]
+                            },
+                        )),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        let en = fields(Language::English);
+        let zh = fields(Language::SimplifiedChinese);
+        assert_eq!(en.len(), zh.len());
+        for ((slot, label, items), (index, name, choices)) in en.into_iter().zip(zh) {
+            assert_eq!(slot, index);
+            if matches!(label.as_str(), "X" | "Y") {
+                assert_eq!(label, name);
+            } else {
+                assert_ne!(label, name, "{kind:?} {name}");
+            }
+            assert_eq!(items.len(), choices.len());
+            for (item, choice) in items.iter().zip(choices) {
+                assert_ne!(*item, choice);
+            }
+        }
+    }
+}

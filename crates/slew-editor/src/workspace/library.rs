@@ -13,11 +13,14 @@ pub fn groups() -> &'static [ToolGroup] {
                 key: "Wiring",
                 tools: vec![
                     Kind::Splitter,
+                    Kind::BitSlice,
                     Kind::Pin,
                     Kind::Probe,
+                    Kind::Breakpoint,
                     Kind::Tunnel,
                     Kind::PullResistor,
                     Kind::Clock,
+                    Kind::ResetPulse,
                     Kind::Constant,
                     Kind::Power,
                     Kind::Ground,
@@ -32,7 +35,11 @@ pub fn groups() -> &'static [ToolGroup] {
                     .into_iter()
                     .map(Kind::Gate)
                     .chain(Parity::ALL.into_iter().map(Kind::Parity))
-                    .chain([Kind::ControlledBuffer, Kind::ControlledInverter])
+                    .chain([
+                        Kind::ReductionGate,
+                        Kind::ControlledBuffer,
+                        Kind::ControlledInverter,
+                    ])
                     .collect(),
             },
             ToolGroup {
@@ -71,6 +78,7 @@ pub fn groups() -> &'static [ToolGroup] {
                     Kind::Keyboard,
                     Kind::Tty,
                     Kind::Led,
+                    Kind::LedBar,
                     Kind::RgbLed,
                     Kind::SevenSegment,
                     Kind::HexDisplay,
@@ -79,7 +87,7 @@ pub fn groups() -> &'static [ToolGroup] {
             },
             ToolGroup {
                 key: "Base",
-                tools: vec![Kind::Text, Kind::Frame],
+                tools: vec![Kind::Text, Kind::Frame, Kind::Callout],
             },
         ]
     })

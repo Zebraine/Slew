@@ -101,14 +101,51 @@ impl Pen<'_> {
                     .rect_filled(self.bounds((1, 1), (9, 4)), 1., self.stroke.color);
             }
             Kind::Text => self.symbol(Icon::Text, (2, 2), (14, 14)),
-            Kind::BitSlice
-            | Kind::ReductionGate
-            | Kind::ResetPulse
-            | Kind::LedBar
-            | Kind::Breakpoint
-            | Kind::Callout
-            | Kind::Subcircuit(_)
-            | Kind::Plugin => self.symbol(Icon::Chip, (0, 0), (16, 16)),
+            Kind::BitSlice => {
+                self.path([(6, 3), (3, 3), (3, 13), (6, 13)]);
+                self.path([(10, 3), (13, 3), (13, 13), (10, 13)]);
+                self.dot((8, 6));
+                self.dot((8, 10));
+            }
+            Kind::ReductionGate => {
+                self.frame((4, 2), (12, 14));
+                for y in [4, 8, 12] {
+                    self.line((0, y), (4, y));
+                }
+                self.path([(6, 5), (10, 8), (6, 11)]);
+                self.line((12, 8), (16, 8));
+            }
+            Kind::ResetPulse => {
+                self.frame((1, 1), (15, 15));
+                self.path([(3, 11), (5, 11), (5, 5), (9, 5), (9, 11), (13, 11)]);
+            }
+            Kind::LedBar => {
+                self.frame((1, 3), (15, 13));
+                for x in [4, 8, 12] {
+                    self.line((x, 5), (x, 11));
+                }
+            }
+            Kind::Breakpoint => {
+                self.path([
+                    (5, 1),
+                    (11, 1),
+                    (15, 5),
+                    (15, 11),
+                    (11, 15),
+                    (5, 15),
+                    (1, 11),
+                    (1, 5),
+                    (5, 1),
+                ]);
+                self.line((8, 4), (8, 9));
+                self.dot((8, 12));
+            }
+            Kind::Callout => {
+                self.frame((1, 1), (9, 5));
+                self.path([(3, 5), (3, 12), (15, 12)]);
+                self.path([(11, 8), (15, 12), (11, 16)]);
+            }
+            Kind::Subcircuit(_) | Kind::Plugin => self.symbol(Icon::Chip, (0, 0), (16, 16)),
             Kind::Splitter => {
                 self.line((1, 8), (15, 8));
                 self.path([(5, 8), (10, 3), (15, 3)]);

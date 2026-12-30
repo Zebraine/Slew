@@ -11,7 +11,14 @@ impl Component {
         let pairs: Vec<_> = if old.kind == replacement.kind
             && (old.kind == Kind::PlaRom
                 || old.kind.is_memory()
-                || matches!(old.kind, Kind::DotMatrix | Kind::Joystick)
+                || matches!(
+                    old.kind,
+                    Kind::DotMatrix
+                        | Kind::Joystick
+                        | Kind::BitSlice
+                        | Kind::ReductionGate
+                        | Kind::Breakpoint
+                )
                 || old.kind.is_transistor()
                 || matches!(old.kind, Kind::Parity(_) | Kind::Latch(_) | Kind::Plugin)
                 || (matches!(old.kind, Kind::Gate(_))

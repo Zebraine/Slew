@@ -60,6 +60,47 @@ impl Form {
         }
         if k == Kind::Plugin {
             self.plugin(c, meta)
+        } else if k == Kind::Callout {
+            let previous = c.callout;
+            let options = &mut c.callout;
+            for (name, delta) in [("Delta X", &mut options.dx), ("Delta Y", &mut options.dy)] {
+                self.number(
+                    tr(name),
+                    delta,
+                    -FrameOptions::MAX..=FrameOptions::MAX,
+                    false,
+                    GRID.into(),
+                );
+            }
+            if options.dx == 0 && options.dy == 0 {
+                *options = previous;
+            }
+            self.choice(
+                tr("Elbow"),
+                &mut options.elbow,
+                [CalloutElbow::Straight, CalloutElbow::Hv, CalloutElbow::Vh],
+                |elbow| {
+                    tr(match elbow {
+                        CalloutElbow::Straight => "Straight",
+                        CalloutElbow::Hv => "Horizontal then vertical",
+                        CalloutElbow::Vh => "Vertical then horizontal",
+                    })
+                    .into()
+                },
+            );
+            self.choice(
+                tr("Arrow"),
+                &mut options.arrow,
+                [CalloutArrow::End, CalloutArrow::Both, CalloutArrow::None],
+                |arrow| {
+                    tr(match arrow {
+                        CalloutArrow::End => "End",
+                        CalloutArrow::Both => "Both",
+                        CalloutArrow::None => "None",
+                    })
+                    .into()
+                },
+            );
         } else if k == Kind::Frame {
             for (key, length) in [
                 ("Width", &mut c.frame.width),
@@ -111,6 +152,8 @@ impl Form {
             self.point(&mut c.position, k != Kind::Text);
             if k == Kind::Frame {
                 c.position = c.frame.clamp_position(c.position);
+            } else if k == Kind::Callout {
+                c.position = c.callout.clamp_position(c.position);
             }
         }
     }
@@ -119,6 +162,9 @@ impl Form {
         if matches!(
             k,
             Kind::Text
+                | Kind::BitSlice
+                | Kind::ResetPulse
+                | Kind::Breakpoint
                 | Kind::Button
                 | Kind::DipSwitch
                 | Kind::Led
@@ -149,7 +195,11 @@ impl Form {
         if self.num(
             key,
             &mut c.bits,
-            if k == Kind::Joystick { 2..=5 } else { 1..=32 },
+            match k {
+                Kind::Joystick => 2..=5,
+                Kind::LedBar => 2..=32,
+                _ => 1..=32,
+            },
         ) {
             match k {
                 Kind::Slider => c.io.slider_value = c.io.slider_value.min(c.slider_max()),
@@ -187,6 +237,59 @@ impl Form {
             Kind::Probe => {
                 select!(self, "Radix", c.radix, Radix::ALL);
                 self.facing("Label location", &mut c.label_facing)
+            }
+            Kind::BitSlice => {
+                self.num("Input bits", &mut c.input_bits, 1..=32);
+                c.bit_slice.lsb = c.bit_slice.lsb.min(c.input_bits - 1);
+                self.num("LSB", &mut c.bit_slice.lsb, 0..=c.input_bits - 1);
+                let available = c.input_bits - c.bit_slice.lsb;
+                c.bits = c.bits.min(available);
+                self.num("Output bits", &mut c.bits, 1..=available);
+            }
+            Kind::ReductionGate => {
+                use ReductionOp::*;
+                self.choice(
+                    tr("Operation"),
+                    &mut c.reduction.op,
+                    [And, Or, Nand, Nor, Xor, Xnor],
+                    |op| {
+                        tr(match op {
+                            And => "AND Gate",
+                            Or => "OR Gate",
+                            Nand => "NAND Gate",
+                            Nor => "NOR Gate",
+                            Xor => "XOR Gate",
+                            Xnor => "XNOR Gate",
+                        })
+                        .into()
+                    },
+                );
+            }
+            Kind::ResetPulse => {
+                self.num("Pulse ticks", &mut c.reset_pulse.ticks, 1..=65_535);
+                self.toggle("Active high", &mut c.reset_pulse.active_high);
+            }
+            Kind::Breakpoint => {
+                let bp = &mut c.breakpoint;
+                self.choice(
+                    tr("Mode"),
+                    &mut bp.mode,
+                    [BreakpointMode::Trigger, BreakpointMode::AssertEqual],
+                    |mode| {
+                        tr(match mode {
+                            BreakpointMode::Trigger => "Breakpoint trigger",
+                            BreakpointMode::AssertEqual => "Assert equal",
+                        })
+                        .into()
+                    },
+                );
+                if bp.mode == BreakpointMode::AssertEqual {
+                    self.num("Data bits", &mut c.bits, 1..=32);
+                } else {
+                    self.toggle("Active high", &mut bp.active_high);
+                }
+                self.toggle("Enabled", &mut bp.enabled);
+                self.text("Message", &mut bp.message, 4096, false);
             }
             Kind::BitExtender => {
                 self.num("Input bits", &mut c.input_bits, 1..=32);
@@ -560,6 +663,28 @@ impl Form {
             return;
         }
         match k {
+            Kind::HexDisplay => {
+                let mut digits = io.hex_digits;
+                if self.num("Digits", &mut digits, 1..=8) {
+                    io.set_hex_digits(digits);
+                }
+                self.toggle("Decimal point", &mut io.hex_show_dp);
+            }
+            Kind::LedBar => {
+                self.choice(
+                    tr("Bit order"),
+                    &mut c.led_bar.bit_order,
+                    [LedBarOrder::MsbFirst, LedBarOrder::LsbFirst],
+                    |order| {
+                        tr(match order {
+                            LedBarOrder::MsbFirst => "MSB first",
+                            LedBarOrder::LsbFirst => "LSB first",
+                        })
+                        .into()
+                    },
+                );
+                self.toggle("Active high", &mut io.active_high);
+            }
             Kind::RgbLed => {
                 self.toggle("8-bit color channels", &mut io.rgb_multibit);
                 return;
@@ -608,7 +733,7 @@ impl Form {
         );
         if matches!(
             k,
-            Kind::Led | Kind::SevenSegment | Kind::HexDisplay | Kind::DotMatrix
+            Kind::Led | Kind::LedBar | Kind::SevenSegment | Kind::HexDisplay | Kind::DotMatrix
         ) {
             self.color("Off color", &mut io.off_color)
         }
