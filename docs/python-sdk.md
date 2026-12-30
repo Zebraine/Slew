@@ -28,7 +28,7 @@ slew-cli python api-index
 
 ### Run the standalone recipes
 
-Put `slew-cli` on PATH and run `slew-cli python sdk --output .` in an empty directory. Leave the [lock file](#guard-a-publication) beside the export. Save each block under the filename on its first line and run it with Python 3.10+ (for example, `python3 storage.py`). Try [storage controls](#test-register-and-ram-controls), [instruction fields](#split-and-recombine-an-instruction), [a 32-bit data path](#build-a-32-bit-data-path), [clock phase](#restart-after-halt) or the [complete RAM store](#trace-a-store-from-synthesis-to-readback). Each builds its own project in memory.
+Put `slew-cli` on PATH and run `slew-cli python sdk --output .` in an empty directory. Leave the [lock file](#guard-a-publication) beside the export. Save each block under the filename on its first line and run it with Python 3.10+ (for example, `python3 storage.py`). Try [a Frame annotation](#add-a-frame), [storage controls](#test-register-and-ram-controls), [instruction fields](#split-and-recombine-an-instruction), [a 32-bit data path](#build-a-32-bit-data-path), [clock phase](#restart-after-halt) or the [complete RAM store](#trace-a-store-from-synthesis-to-readback). Each builds its own project in memory.
 
 ## Choose a host
 
@@ -208,6 +208,31 @@ with managed() as ctx, ctx.client.create("logic.lrs", main="Top", id_seed="logic
 - Explicit aliases share a batch namespace and expire on exit. The host resolves references after preceding edits. Reuse the same `ComponentRef` only on its owning sheet and patch. For low-level operations, use `batch.patch` or submit a standalone `PatchBuilder` with `project.patch`.
 - A clean exit sends one atomic `project_patch` and stores the reply in `batch.result`. A Python exception skips submission. A rejected operation rolls back the whole batch. Applied edits invalidate the current runtime. Saving remains explicit.
 
+### Add a Frame
+
+Use `PatchBuilder.add_frame(position, ...)` to place a labeled rectangle behind a circuit. The position is its top-left `(x, y)` on the 10-unit grid. The helper accepts the same `alias` and `owner` selectors as `add_text` and returns the builder for chaining.
+
+```python
+# frames.py
+from slew import Client, PatchBuilder
+
+with Client() as client, client.create("frames.lrs") as project:
+    patch = PatchBuilder().add_frame(
+        (40, 60), width=320, height=180, label="Decode", alias="decode",
+        color="#1758CB80", fill_alpha=41, font={"size": 14, "bold": True},
+    )
+    patch.set_property("width", 360, target="decode")
+    project.patch(patch)
+    frame = project.snapshot()["circuits"][0]["components"][0]
+    assert frame["bounds"] == [[40, 60], [400, 240]]
+    assert frame["color"] == [23, 88, 203, 128] and frame["fill_alpha"] == 41
+    project.save()
+```
+
+`width` and `height` default to 200 and 140. Each accepts integers from 20 to 10,000. Both corners must stay within ±1,000,000 on each axis. A nonempty `label` adds a badge. Supply any of `family`, `size` (1–255), `bold` and `italic` in `font`. The default is Dialog 12 regular.
+
+For `color`, pass RGB or RGBA bytes, `#RRGGBB` or `#RRGGBBAA`. The default is `#1758CB`. The `fill_alpha` byte multiplies color opacity for the interior only. It defaults to 41, with 0 for an outline and 255 for full color opacity. The same properties work with `sheet.add("Frame", (40, 60), props=...)` and `patch.update_component(...)`. A Frame has no ports and selects [native v3](formats.md#native-projects) on save.
+
 ### Split and recombine an instruction
 
 In the [standalone script](#run-the-standalone-recipes) `fields.py`, `mapping[i]` assigns bit *i* of `combined` to a branch, starting at the least significant bit. Each branch packs its bits in increasing order. Both Splitters number branches top to bottom, even when the second faces west. Connect branches with matching names.
@@ -313,7 +338,7 @@ with s.Client() as client, client.create("ergonomics.lrs") as p:
     assert sim.batch([{"steps": steps}])["cases"][0]["passed"]
 ```
 
-**Grid and color.** `snap_coord(value, step=10)` and `snap_point((x, y), step=10)` round to the nearest grid line, with ties away from zero. Use a positive integer step. A `Color` is an `RGB` or `RGBA` tuple or list of integer channels from 0 to 255. `color_rgba(color, alpha=255)` supplies missing alpha and preserves existing alpha. `patch.add_text(position, text, color=...)` and built-in component property edits accept either form. Text accepts transparency. Use `color_rgb(color)` to drop alpha for symbol fills, strokes and circuit labels.
+**Grid and color.** `snap_coord(value, step=10)` and `snap_point((x, y), step=10)` round to the nearest grid line, with ties away from zero. Use a positive integer step. A `Color` is an `RGB` or `RGBA` tuple or list of integer channels from 0 to 255. `color_rgba(color, alpha=255)` supplies missing alpha and preserves existing alpha. `patch.add_text(position, text, color=...)` and built-in component property edits accept either form. Text and Frame accept transparency. Use `color_rgb(color)` to drop alpha for symbol fills, strokes and circuit labels.
 
 **Bus order.** `BusSlice(lsb, width, name=None)` and plain `(lsb, width)` pairs select contiguous fields in a 1–32 bit bus. Input list order sets the branch indices. Both helpers reject overlaps, duplicate names and out-of-range bits. Gaps produce unconnected mapping entries. `split_bus` faces east and `pack_bus` faces west by default. Both accept `alias`, `facing` and `owner`. Use the returned `BusHandle.component` with `batch.final`, and its `combined` and `branches` port references with `sheet.connect` or `patch.connect_ports`.
 
@@ -1027,9 +1052,9 @@ preview = project.patch(patch.ops + (op,), dry_run=True, guard={"revision": plan
 assert preview["changes"][-1] == plan["proposal"]
 ```
 
-`CircuitBuilder.layout` accepts component handles and `LayoutColumn` dictionaries. Explicit keywords override matching fields of the frozen `LayoutConfig`. Use `PatchBuilder.layout_circuit` with `Target` selectors and `PartialColumn` dictionaries for low-level operations. On missing column assignments, inspect `CliError.details["omitted"]` for every missing ID, kind and label, including Text. Read `details["hint"]` for alternatives. Choose either exhaustive `columns` or ordered prefixes in `partial_columns` with distinct indices from 0 to 4095. `lock_x` and `lock_y` preserve current anchor axes. `pinned` fixes both axes and facing outside flow. `keep_facing` blocks rotation independently.
+`CircuitBuilder.layout` accepts component handles and `LayoutColumn` dictionaries. Explicit keywords override matching fields of the frozen `LayoutConfig`. Use `PatchBuilder.layout_circuit` with `Target` selectors and `PartialColumn` dictionaries for low-level operations. On missing column assignments, inspect `CliError.details["omitted"]` for every missing ID, kind and label, including Text and Frame. Read `details["hint"]` for alternatives. Choose either exhaustive `columns` or ordered prefixes in `partial_columns` with distinct indices from 0 to 4095. `lock_x` and `lock_y` preserve current anchor axes. `pinned` fixes both axes and facing outside flow. `keep_facing` blocks rotation independently.
 
-The default origin is `(40, 40)`. Column and row gaps default to 100 and 60 and accept multiples of 10 from 20 to 1000. Unlisted Text stays fixed unless you request `text="header"` or `"flow"`. Single-use Constant, Power and Ground sources stay in flow unless you request `single_fanout="nearby"` or `"nearby_or_flow"`. Required nearby placement fails if no offset fits. The second mode allows fallback. See [placement constraints](cli.md#constrain-placement) for grid limits, option defaults and failure evidence.
+The default origin is `(40, 40)`. Column and row gaps default to 100 and 60 and accept multiples of 10 from 20 to 1000. Unlisted Text and Frame annotations stay fixed unless you request `text="header"` or `"flow"`. Single-use Constant, Power and Ground sources stay in flow unless you request `single_fanout="nearby"` or `"nearby_or_flow"`. Required nearby placement fails if no offset fits. The second mode allows fallback. See [placement constraints](cli.md#constrain-placement) for grid limits, option defaults and failure evidence.
 
 ### Review automatic partitions
 
@@ -1055,7 +1080,7 @@ if "resolved_op" in review:
 
 `SubcircuitPolicy(auto_subcircuits=True)` or either limit triggers inference. Generated names start at `Block_1` unless you supply `name_prefix`. The effective limits default to 128 components and 32 external ports per child. Valid overrides are 16–2000 components and 2–128 ports. The host counts generated Pins and rechecks limits after routing adds Tunnels.
 
-Use `include_kinds`, `exclude_kinds`, `include` and `exclude` to change the [safe defaults](cli.md#infer-groups-before-applying-a-partition). Inclusion allows a candidate to participate. Each attempt reports its seed, ordered candidates, scores and failed budgets. Review `impacts` for UI changes and relative instance paths when moving controls, displays or plugins. Text needs explicit group membership. Pins stay in their source and named Tunnels must remain together. An empty review lists exclusions and omits `resolved_op`.
+Use `include_kinds`, `exclude_kinds`, `include` and `exclude` to change the [safe defaults](cli.md#infer-groups-before-applying-a-partition). Inclusion allows a candidate to participate. Each attempt reports its seed, ordered candidates, scores and failed budgets. Review `impacts` for UI changes and relative instance paths when moving controls, displays or plugins. Text and Frame annotations need explicit group membership. Pins stay in their source and named Tunnels must remain together. An empty review lists exclusions and omits `resolved_op`.
 
 ## Inspect and simulate
 

@@ -59,6 +59,7 @@ fn standalone_guide_recipes_run_with_the_exported_sdk() {
     .unwrap();
     for name in [
         "storage.py",
+        "frames.py",
         "fields.py",
         "phase.py",
         "store.py",

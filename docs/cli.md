@@ -156,6 +156,32 @@ Each port has an `index`, routing `name`, `bits` (null for inferred width), outw
 
 Choose `measured` for `label_source:"renderer_measured"`. The renderer uses host fonts to measure the [same document labels as metrics](#inspect-layout) at anchor `[0,0]`. Here `label_bounds` encloses all their ink, including Text, internal labels and width captions, or is null when there is no ink. Translate both corners by the placement position. In either mode `visual_bounds` combines the label box with the unchanged body and ports, and `visual_size` is maximum minus minimum. Snapshots and placement changes retain their deterministic estimates.
 
+### Annotate a region with Frame
+
+`Frame` is a Base annotation with no ports or rotation. Its top-left corner is the placement anchor. Run `slew-cli inspect catalog --kind Frame` for all six properties or try a geometry preview.
+
+```sh
+slew-cli inspect geometry --kind Frame --props '{"width":320,"height":180,"label":"Decode","color":"#1758CB80"}'
+```
+
+The preview returns `bounds:[[0,0],[320,180]]`, `ports:[]`, `annotation:true` and `opaque:false`. This last flag means the rectangle allows routing through it, regardless of fill. A placed Frame at `[x,y]` has bounds `[[x,y],[x+width,y+height]]`. Use the 10-unit placement grid and keep both corners within ±1,000,000 on each axis. A nonempty title appears above the top-left corner and contributes to `visual_bounds`.
+
+| Property | Accepted values | Default |
+| --- | --- | --- |
+| `label` | Title string up to 65,536 UTF-8 bytes | Empty |
+| `width`, `height` | Integers from 20 to 10,000 world units | 200 × 140 |
+| `fill_alpha` | Integer byte from 0 (outline only) to 255 (full color opacity) | 41 |
+| `color` | RGB or RGBA byte array, `#RRGGBB` or `#RRGGBBAA`. Missing alpha means 255. | `[23,88,203,255]` |
+| `font` | Any subset of `family`, integer `size` from 1 to 255, and booleans `bold` and `italic` | Dialog 12 regular |
+
+In a native session, add a Frame with `project_patch`. Use `update_component` to edit individual properties and `move_component` or `remove_component` to change the annotation without changing the wires.
+
+```json
+{"protocol":2,"tool":"project_patch","arguments":{"session":"SESSION","ops":[{"op":"add_component","kind":"Frame","circuit":1,"position":[40,60],"properties":{"label":"Decode","width":320,"height":180,"color":"#1758CB80","fill_alpha":41,"font":{"bold":true}}}]}}
+```
+
+`project_render` draws the rectangle and title badge behind wires and components. Fill opacity multiplies the color alpha by `fill_alpha / 255`. A full `project_snapshot` returns the six fields above with four color channels. `inspect file` shows the [native v3](formats.md#native-projects) representation with `properties.frame`, RGB `color` and separate `color_alpha`. See also the [Python helper](python-sdk.md#add-a-frame).
+
 ## Simulation and combinational checks
 
 `sim run`, `sim test`, live rendering and server sessions use the same Stable simulation as the desktop. Each tick settles the circuit before the next edge. Width errors are reported per net. Feedback that fails to converge stops simulation at the propagation limit.
@@ -469,7 +495,7 @@ Each `deadline` records the tick budget, ticks advanced, `require_match`, `match
 
 ## Stateful JSON protocol
 
-The JSON service uses **Protocol 2**. The component catalog schema uses version 1. [Native projects](formats.md#native-projects) use v2 for circuit library sources, snapshots or private circuits and v1 otherwise. Wasmtime plugins use ABI 5. Desktop preferences use v23 (`config patch` accepts `expected_sha256`).
+The JSON service uses **Protocol 2**. The component catalog schema uses version 1. [Native projects](formats.md#native-projects) use v3 whenever a Frame is present. Without Frames, they use v2 for circuit library sources, snapshots or private circuits and v1 otherwise. Wasmtime plugins use ABI 5. Desktop preferences use v23 (`config patch` accepts `expected_sha256`).
 
 Start `slew-cli serve` or assert the version at launch with `slew-cli serve --protocol 2`. Send one JSON object per line on stdin and read one envelope per line from stdout. Wait for `data.session_id` from the first request, then replace `SESSION` on subsequent lines in the same process.
 
@@ -523,7 +549,7 @@ Use `library_catalog` with optional `kind` (`circuit` or `plugin`). Include `ses
 
 - `project_library_add` accepts public names or source circuit agent IDs. Omit `circuits` or pass an empty list to import every public circuit. Instantiate the returned local definitions by `id` or `agent_id`. The dependency closure includes read-only transitive helpers and `registered_plugins`. A `.wasm` path registers or relinks the validated module directly.
 - Omit `library_id` to check every circuit source and plugin. The `libraries` entries report `synced`, `update_available`, `source_offline`, `missing` or `mismatch`. A resolved circuit's `preview` lists Pin changes and `parent_contacts` with original and proposed positions, disconnections and width mismatches. A breaking pull returns `breaking_library_update` with `details.preview`. Review it before passing `allow_breaking:true`. Detach by numeric ID, persistent ID or exact local name to edit a copy independently.
-- In an upstream project, use the patch operation `{"op":"set_circuit_visibility","circuit":2,"visibility":"private"}` to hide a helper or `public` to export it. The other owner selectors are `circuit_alias` and `owner_agent_id`. Native v2 snapshots include `circuit_libraries`, per-sheet `visibility` and nullable `library_origin`. Request `fields:["libraries"]` to include those keys on v1 too.
+- In an upstream project, use the patch operation `{"op":"set_circuit_visibility","circuit":2,"visibility":"private"}` to hide a helper or `public` to export it. The other owner selectors are `circuit_alias` and `owner_agent_id`. Snapshots with circuit library or visibility metadata include `circuit_libraries`, per-sheet `visibility` and nullable `library_origin`. Request `fields:["libraries"]` to include those keys even when all circuits are public and local.
 - `project_export_bundle` takes `session`, `output`, optional `include_library_sources` and `force`. It includes unsaved edits and preserves the session binding. Use `bundle_inspect` with `path`, or `bundle_import` with `path` and `destination_dir`. Optional import arguments are `mode` (`local` by default or `global`), `store_dir` for global mode, `project_name` and `force`. See [portable transfers](#install-libraries-and-transfer-projects).
 
 ### Save and reopen a project
@@ -734,7 +760,7 @@ Supply disjoint, nonempty `groups` to any partition patch, including a dry run. 
 
 `max_components_per_sheet` accepts 16–2000 and `max_external_ports` accepts 2–128. Enabling either threshold or the flag applies both limits to each child, including generated components. The missing values default to 128 components and 32 ports. Both values appear in `limits`. Explicit groups without a flag or limit have `limits:null` and still obey project limits. `name_prefix` defaults to `Block`, producing `Block_1` and subsequent unused names.
 
-The safe defaults leave interface Pins, Text, Tunnels, controls (including clocks and keyboards), displays, probes and plugins in the parent. Adjust inference with `eligibility.include_kinds`, `exclude_kinds`, `include` and `exclude`. Use catalog kind names and scoped component selectors. Unknown kinds, repeated selectors and conflicting choices fail. Inclusion only grants eligibility. To require membership use explicit groups. Text has no electrical edges and needs explicit membership. Pins always stay in the source. Keep all Tunnels sharing a nonempty label together. `impacts` reports the relative instance path and UI or scope change for moved controls, displays, plugins, Text and Tunnels. Plugin instances retain their real module dependencies.
+The safe defaults leave interface Pins, annotations, Tunnels, controls (including clocks and keyboards), displays, probes and plugins in the parent. Adjust inference with `eligibility.include_kinds`, `exclude_kinds`, `include` and `exclude`. Use catalog kind names and scoped component selectors. Unknown kinds, repeated selectors and conflicting choices fail. Inclusion only grants eligibility. To require membership use explicit groups. Text and Frame have no electrical edges and need explicit membership. Pins always stay in the source. Keep all Tunnels sharing a nonempty label together. `impacts` reports the relative instance path and UI or scope change for moved controls, displays, plugins, annotations and Tunnels. Plugin instances retain their real module dependencies.
 
 Inference starts with the lowest remaining ID and follows weighted edges between successive eligible members of each net. The weight is 1 plus 1024 divided by the number of distinct components on that net, rounded down. Higher accumulated scores win, then lower IDs. Each attempt takes the longest fitting prefix with at least two components. Review `inference.weights`, the seed and ordered candidates with `failed_budgets` in `inference.attempts`, and per-component `exclusions`. An empty proposal has no `resolved_op`.
 
@@ -806,9 +832,9 @@ The following edit places the gate first in logical level 2, keeps its X coordin
 {"op":"layout_circuit","circuit":1,"nets":[[{"alias":"a","port":0},{"alias":"g","port":"in0"}]],"pinned":[{"alias":"a"}],"partial_columns":[{"index":2,"members":[{"alias":"g"}]}],"lock_x":[{"alias":"g"}],"text":"header","single_fanout":{"mode":"nearby_or_flow","distance":30,"offsets":[0,-40,40],"rotate":true}}
 ```
 
-- Use `columns` for exhaustive left-to-right order. Each nonempty column lists rows top to bottom. Cover every unpinned component once, including Text. An omission returns all missing IDs in `details.component_ids`, each `id`, `kind` and `label` in `details.omitted`, and a repair suggestion in `details.hint`. Alternatively, use `partial_columns` with distinct indices from 0 through 4095 and nonempty `members`. Each list runs first at its level. Unlisted flow components retain their inferred order after listed members are removed. Empty levels keep their logical indices without taking horizontal space.
+- Use `columns` for exhaustive left-to-right order. Each nonempty column lists rows top to bottom. Cover every unpinned component once, including Text and Frame. An omission returns all missing IDs in `details.component_ids`, each `id`, `kind` and `label` in `details.omitted`, and a repair suggestion in `details.hint`. Alternatively, use `partial_columns` with distinct indices from 0 through 4095 and nonempty `members`. Each list runs first at its level. Unlisted flow components retain their inferred order after listed members are removed. Empty levels keep their logical indices without taking horizontal space.
 - `lock_x` and `lock_y` independently fix current anchor coordinates. `pinned` fixes both and facing, removes the component from flow and reserves its body. Use `keep_facing` to block rotation independently. Select by `id`, `alias` or `agent_id`. Duplicate selectors in one constraint, out-of-scope components, pinned column members and redundant axis locks on pinned components fail.
-- `text` defaults to `keep`, leaving unlisted Text fixed. `header` reserves a row above flow. `flow` includes Text in graph order. Listed Text follows the requested column.
+- `text` defaults to `keep`, leaving unlisted Text and Frame annotations fixed. `header` reserves a row above flow. `flow` includes annotations in graph order. Listed annotations follow the requested column.
 - `single_fanout` defaults to `flow`. For an unpinned Constant, Power or Ground driving just one consumer terminal, `nearby` requires an available offset by that terminal. `nearby_or_flow` permits fallback. A listed source has an assigned row and conflicts with required nearby placement. The object form above shows the defaults for the optional parameters. Use a positive distance and 1–64 distinct perpendicular offsets, all multiples of 10 with magnitude at most 1,000,000. Trials follow array order. `rotate:false` preserves facing.
 
 The default `origin` is `[40,40]`. `column_gap` and `row_gap` default to 100 and 60 and accept multiples of 10 from 20 to 1000. The solver reserves space backwards from locked positions, then advances past occupied rectangles. Locks can shift the starting point. Anchors use the 10-unit grid and inclusive rotated body and terminal bounds must stay within ±1,000,000. External labels are excluded by default. Search stops after 33,554,432 probes, including relative constraint checks. A failed placement leaves the sheet unchanged. Inspect `field_path`, `component_ids`, `selector_paths`, `axes`, `bounds` and `layout_search` for the conflict and limits.
@@ -1033,9 +1059,9 @@ IDs refer to one sheet and revision. Join `project_metrics` entries by `nets[].i
 | `unconnected_ports` | `component_id`, `port_index`, `port_name`, `role`, `side` and `position` of a port touching no wire or other port. |
 | `crossing_points` | `point` and the two segment IDs in `wires` at an orthogonal crossing of different nets. Its count equals `wire_crossings`. |
 
-The first three checks use body and port bounds, excluding Text and external labels. Wire interiors count as contacts for ends and ports. `totals` sums the first five lists by name and keeps `wire_crossings` for the sixth. After fixing overlaps and dangling ends, use crossing coordinates to choose a clear corridor for `waypoints` or a shared `trunk`.
+The first three checks use body and port bounds, excluding Text, Frame and external labels. Wire interiors count as contacts for ends and ports. `totals` sums the first five lists by name and keeps `wire_crossings` for the sixth. After fixing overlaps and dangling ends, use crossing coordinates to choose a clear corridor for `waypoints` or a shared `trunk`.
 
-Omit `labels` to skip label analysis. Both modes add `layout.labels` with `space:"world"`, `included` categories, `excluded` decorations and `items`. Each item identifies its component (`id`, `kind`), `object_kind`, text in `label`, and integer `bounds`. Categories cover component labels, Text annotations, internal Button and Tunnel labels, PLA titles and separate width captions. Runtime values, pin markings, PLA dimensions, unnamed tunnel placeholders, plugin graphics and interface artwork and text are excluded.
+Omit `labels` to skip label analysis. Both modes add `layout.labels` with `space:"world"`, `included` categories, `excluded` decorations and `items`. Each item identifies its component (`id`, `kind`), `object_kind`, text in `label`, and integer `bounds`. Categories cover component labels, Frame titles, Text annotations, internal Button and Tunnel labels, PLA titles and separate width captions. Runtime values, pin markings, PLA dimensions, unnamed tunnel placeholders, plugin graphics and interface artwork and text are excluded.
 
 | Mode | Source | When to use it |
 | --- | --- | --- |

@@ -6,14 +6,17 @@
 
 ## Native projects
 
-`.lrs` is the default for new projects and **Save As…**. The desktop and CLI open both versions automatically. Use `slew-cli inspect file PROJECT.lrs` to inspect the document. It embeds every circuit definition and keeps [Wasm dependencies](plugins.md#loading-and-dependency-resolution) external. Persistent IDs bind subcircuits and custom appearance ports. Wires retain their coordinates.
+`.lrs` is the default for new projects and **Save As…**. The desktop and CLI open all three versions automatically. Use `slew-cli inspect file PROJECT.lrs` to inspect the document. It embeds every circuit definition and keeps [Wasm dependencies](plugins.md#loading-and-dependency-resolution) external. Persistent IDs bind subcircuits and custom appearance ports. Wires retain their coordinates.
 
 Each file starts with `LRS\0` and a big-endian 16-bit version, followed by a definite-length packed CBOR map tagged `slew-project`. The header and payload versions must match. The file limit is **8 MiB**. Slew chooses the version on save.
 
-- **v1** applies when there are no circuit library sources and every circuit is public and local. Wasm dependencies alone still use v1.
-- **v2** applies when any circuit library source, private circuit or snapshot origin is present. Project slot 5 holds `circuit_libraries` (up to 64 sources). Each record contains an ID, display name, relative path hint, absolute fallback and `content_sha256` of the source bytes. Circuit slots 7 and 8 hold `visibility` and nullable `library_origin`.
+- **v1** applies when every circuit is public and local and the project contains no circuit library sources or Frame annotations. Wasm dependencies alone still use v1.
+- **v2** applies when a circuit library source, private circuit or snapshot origin is present and there are no Frame annotations.
+- **v3** applies when any circuit contains a [Frame annotation](desktop.md#frame-annotations). It retains the v2 library fields. Each Frame requires `properties.frame` with integer `width` and `height` (20–10,000 each) and a `fill_alpha` byte (0–255). The top-left `position` and opposite corner must both lie within ±1,000,000 on each axis. The title uses `label` and `font`. The RGB channels in `color` and the `color_alpha` byte are independent of the fill setting. Versions 1 and 2 reject the Frame kind and its properties. Removing the last Frame restores v1 or v2 on the next save.
 
-A local circuit has a null origin in v2. An imported snapshot records its library ID, upstream circuit `agent_id`, interface fingerprint, `pin_map` and `transitive` flag. The map pairs each local Pin’s persistent component `agent_id` with its upstream Pin’s `agent_id` one to one. Slew rebuilds the local numeric IDs on open. The main circuit stays local. XML export refuses to write a project that would lose library metadata or visibility.
+In v2 and v3, project slot 5 holds `circuit_libraries` (up to 64 sources). Each record contains an ID, display name, relative path hint, absolute fallback and `content_sha256` of the source bytes. Circuit slots 7 and 8 hold `visibility` and nullable `library_origin`.
+
+A local circuit has a null origin. An imported snapshot records its library ID, upstream circuit `agent_id`, interface fingerprint, `pin_map` and `transitive` flag. The map pairs each local Pin’s persistent component `agent_id` with its upstream Pin’s `agent_id` one to one. Slew rebuilds the local numeric IDs on open. The main circuit stays local. Legacy `.circ` export refuses to write a project that would lose Frame annotations, library metadata or visibility.
 
 ## Portable bundles
 

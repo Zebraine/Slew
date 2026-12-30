@@ -22,6 +22,14 @@ To try a clock, open [`examples/cli/counter.lrs`](../examples/cli/counter.lrs) v
 - On macOS, substitute `Cmd` for `Ctrl` in these shortcuts.
 - Open **File → Settings** to configure language (English or Simplified Chinese), tick frequency, theme, interface density, editor defaults, shortcuts, autosave and crash recovery.
 
+## Frame annotations
+
+Choose **Components → Built-in → Base → Frame** to mark a region behind the wiring and components. Click to place the current template at its top-left corner (initially 200 × 140), or drag between opposite corners in either direction. Placement and resizing snap to the 10-unit grid. A Frame has no ports and cannot rotate.
+
+With **Select** (`V`), click the border or title badge to select the Frame. Drag a corner handle to resize it around the opposite corner. Components and wires take priority where they cross the border. The interior stays hollow for picking, even with a solid fill. A marquee drawn entirely inside selects the contents. Cross the border or badge to include the Frame.
+
+In the Inspector, set **Width** and **Height** from 20 to 10,000, edit **Label** and the font for the top-left badge, and choose **Color** with optional transparency. A blank label hides the badge. **Fill opacity** ranges from 0% (outline only) to 100% of the chosen color’s opacity and defaults to 16%. The Inspector rounds to whole percentages. Save as [native `.lrs` v3](formats.md#native-projects) to keep the annotation.
+
 ## Dialogs and Settings
 
 Each dialog has a title and a **×** (Close) button above a single horizontal rule. Scroll inside the pane you are using. When a dialog has final actions, they stay at the bottom right while the content scrolls. Use **Tab** and **Shift+Tab** to move focus. For destructive confirmations, click the action or focus it and press **Space**. Pressing **Enter** alone cannot confirm replacement or deletion.
