@@ -1122,7 +1122,7 @@ Scoped `netlist()` starts at the incident logical nets and accepts 0–4 additio
 
 Use `project.check(circuit=..., detail=..., scope=...)` to get a `CheckResult` with the effective `scope`, `ok`, `summary`, `tri_state_summary` and `diagnostics`. The default `CheckScope` is `"definition"`. It checks the selected definition or all definitions independently. Patch and plan inspections use that default. Choose `"hierarchy"` to follow instances from the selected circuit or main. Net findings appear once per reachable definition. Each feedback witness identifies the actual instances involved.
 
-Use `project.plan(op, after=prefix, inspect=["check", "metrics"])` for a disposable candidate's `CheckResult` and `MetricsResult`. Select either inspection independently. Both plans and patches use default metrics on the normalized candidate. Extraction and partition proposals precede routing. To inspect completed routes, replay the prefix and resolved operation with `project.patch(..., dry_run=True, inspect=["check", "metrics"])`.
+Use `project.plan(op, after=prefix, inspect=["check", "metrics"])` for a disposable candidate's `CheckResult` and `MetricsResult`. Select either inspection independently. Both plans and patches use default metrics on the normalized candidate unless you supply `metrics_options`. Extraction and partition proposals precede routing. To inspect completed routes, replay the prefix and resolved operation with `project.patch(..., dry_run=True, inspect=["check", "metrics"])`.
 
 `CheckDetail` accepts `"ports"`, `"cycles"` or `"all"`. Omit it for compact results. Use `bit_indices` for affected local bits and `widths` for conflicting declarations. On `width_mismatch`, read `skipped_checks`. Physical pull conflicts still produce `opposing_pulls`. Port detail adds `endpoints` with positions, IDs, labels, declared widths and routing names. Mismatched and widthless nets use physical `pulls` without bit numbers. Other findings group driver, pull and sink evidence by logical bit in `aliases`.
 
@@ -1229,7 +1229,25 @@ Each `CycleWitness` includes a closed path of `CycleHop` records. Both `CycleEnd
 
 `project.metrics()` defaults to `nets="all", sort="wire_length"`. Check the returned `query` before comparing reports. Each sheet's `nets` includes isolated contacts and sorts by descending length, descending span and ascending net ID. Use `sort="span"` to prioritize span or `nets="top10"` to restrict the selection to ten. `top_longest_nets` always summarizes the first ten of the ranking. Each net has `crossing_indices` into the complete sheet's crossing points.
 
-For a bounded page, set `net_limit` from 1 through 4096. Continue with one circuit, its `next_cursor` and the same ranking and label mode. The limit may change and defaults to 4096 on continuation. Keep the project revision fixed. For a given circuit, totals, layout findings and the summary repeat on each page.
+Use the same `MetricsOptions` for `plan`, `patch` or `edit` with `"metrics"` in `inspect`. Pass the options to `metrics()` as keyword arguments after committing. A circuit selector resolves against the candidate, so it can refer to a definition added in the same batch.
+
+```python
+from slew import MetricsOptions
+
+options: MetricsOptions = {
+    "circuit": 1, "quality": True, "sort": "detour_ratio", "net_limit": 10,
+    "labels": "measured", "text_scope": "static",
+}
+plan = project.plan(op, inspect=["metrics"], metrics_options=options)
+preview = project.patch([op], dry_run=True, inspect=["metrics"], metrics_options=options)
+print(preview["metrics"]["totals"])
+for net in preview["metrics"]["circuits"][0]["nets"]:
+    print(net["id"], net.get("detour_ratio"), net.get("detour_ineligible_reason"))
+```
+
+With `quality=True`, each sheet and `totals` report `bends`, `backtracks`, `forward_backtracks`, `non_normal_departures`, `eligible_pairs`, `high_detour_pairs`, `max_detour_ratio` and `max_length_over_span` before ranking limits. Review each sheet's `quality_samples` for port, wire and coordinate evidence. Sort by any of the four turn or departure counts, `detour_ratio` or `length_over_span` to enable quality automatically. The two ratios divide `wire_length` by `endpoint_span` and `span` respectively. Only wired, tunnel-free pairs with two distinct terminal positions have an endpoint span. A detour ratio of 2 or more counts as high. See the [measurement definitions](cli.md#inspect-layout).
+
+For a bounded page, set `net_limit` from 1 through 4096. Continue with one circuit, its `next_cursor` and the same ranking, quality, label mode and text scope. The limit may change and defaults to 4096 on continuation. Keep the project revision fixed. For a given circuit, totals, layout findings and the summary repeat on each page.
 
 ```python
 page = project.metrics(1, net_limit=50)["circuits"][0]
@@ -1240,7 +1258,7 @@ while "next_cursor" in page:
 assert len(ranked) == page["nets_total"]
 ```
 
-Omit `labels` to skip collision analysis. Choose `labels="estimated"` for reproducible core estimates across machines or `labels="measured"` for shaped world-space ink at scale 1.0. The latter depends on host fonts. Check the report's `resolved_fonts` and use the same font versions when comparing results. Both modes exclude simulation values.
+Omit `labels` or set `labels="none"` to skip collision analysis. Choose `labels="estimated"` for reproducible core estimates across machines or `labels="measured"` for shaped world-space ink at scale 1.0. The latter depends on host fonts. Check the report's `resolved_fonts` and use the same font versions when comparing results. Both modes exclude simulation values.
 
 ```python
 layout = project.metrics(1, labels="measured")["circuits"][0]["layout"]
@@ -1253,7 +1271,9 @@ for hit in layout.get("wire_label_collisions", []):
 print(layout.get("self_width_caption_collisions"), layout.get("unrelated_wire_label_collisions"))
 ```
 
-A hit on a net connected to the label owner has relation `"self_width_caption"` for its width or `"self_label"` for other text. All other hits are `"unrelated"`. The renderer rounds each ink box outward to integer world coordinates. A box may cover whitespace in a multiline annotation. See the [layout contract](cli.md#inspect-layout) for inclusion, clipping and comparison rules.
+With labels enabled, `totals` includes counts for `wire_label_collisions` and `label_overlaps`. The default `text_scope="document"` keeps the original document inventory. Use `text_scope="static"` for Splitter branch captions, Frame title badges, subcircuit pin text and static plugin text as well. Inspect `included`, `excluded` and `incomplete_kinds` in the label report. Measured static comparisons use clipped fractional scene bounds before rounding. The pass needs no PNG or simulation. For deterministic construction use estimates, then check the candidate with measured static text on a known font set.
+
+For a Splitter caption, only the owner's specific `port_index` (one plus `branch_index`) counts as `"self_branch_caption"`. Wires on a different branch net are `"unrelated"`, as are hits on unbound artwork text of multiport devices. For document labels, a hit on a net connected to the label owner has relation `"self_width_caption"` for its width or `"self_label"` for other text. All other hits are `"unrelated"`. The renderer rounds each ink box outward to integer world coordinates. A box may cover whitespace in a multiline annotation. See the [layout contract](cli.md#inspect-layout) for inclusion, clipping and comparison rules.
 
 ### Observe selected instances
 

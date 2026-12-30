@@ -1892,10 +1892,19 @@ with s.managed() as ctx, ctx.client.create("labels.lrs",id_seed="labels") as p:
     sheet.add("Pin",(400,200),label="B")
     prefix.reset_appearance(1)
     op=prefix.pop_plan()
+    options:s.MetricsOptions={"quality":True,"text_scope":"static","labels":"measured","sort":"bends","circuit":1}
+    detailed=p.plan(op,after=prefix,inspect=["metrics"],metrics_options=options)["metrics"]
+    dry=p.patch(prefix.ops+(op,),dry_run=True,inspect=["metrics"],metrics_options=options)
+    assert detailed==dry["metrics"]
+    with p.edit(dry_run=True,inspect=["metrics"],metrics_options=options) as batch:
+        batch.patch.reset_appearance(1)
+    assert batch.result["metrics"]["totals"]["bends"]==0
     candidate=p.plan(op,after=prefix,inspect=["metrics"])["metrics"]
     assert p.metrics()["totals"]["components"]==0
     result=p.patch(prefix.ops+(op,),inspect=["metrics"])
     assert candidate==result["metrics"]==p.metrics()
+    assert detailed==p.metrics(**options)
+    assert detailed["totals"]["label_overlaps"]==0
     assert candidate["query"]=={"nets":"all","sort":"wire_length"}
     first=p.metrics(1,net_limit=1,labels="measured",nets="top10",sort="span")["circuits"][0]
     assert first["layout"]["labels"]["items"][0]["bounds"]==geom["label_bounds"]
@@ -2916,6 +2925,12 @@ def layout(project:s.Project,client:s.Client)->None:
     geom:s.ComponentGeometry=client.geometry("Text",labels=mode)
     source:s.LabelSource=project.geometry(circuit=1,labels="estimated")["label_source"]
     metrics:s.MetricsResult=project.metrics(1,nets="all",sort="wire_length",labels=mode,net_limit=3)
+    options:s.MetricsOptions={"labels":"measured","quality":True,"text_scope":"static","sort":"detour_ratio"}
+    details=project.metrics(**options)
+    batch=project.edit(inspect=["metrics"],metrics_options=options)
+    measured=project.patch(batch.patch,dry_run=True,inspect=["metrics"],metrics_options=options)
+    if "quality_samples" in details["circuits"][0]:
+        sample:s.QualitySample=details["circuits"][0]["quality_samples"][0]
     query:s.MetricsQuery=metrics["query"]
     sort:s.NetSort=query["sort"]
     nets:s.NetSelection=query["nets"]
@@ -3133,6 +3148,9 @@ def bad_reason(fault:s.RuntimeFault)->int: return fault["reason"]
 def bad_path(fault:s.RuntimeFault)->str: return fault["path"][0]
 def bad_condition(run:s.SimRunResult)->None: print(run["matched_condition"])
 def bad_sort(p:s.Project)->None: p.metrics(sort="length")
+def bad_scope(p:s.Project)->None: p.metrics(text_scope="all")
+def bad_quality(p:s.Project)->None: p.metrics(quality="tidy")
+def bad_candidate(p:s.Project)->None: p.patch([],metrics_options={"quality":1})
 def bad_nets(p:s.Project)->None: p.metrics(nets="top")
 def bad_labels(p:s.Project)->None: p.metrics(labels="exact")
 def bad_geom(c:s.Client)->None: c.geometry("Pin",labels="ink")

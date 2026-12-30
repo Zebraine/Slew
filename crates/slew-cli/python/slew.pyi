@@ -323,7 +323,9 @@ class Project(AbstractContextManager[Project]):
         self,
         circuit: Selector | None = None,
         *,
-        labels: LabelMode | None = None,
+        labels: MetricsLabels | None = None,
+        quality: bool | None = None,
+        text_scope: TextScope | None = None,
         nets: NetSelection = "all",
         sort: NetSort = "wire_length",
         net_limit: int | None = None,
@@ -383,6 +385,7 @@ class Project(AbstractContextManager[Project]):
         *,
         guard: Guard | None = None,
         inspect: Sequence[Inspection] | None = None,
+        metrics_options: MetricsOptions | None = None,
         policy: AuthoringPolicy | RoutingPolicy | None = None,
     ) -> EditBatch:
         """Collect one atomic patch. Use 'with project.edit() as batch' and inspect batch.result afterward.
@@ -397,6 +400,7 @@ class Project(AbstractContextManager[Project]):
         after: PatchBuilder | Sequence[PatchOp] = (),
         guard: Guard | None = None,
         inspect: Sequence[Literal["diff", "check", "metrics", "netlist"]] | None = None,
+        metrics_options: MetricsOptions | None = None,
     ) -> PlanResult:
         """Review an operation after a disposable prefix. Check session_id and replay with guard.revision set to base_revision."""
 
@@ -407,6 +411,7 @@ class Project(AbstractContextManager[Project]):
         *,
         guard: Guard | None = None,
         inspect: Sequence[Inspection] | None = None,
+        metrics_options: MetricsOptions | None = None,
     ) -> PatchResult:
         """Preview or commit an atomic batch. Applied edits invalidate simulation."""
 
@@ -985,6 +990,7 @@ class EditBatch(AbstractContextManager[EditBatch]):
         *,
         guard: Guard | None = None,
         inspect: Sequence[Inspection] | None = None,
+        metrics_options: MetricsOptions | None = None,
         policy: AuthoringPolicy | RoutingPolicy | None = None,
     ) -> None:
         """Bind an unsent patch to project with optional revision guard and policy defaults."""
@@ -2438,11 +2444,19 @@ LabelMode: TypeAlias = Literal["estimated", "measured"]
 
 LabelSource: TypeAlias = Literal["core_estimate", "renderer_measured"]
 
-LabelKind: TypeAlias = Literal["label", "text", "internal", "pla_internal", "width_caption"]
+LabelKind: TypeAlias = Literal[
+    "label", "text", "internal", "pla_internal", "width_caption",
+    "frame_badge", "branch_caption", "interface_text", "plugin_text",
+]
+TextScope: TypeAlias = Literal["document", "static"]
+MetricsLabels: TypeAlias = Literal["none", "estimated", "measured"]
 
 NetSelection: TypeAlias = Literal["top10", "all"]
 
-NetSort: TypeAlias = Literal["span", "wire_length"]
+NetSort: TypeAlias = Literal[
+    "span", "wire_length", "bends", "backtracks", "forward_backtracks",
+    "non_normal_departures", "detour_ratio", "length_over_span",
+]
 
 PortRole: TypeAlias = Literal["input", "output", "bidirectional"]
 
@@ -3817,7 +3831,48 @@ class NetlistResult(TypedDict):
 
     circuits: list[CircuitNetlist]
 
-class NetMetric(TypedDict):
+class _QualityCounts(TypedDict, total=False):
+    """Physical turn and departure counts with quality enabled."""
+
+    bends: int
+    backtracks: int
+    forward_backtracks: int
+    non_normal_departures: int
+
+
+class _NetQuality(_QualityCounts, total=False):
+    """Ratios for reachable two-terminal peers and whole-net extent."""
+
+    endpoint_span: int | None
+    detour_ratio: float | None
+    detour_ineligible_reason: Literal[
+        "fanout", "unwired", "coincident_endpoints", "tunnel_island"
+    ] | None
+    length_over_span: float | None
+
+
+class QualitySample(TypedDict):
+    """A bounded sequence of wire IDs and world points explaining a finding."""
+
+    net_id: int
+    component_id: int | None
+    port_index: int | None
+    kind: Literal["bend", "backtrack", "non_normal_departure"]
+    relation: Literal["right_angle", "peer_ahead", "behind_plane", "tangential", "backward"]
+    wire_ids: list[int]
+    points: list[list[int]]
+
+
+class _QualitySummary(_QualityCounts, total=False):
+    """Complete routing measurements before pagination."""
+
+    eligible_pairs: int
+    high_detour_pairs: int
+    max_detour_ratio: float | None
+    max_length_over_span: float | None
+
+
+class NetMetric(_NetQuality):
     """Physical net costs in world units. Fanout excludes tunnels."""
 
     id: int
@@ -3897,7 +3952,17 @@ class CrossingPoint(TypedDict):
     wire_ids: list[int]
     legs: list[CrossingLeg]
 
-class LabelItem(TypedDict):
+class _StaticLabel(TypedDict, total=False):
+    """World-space scene metadata and the exact Splitter branch when applicable."""
+
+    branch_index: int
+    port_index: int
+    anchor: list[float]
+    ink_bounds: list[list[float]]
+    badge_bounds: list[list[float]]
+
+
+class LabelItem(_StaticLabel):
     """One document label and its enclosing integer world bounds."""
 
     id: int
@@ -3918,7 +3983,14 @@ class _MeasuredFonts(TypedDict, total=False):
     scale: float
     resolved_fonts: list[str]
 
-class LabelReport(_LabelEvidence, _MeasuredFonts):
+class _StaticCoverage(TypedDict, total=False):
+    """Kinds whose geometry cannot be represented in the requested mode."""
+
+    text_scope: TextScope
+    incomplete_kinds: list[str]
+
+
+class LabelReport(_LabelEvidence, _MeasuredFonts, _StaticCoverage):
     """Document labels measured or estimated without runtime values."""
 
     host_font_dependent: bool
@@ -3937,7 +4009,7 @@ class WireLabelCollision(_LabelEvidence, _WireEnds):
     """Portion of a wire inside the owner's label box."""
 
     owner: LabelItem
-    relation: Literal["self_width_caption", "self_label", "unrelated"]
+    relation: Literal["self_width_caption", "self_branch_caption", "self_label", "unrelated"]
     wire_id: int
     net_id: int
 
@@ -3946,6 +4018,7 @@ class _LayoutDiagnosticsDetails(TypedDict, total=False):
 
     label_overlaps: list[LabelOverlap]
     wire_label_collisions: list[WireLabelCollision]
+    self_branch_caption_collisions: int
     self_width_caption_collisions: int
     unrelated_wire_label_collisions: int
     labels: LabelReport
@@ -3960,9 +4033,10 @@ class LayoutDiagnostics(_LayoutDiagnosticsDetails):
     unconnected_ports: list[UnconnectedPort]
     crossing_points: list[CrossingPoint]
 
-class _CircuitMetricsDetails(TypedDict, total=False):
+class _CircuitMetricsDetails(_QualitySummary, total=False):
     """Continuation token omitted on the last page."""
 
+    quality_samples: list[QualitySample]
     next_cursor: str
 
 class CircuitMetrics(_Definition, _Geometry, _CircuitMetricsDetails):
@@ -3976,7 +4050,14 @@ class CircuitMetrics(_Definition, _Geometry, _CircuitMetricsDetails):
     top_longest_nets: list[LongestNetMetric]
     layout: LayoutDiagnostics
 
-class MetricsTotals(_Geometry):
+class _LabelTotals(TypedDict, total=False):
+    """Intersection counts across the selected sheets when labels are enabled."""
+
+    wire_label_collisions: int
+    label_overlaps: int
+
+
+class MetricsTotals(_Geometry, _QualitySummary, _LabelTotals):
     """Counts summed once per selected definition, regardless of instance count."""
 
     circuits: int
@@ -3989,9 +4070,19 @@ class MetricsTotals(_Geometry):
 class _MetricsOptions(TypedDict, total=False):
     """Label analysis and per-sheet pagination when selected."""
 
-    labels: LabelMode
+    labels: MetricsLabels
+    quality: bool
+    text_scope: TextScope
     net_limit: int
     net_cursor: str
+
+class MetricsOptions(_MetricsOptions, total=False):
+    """Select a candidate circuit and control its metrics in a plan, patch or edit."""
+
+    circuit: Selector
+    nets: NetSelection
+    sort: NetSort
+
 
 class MetricsQuery(_MetricsOptions):
     """Effective selection and ranking, including protocol defaults."""
