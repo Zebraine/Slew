@@ -44,6 +44,8 @@ Slew 是用 Rust 独立实现的数字逻辑电路编辑器与仿真器，采用
 
 前往 [Releases](https://github.com/Zebraine/slew/releases) 下载 Linux x86-64（提供通用 `.tar.gz` 与面向 Ubuntu 24.04+ / Debian 13+ 的 `.deb`）、Windows x86-64 或 macOS Apple Silicon 产物及 `.sha256` 校验文件。核对校验和后，Debian/Ubuntu 用户可直接执行 `sudo apt install ./slew_*_amd64.deb` 安装（自带桌面图标、`.lrs` 关联及 `/usr/share/slew/` 示例）；或完整解压便携压缩包后运行 `./slew`（macOS 为 `Slew.app`，Windows 为 `slew.exe`）与 `./slew-cli`。
 
+发行包已包含全部七个官方插件。从源码运行依赖插件的示例前，请先按[从源码构建](#从源码构建)中的步骤同步插件。
+
 ### CLI 与 Python 脚本
 
 以下命令假定 `slew-cli` 已在 PATH 中。在解压目录中运行时，Linux 和 macOS 请使用 `./slew-cli`，Windows 请使用 `.\slew-cli.exe`。
@@ -88,8 +90,11 @@ slew-cli run examples/cli/lumenOS/verify_lumenos.py -- --jobs 4
 ```bash
 cargo fetch --locked
 cargo build --release --locked --offline -p slew-cli
+target/release/slew-cli library sync --lockfile plugins.lock.json
 cargo run -p slew --release --locked --offline -- examples/course/redirect-pipeline.lrs
 ```
+
+同步命令会从 [Zebraine/slew-plugins](https://github.com/Zebraine/slew-plugins) 下载缺失或有变动的模块，并按 `plugins.lock.json` 校验。请将生成的 `plugins/` 目录与 `examples/` 保持在同一层级。添加 `--verify-only` 可离线校验本地文件。
 
 <details>
 <summary>各平台编译桌面 GUI 所需系统依赖</summary>

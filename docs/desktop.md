@@ -32,6 +32,8 @@ Choose **File → Settings**. The category list and settings cards scroll indepe
 
 The left explorer separates circuits and components across its two tabs: **Project** lists **Project Circuits** and imported circuit **Libraries** (hiding transitive helpers), while **Components** lists **Built-in** tools and loaded Wasm **Plugins**. Use `Ctrl+F` to search across all groups. To publish a circuit, open its layout, choose **Select** and clear the selection. In the Inspector, toggle **Public** (available to other projects) or **Private** (usable within this project). Save the project as `.lrs`.
 
+Release packages include the official plugins. Before opening plugin examples from a source checkout, run `cargo run -p slew-cli -- library sync --lockfile plugins.lock.json` at the repository root. The [sync command](cli.md#sync-an-official-release) places verified modules in `plugins/` so the examples can resolve their saved paths.
+
 ### Browse & Install
 
 1. Choose **Project → Manage Libraries…** or the **+** beside **Libraries** (on **Project**) or **Plugins** (on **Components**). Select **Browse libraries**. Badges identify project neighbors, the user store, configured directories and bundled libraries.

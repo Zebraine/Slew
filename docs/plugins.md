@@ -6,7 +6,18 @@ Slew extends its component catalogue with standalone WebAssembly modules built a
 
 - The desktop, CLI and checkers use **Wasmtime** exclusively. Build modules with `slew-plugin-sdk`, whose `export_plugin!` macro exports `slew_abi5`, `slew_buffer`, `slew_call` and the selected `slew_` extensions. Verify modules with `slew-plugin-check MODULE.wasm`.
 - The host validates every module before compilation and forbids WASI and host imports. It never executes Java or inspects JAR files.
-- The seven bundled modules under `plugins/` use version `1.0.0` and the manifest IDs `org.slew.course`, `org.slew.ttl`, `org.slew.ttl-combinational`, `org.slew.ttl-sequential`, `org.slew.input`, `org.slew.display` and `org.slew.lumen-io`.
+
+## Official plugins
+
+The seven official modules use version `1.0.0` and the manifest IDs `org.slew.course`, `org.slew.ttl`, `org.slew.ttl-combinational`, `org.slew.ttl-sequential`, `org.slew.input`, `org.slew.display` and `org.slew.lumen-io`.
+
+[Zebraine/slew-plugins](https://github.com/Zebraine/slew-plugins) maintains the guest sources, builds and module-specific checkers. Slew release packages include all seven verified modules. To use the examples in a source checkout, sync the plugins from the repository root.
+
+```sh
+cargo run -p slew-cli -- library sync --lockfile plugins.lock.json
+```
+
+The [sync command](cli.md#sync-an-official-release) downloads the pinned release assets into `plugins/<name>/<name>.wasm` and reuses matching files. Git ignores this directory. Add `--verify-only` to check every module offline without downloading or changing files.
 
 ## Implementing Stable simulation
 
@@ -47,7 +58,7 @@ Choose sources you trust. The manifest supplies the expected hash, so a compromi
 
 ## Lumen I/O peripherals
 
-Load [`plugins/lumen-io/lumen-io.wasm`](../plugins/lumen-io/lumen-io.wasm) for the five peripherals used by [LumenOS 1.0](../examples/cli/lumenOS/README.md). All devices sample on rising clock edges and use active-high reset:
+Load `plugins/lumen-io/lumen-io.wasm` from the [official plugins](#official-plugins) for the five peripherals used by [LumenOS 1.0](../examples/cli/lumenOS/README.md). All devices sample on rising clock edges and use active-high reset:
 
 - **ANSI TTY**: 80×25 character display in 16 colors.
 - **Ext Keyboard**: focus with Poke to send ASCII text, navigation keys and Ctrl+letter codes into its 255-byte FIFO (`Shift+Escape` releases focus). The `keys_hex` action accepts raw hex bytes such as `6c756d656e0a`.

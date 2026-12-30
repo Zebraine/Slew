@@ -11,11 +11,14 @@ Use Rust 1.101.0 from `rust-toolchain.toml` and the Rune revision locked in `Car
 - Linux builds need a C toolchain, pkg-config and ALSA development headers. Rune loads Wayland, X11/XCB, xkbcommon, Fontconfig and Vulkan at runtime. Install the Noto fonts and a Vulkan driver even for headless tests. CI uses Mesa's Lavapipe software driver from `mesa-vulkan-drivers`.
 - Windows x64 uses MSVC and the Windows SDK. macOS uses Xcode and its standard SDK. Neither build requires a separate shader compiler step (`fxc.exe` on Windows or `MetalToolchain` on macOS).
 
+Before running real-example tests, benchmarks, G16 checks or packaging, sync the seven official modules from the repository root. The first sync downloads the assets pinned in `plugins.lock.json` over HTTPS. Repeat it when the lock changes. Matching files are reused.
+
 Run these checks for Rust changes from the workspace root. Use a disposable profile for desktop tests. `SLEW_NO_TEST_IMAGES=1` suppresses diagnostic PNGs while retaining pixel comparisons. The memoization pass rebuilds cached Rune subtrees to detect stale results.
 
 ```sh
 cargo fmt --all -- --check
 cargo fetch --locked
+cargo run -p slew-cli -- library sync --lockfile plugins.lock.json
 cargo check --workspace --all-targets --all-features --locked --offline
 cargo clippy --workspace --all-targets --all-features --locked --offline -- -D warnings
 export SLEW_NO_TEST_IMAGES=1
@@ -82,7 +85,7 @@ ruff check crates/slew-cli/python
 pyright --pythonversion 3.10 crates/slew-cli/python/slew.py crates/slew-cli/python/slew.pyi
 ```
 
-Plugin changes also require building the actual Wasm modules and running both the generic ABI checker and each plugin's dedicated checker; see [ci.yml](.github/workflows/ci.yml) for the full command list. UI changes require real-window verification, closing all test windows and background processes afterward.
+For plugin host or lockfile changes, run the [ABI 5 checks](#abi-5-plugins-and-private-module-cache) used by [CI](.github/workflows/ci.yml). UI changes require real-window verification, closing all test windows and background processes afterward.
 For documentation-only changes, verify formatting, links and consistency. Report only actually executed verification, and keep verification lean and targeted rather than over-testing.
 
 Existing ITA comparison cases and assertions are frozen. Slew keeps regression tests for legacy behavior that users rely on. Mark incidental reference behavior as historical evidence for later archival or removal. Verify new features against project specifications.
@@ -101,7 +104,7 @@ When document fields change, run both round-trip paths. Native save must reopen 
 
 For recovery changes, run `cargo test -p slew-app recovery --locked --offline` to check both formats and lock handoff. An active lock must exclude other writers, and after release the next window must take over immediately even if a child process inherited a copy of the file descriptor. Run full desktop tests both with default parallelism and with `-- --test-threads=1`, checking restored contents, dirty state, target format and recent files.
 
-Examples must be generated through the project codec—never hand-edited binaries. Inspect document fields with `slew-cli inspect file FILE.lrs`. After building a standalone release `slew-cli`, run `python3 examples/cli/build_showcase.py` and `cargo test -p slew-file showcase --locked --offline`. The script opens native examples, explicitly exports and reopens legacy copies in a temporary directory, and checks probe values and full bytes after converting back to native format. After packaging, run `python3 .github/scripts/test_package.py <archive-path>` to verify examples and plugins with the packaged CLI.
+Examples must be generated through the project codec—never hand-edited binaries. Inspect document fields with `slew-cli inspect file FILE.lrs`. After building a standalone release `slew-cli`, run `python3 examples/cli/build_showcase.py` and `cargo test -p slew-file showcase --locked --offline`. The script opens native examples, explicitly exports and reopens legacy copies in a temporary directory, and checks probe values and full bytes after converting back to native format. After packaging, run `python3 .github/scripts/test_package.py --plugins-lock plugins.lock.json <archive-path>` to verify examples and plugins with the packaged CLI.
 
 Build the G16 tool with `cargo build -p slew-examples --release --locked --offline`. After editing assembly sources, update images with `target/release/cpu-tool assemble PROGRAM.asm PROGRAM.hex`, then regenerate and verify both projects:
 
@@ -135,15 +138,20 @@ Use `--cli-cpus` for the transport threads, `--worker-cpus` to assign one logica
 
 ### ABI 5 Plugins and Private Module Cache
 
-Desktop, CLI, checkers and benchmarks all use Wasmtime 36.0.20 and ABI 5 under [ADR 0014](docs/adr/0014-single-stable-engine-and-abi5.md). The SDK macro `export_plugin!(handler, …)` exports `slew_abi5`. `Describe` returns a manifest containing `abi: ABI_VERSION`, `id`, `version`, `name` and `tools`. Each tool configuration must return a valid `StableContract`. Use `StableOutputs` for drives and graphics, `StableTransition` for next state and `Evaluate` for resets and actions.
+Desktop, CLI, checkers and benchmarks all use the Wasmtime version pinned in `Cargo.lock` and ABI 5 under [ADR 0014](docs/adr/0014-single-stable-engine-and-abi5.md). The SDK macro `export_plugin!(handler, …)` exports `slew_abi5`. `Describe` returns a manifest containing `abi: ABI_VERSION`, `id`, `version`, `name` and `tools`. Each tool configuration must return a valid `StableContract`. Use `StableOutputs` for drives and graphics, `StableTransition` for next state and `Evaluate` for resets and actions.
 
-When updating bundled modules, rebuild all seven modules with the CI command, verify committed bytes, run `slew-plugin-check MODULE` and each dedicated checker, then run G16 checks. Set this variable in the same shell before building Wasm so panic paths do not embed host Cargo directories.
+[Zebraine/slew-plugins](https://github.com/Zebraine/slew-plugins) owns the official guest sources, reproducible Wasm builds, translations and dedicated checkers, including the Lumen I/O device checks. Slew owns the host, ABI, SDK and [reviewed release lock](plugins.lock.json). See [ADR 0025](docs/adr/0025-external-plugin-repositories-and-split.md) for the release and verification contract and [ADR 0010](docs/adr/0010-plugin-wall-clock-and-audio.md) for the optional `wall_clock` and `audio` extensions.
+
+Review lock updates separately. After syncing, verify the seven local modules offline, run the generic checker on each one and check the G16 programs.
 
 ```sh
-export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+cargo run --locked --offline -p slew-cli -- library sync --lockfile plugins.lock.json --verify-only
+cargo build --locked --offline -p slew-plugin --bin slew-plugin-check
+for module in plugins/*/*.wasm; do
+  target/debug/slew-plugin-check "$module"
+done
+cargo run --release --locked --offline -p slew-examples --bin cpu-tool -- check examples/game
 ```
-
-For [Lumen I/O](plugins/lumen-io/), run `cargo run -p slew-lumen-io-plugin --features host-check --bin lumen-io-plugin-check --locked --offline -- plugins/lumen-io/lumen-io.wasm`. The checker drives the five MMIO devices in Stable simulation, including a full framebuffer and off-screen word table to exercise the JSON fuel budget. It also checks explicit UTC synchronization and ordered audio delivery. The [time and audio decision](docs/adr/0010-plugin-wall-clock-and-audio.md) describes the optional `wall_clock` and `audio` extensions.
 
 The host validates every module with `wasmparser` before compilation and forbids host imports. Each instance is capped at 16 MiB linear memory. CLI reserves 16 MiB plus guard pages per instance; desktop uses Wasmtime's default virtual address reservation. Both hosts independently cap memory/table growth and enforce 10,000,000 fuel units per request. The Cranelift compilation pool uses up to 6 threads. Desktop and CLI each keep up to 16 compiled modules in RAM within a 64 MiB budget, while still reading files and validating definitions by project path on every open.
 
@@ -190,11 +198,12 @@ git diff --cached --stat
 
 - Required Rust sources, Cargo/toolchain files, `LICENSE` and Git/build configuration.
 - The embedded Python SDK and stub at `crates/slew-cli/python/slew.py` and `crates/slew-cli/python/slew.pyi`. Keep exported copies and generated workspaces local.
-- Build-required locale files under `crates/slew-editor/locales/` and bundled plugin `locales/`.
+- Build-required locale files under `crates/slew-editor/locales/`.
 - Root `README.md`, `README.zh-CN.md`, `CONTRIBUTING.md`, `AGENTS.md`, `assets/logo.svg` and README screenshots in `assets/`.
 - The English guides under `docs/` (`README.md`, `desktop.md`, `cli.md`, `python-sdk.md`, `plugins.md`, `formats.md`, `roadmap.md`), plus `docs/adr/*.md` and `docs/architecture/*.md`. Other files in `docs/` stay local.
 - Explicitly whitelisted comparison records and scripts in `apps/slew-bench/comparisons/`.
-- `examples/{course,game,cli}/*.lrs`, `examples/course/circ/*.circ`, `examples/game/*.{asm,hex}`, `examples/cli/{README.md,build_showcase.py,showcase_sdk.py}` and bundled `plugins/*/*.wasm`.
+- `examples/{course,game,cli}/*.lrs`, `examples/course/circ/*.circ`, `examples/game/*.{asm,hex}`, `examples/cli/{README.md,build_showcase.py,showcase_sdk.py}`.
+- The reviewed root `plugins.lock.json`. Synced Wasm files under `plugins/` stay ignored and untracked.
 - The [tunnel-free pipeline](examples/cli/pipeline-interrupt/README.md) in `examples/cli/pipeline-interrupt/` includes `README.md`, `build_pipeline_interrupt.py` and `pipeline-interrupt.lrs`. Rebuild and compare it to the course project with `python3 examples/cli/pipeline-interrupt/build_pipeline_interrupt.py --verify`.
 - The LumenOS showcase in `examples/cli/lumenOS/` includes `README.md`, `build_lumen_soc.py`, `verify_lumenos.py`, `lumen_soc.lrs`, `lumenos.hex` and `bringup.hex`.
 
@@ -205,11 +214,11 @@ Update the whitelist whenever adding required tracked files; never use `git add 
 
 Complete an audit on the release candidate commit. Package twice independently from the same Linux binaries and seven verified Wasm modules, compare archive SHA-256 digests, and validate the extracted CLI, desktop binary, project conversion and recovery. Keep archives, verification logs and draft release notes locally in `experiments/`. Actual publishing requires explicit confirmation after candidate sign-off.
 
-Build `slew` and `slew-cli` separately with `--profile dist --target <target>` for fat LTO and pass `--profile dist` to `package.py`. Without that option the packager uses local `--release` builds. Keep Wasm modules and `slew-plugin-check` on `--release`.
+Build `slew` and `slew-cli` separately with `--profile dist --target <target>` for fat LTO and pass `--profile dist` to `package.py`. Without that option the packager uses local `--release` builds. Use the synced modules and pass `--plugins-lock plugins.lock.json` to both `package.py` and `test_package.py` on every platform. Build the native `slew-plugin-check` with `--release`.
 
 1. Bump the workspace version, push `release/vX.Y.Z`, and confirm CI builds pass.
 2. Create and push annotated tag `vX.Y.Z` on the exact verified commit, matching the workspace version.
 3. Tag builds publish the Release automatically with short notes, platform archives and SHA-256 checksums.
 
-The release pipeline is defined in [release.yml](.github/workflows/release.yml). Supported targets are Linux/Windows x86-64 and macOS Apple Silicon (Intel macOS was provided only for `v0.1.0` and dropped from `v0.2.0` onward). Linux x86-64 builds emit both a portable `.tar.gz` and a reproducible `amd64` `.deb` package (Ubuntu 24.04+ / Debian 13+, `glibc 2.39+`). Each platform builds desktop and CLI separately. Before starting GUI checks, the packager checks `--print-plugin-runtime` against `{"abi":5,"private_disk_cache":true}` on Linux and expects `false` for the cache flag on other targets. It records the result in `desktop-runtime.json` in the archive. Each platform packages identical artifacts twice and compares SHA-256 digests, pinning tar/gzip/ZIP/ar timestamps, verifying all seven ABI 5 modules with their checkers, and replaying examples through the packaged CLI.
+The release pipeline is defined in [release.yml](.github/workflows/release.yml). Supported targets are Linux/Windows x86-64 and macOS Apple Silicon (Intel macOS was provided only for `v0.1.0` and dropped from `v0.2.0` onward). Linux x86-64 builds emit both a portable `.tar.gz` and a reproducible `amd64` `.deb` package (Ubuntu 24.04+ / Debian 13+, `glibc 2.39+`). Each platform builds desktop and CLI separately. Before starting GUI checks, the packager checks `--print-plugin-runtime` against `{"abi":5,"private_disk_cache":true}` on Linux and expects `false` for the cache flag on other targets. It records the result in `desktop-runtime.json` in the archive. Each platform packages identical artifacts twice and compares SHA-256 digests, pinning tar/gzip/ZIP/ar timestamps, verifying all seven ABI 5 modules against the lock and with `slew-plugin-check`, and replaying examples through the packaged CLI.
 Ordinary branch builds never publish a Release; never force-overwrite existing tags or release assets, and commit fixes on the release branch first.

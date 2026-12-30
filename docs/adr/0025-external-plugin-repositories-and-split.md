@@ -2,9 +2,10 @@
 
 ## Status
 
-Accepted. Extends [ADR 0014](0014-single-stable-engine-and-abi5.md) and
-[ADR 0022](0022-unified-libraries-and-portable-bundles.md). The split takes
-effect when the first external release and its verified lockfile are available.
+Accepted, implemented. Extends [ADR 0014](0014-single-stable-engine-and-abi5.md) and
+[ADR 0022](0022-unified-libraries-and-portable-bundles.md). The first
+[official lock](../../plugins.lock.json) pins all seven modules to
+[v1.0.0](https://github.com/Zebraine/slew-plugins/releases/tag/v1.0.0).
 
 ## Context
 
@@ -27,9 +28,9 @@ or exact published crate version. Keep ABI 5 and the existing resource limits.
 course component library. Like third-party repositories, it builds deterministic
 Wasm with a locked toolchain and dependencies, runs `host-check` against the
 pinned host, and publishes the verified modules and `slew-plugins.json` as
-release assets. Keep the current guest sources and binaries in Slew through
-P3. Remove them in P4 after publishing and verifying the external release.
-Preserve all seven installed paths and saved definitions across the cutover.
+release assets. Slew retained guest sources and binaries through P3 and removed
+them in P4 after verifying the external release. The seven installed paths
+and saved definitions are unchanged.
 
 ### Repository references
 

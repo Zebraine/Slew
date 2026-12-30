@@ -44,6 +44,8 @@ The Rune desktop workbench in Gruvbox Light and Nord Dark themes:
 
 Grab the archive and `.sha256` checksum for Linux x86-64 (`.tar.gz` or `.deb` for Ubuntu 24.04+ / Debian 13+), Windows x86-64 or macOS Apple Silicon from [Releases](https://github.com/Zebraine/slew/releases). Verify the checksum, then either install the `.deb` with `sudo apt install ./slew_*_amd64.deb` (installs `slew`, `slew-cli`, desktop launcher and examples under `/usr/share/slew/`) or extract the entire portable archive before running `./slew` (or `Slew.app` / `slew.exe`) and `./slew-cli`.
 
+Release packages include all seven official plugins. For a source checkout, [sync the plugins](#build-from-source) before running examples that use them.
+
 ### CLI & Python
 
 These commands assume `slew-cli` is on your PATH. In the extracted archive use `./slew-cli` on Linux or macOS and `.\slew-cli.exe` on Windows.
@@ -86,8 +88,11 @@ Use **Rust 1.101.0** from `rust-toolchain.toml`. The workspace pins `anomalyco/r
 ```bash
 cargo fetch --locked
 cargo build --release --locked --offline -p slew-cli
+target/release/slew-cli library sync --lockfile plugins.lock.json
 cargo run -p slew --release --locked --offline -- examples/course/redirect-pipeline.lrs
 ```
+
+The sync command downloads missing or changed modules from [Zebraine/slew-plugins](https://github.com/Zebraine/slew-plugins) and verifies them against `plugins.lock.json`. Keep the resulting `plugins/` directory beside `examples/`. Add `--verify-only` to check the local files offline.
 
 <details>
 <summary>Platform GUI build dependencies</summary>

@@ -21,6 +21,8 @@ The ten command groups share the same [host options](#host-options).
 | `convert` | Write a separate native `.lrs` or supported `.circ` copy. XML export refuses to discard library metadata or visibility. |
 | `config` | List desktop settings, read preferences or preview and apply edits to a configuration file. |
 
+Release packages include the official modules. In a source checkout, run `slew-cli library sync --lockfile plugins.lock.json` from the repository root before using the plugin examples. See [Sync an official release](#sync-an-official-release) for offline verification.
+
 From the repository or package root, try a counter, then build an inverter in a new workspace.
 
 ```sh
