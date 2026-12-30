@@ -680,6 +680,11 @@ pub(super) fn number(
         n.value = *value;
     }
     let input = edit_field(s, t, slot, Edit::Number(slot, n), n.format());
+    let input = if let Some(unit) = n.unit {
+        row().center_y().gap(3.).child(input).child(label(t, unit))
+    } else {
+        input
+    };
     if n.min >= n.max || (!n.hex && n.max.saturating_sub(n.min) > 255) {
         return input;
     }

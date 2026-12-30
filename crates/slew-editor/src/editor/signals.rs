@@ -19,6 +19,7 @@ pub struct HoverIndex {
     extent: RectF,
     ports: Vec<(Point, Id, usize)>,
     bodies: Vec<(RectF, Id)>,
+    frames: Vec<usize>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -52,7 +53,12 @@ impl HoverIndex {
             self.last = None;
             self.ports.clear();
             self.bodies.clear();
-            for c in &session.circuit.components {
+            self.frames.clear();
+            for (i, c) in session.circuit.components.iter().enumerate() {
+                if c.kind == Kind::Frame {
+                    self.frames.push(i);
+                    continue;
+                }
                 self.bodies.push((bounds::bounds(c), c.id));
                 self.ports
                     .extend(c.ports().into_iter().enumerate().map(|(i, p)| (p, c.id, i)));
@@ -72,7 +78,7 @@ impl HoverIndex {
             self.extent = extent;
             self.source = Some(key);
         }
-        if !self.extent.expand(tolerance).contains(world.to_point()) {
+        if self.frames.is_empty() && !self.extent.expand(tolerance).contains(world.to_point()) {
             return HoverHit::default();
         }
         let distance = |p| (bounds::pos(p).to_vec() - world).length_sq();
@@ -99,6 +105,16 @@ impl HoverIndex {
                     && bounds::wire_distance(**w, world) <= tolerance
             })
             .copied();
+        let body = if body.is_none() && wire.is_none() && port.is_none() {
+            self.frames.iter().rev().find_map(|&i| {
+                let c = &session.circuit.components[i];
+                editor
+                    .frame_hit(c, world.to_point(), tolerance)
+                    .then_some(c.id)
+            })
+        } else {
+            body
+        };
         let hit = HoverHit { port, body, wire };
         self.last = Some((world, tolerance, hit));
         hit

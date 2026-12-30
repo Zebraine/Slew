@@ -5,7 +5,7 @@ use crate::{
     input::{CanvasInput, EditKey},
     plugins::keyboard::Focus,
 };
-use slew_core::{Circuit, Component, GRID, Id, Kind, Point, plugin::api::presentation::Library};
+use slew_core::{Circuit, GRID, Id, Kind, Point, plugin::api::presentation::Library};
 
 pub(super) fn preferred_route_horizontal(
     c: &Circuit,
@@ -17,17 +17,18 @@ pub(super) fn preferred_route_horizontal(
 }
 
 impl<O: ProjectObserver> Editor<O> {
-    pub fn port_at(&self, world: Vec2F, tolerance: f32) -> Option<Point> {
+    fn nearest_port(&self, world: Vec2F, tolerance: f32) -> Option<(Id, Point)> {
+        let distance = |p: Point| (bounds::pos(p).to_vec() - world).length_sq();
         self.session
             .circuit
             .components
             .iter()
-            .flat_map(Component::ports)
-            .filter(|p| (Vec2F::new(p.x as f32, p.y as f32) - world).length() <= tolerance)
-            .min_by(|a, b| {
-                let dist = |p: &Point| (Vec2F::new(p.x as f32, p.y as f32) - world).length_sq();
-                dist(a).total_cmp(&dist(b))
-            })
+            .flat_map(|c| c.ports().into_iter().map(move |p| (c.id, p)))
+            .filter(|&(_, p)| distance(p) <= tolerance * tolerance)
+            .min_by(|a, b| distance(a.1).total_cmp(&distance(b.1)))
+    }
+    pub fn port_at(&self, world: Vec2F, tolerance: f32) -> Option<Point> {
+        self.nearest_port(world, tolerance).map(|(_, p)| p)
     }
     pub fn wire_at(&self, world: Vec2F, tolerance: f32) -> Option<Id> {
         self.session
@@ -39,18 +40,24 @@ impl<O: ProjectObserver> Editor<O> {
             .map(|w| w.id)
     }
     pub fn hit(&self, world: Vec2F, tolerance: f32) -> Option<Id> {
-        self.session
-            .circuit
-            .components
-            .iter()
-            .rev()
-            .find(|c| {
-                bounds::bounds(c)
-                    .expand(tolerance * 0.3)
-                    .contains(world.to_point())
+        let point = world.to_point();
+        let mut frame = None;
+        for c in self.session.circuit.components.iter().rev() {
+            if c.kind == Kind::Frame {
+                if frame.is_none() && self.frame_hit(c, point, tolerance) {
+                    frame = Some(c.id);
+                }
+            } else if bounds::bounds(c).expand(tolerance * 0.3).contains(point) {
+                return Some(c.id);
+            }
+        }
+        self.wire_at(world, tolerance).or_else(|| {
+            // A port halo can extend beyond its component body.
+            frame.map(|id| {
+                self.nearest_port(world, tolerance)
+                    .map_or(id, |(owner, _)| owner)
             })
-            .map(|c| c.id)
-            .or_else(|| self.wire_at(world, tolerance))
+        })
     }
     pub fn snap(&self, world: Vec2F, tolerance: f32) -> Point {
         self.port_at(world, tolerance)
@@ -197,9 +204,16 @@ impl<O: ProjectObserver> Editor<O> {
                 self.update_drag(canvas.world(pos), tolerance, canvas.modifiers.shift);
             }
             if canvas.drag_stopped {
+                if matches!(self.gesture, Some(Gesture::PlaceFrame { .. }))
+                    && let Some(pos) = pointer
+                {
+                    let world = canvas.world(pos);
+                    self.place(Point::snapped(world.x, world.y));
+                }
                 match self.gesture.take() {
                     Some(
                         Gesture::Move { before, .. }
+                        | Gesture::ResizeFrame { before, .. }
                         | Gesture::Endpoint { before, .. }
                         | Gesture::Slider { before, .. },
                     ) => self.record(before),
@@ -272,7 +286,11 @@ impl<O: ProjectObserver> Editor<O> {
             }
             return;
         }
-        if self.tool == Tool::Poke {
+        if self.tool == Tool::Place(Kind::Frame) {
+            self.gesture = Some(Gesture::PlaceFrame {
+                start: Point::snapped(world.x, world.y),
+            });
+        } else if self.tool == Tool::Poke {
             if let Some(id) = hit
                 && let Some(c) = self.session.circuit.component(id)
                 && c.kind == Kind::Slider
@@ -299,7 +317,13 @@ impl<O: ProjectObserver> Editor<O> {
             self.gesture = Some(Gesture::Wire { start, end: start });
         } else if self.tool == Tool::Select {
             self.wire_start = None;
-            if let Some((wire, fixed)) = selected_endpoint.filter(|_| !ctrl) {
+            if let Some((id, corner)) = self.frame_handle(hit, world, tolerance) {
+                self.gesture = Some(Gesture::ResizeFrame {
+                    id,
+                    corner,
+                    before: self.snapshot(),
+                });
+            } else if let Some((wire, fixed)) = selected_endpoint.filter(|_| !ctrl) {
                 self.gesture = Some(Gesture::Endpoint {
                     end: if wire.a == fixed { wire.b } else { wire.a },
                     before: self.snapshot(),
@@ -330,9 +354,27 @@ impl<O: ProjectObserver> Editor<O> {
         }
     }
     fn update_drag(&mut self, world: Vec2F, tolerance: f32, shift: bool) {
-        let snap = self.connection_point(world, tolerance);
+        let snap = match self.gesture {
+            None | Some(Gesture::PlaceFrame { .. }) => return,
+            Some(Gesture::Wire { .. } | Gesture::Endpoint { .. }) => {
+                self.connection_point(world, tolerance)
+            }
+            _ => Point::snapped(world.x, world.y),
+        };
         if let Some(gesture) = &mut self.gesture {
             match gesture {
+                Gesture::PlaceFrame { .. } => {}
+                Gesture::ResizeFrame { id, corner, .. } => {
+                    if let Some(c) = self
+                        .session
+                        .circuit
+                        .components
+                        .iter_mut()
+                        .find(|c| c.id == *id)
+                    {
+                        corner.resize(c, snap);
+                    }
+                }
                 Gesture::Slider { id, .. } => {
                     if let Some(c) = self
                         .session
@@ -350,7 +392,7 @@ impl<O: ProjectObserver> Editor<O> {
                     before,
                 } => {
                     // Only reroute when the snapped preview actually moves.
-                    let next = Point::snapped(world.x, world.y) - *start;
+                    let next = snap - *start;
                     if next != *delta {
                         *delta = next;
                         *self.session.circuit = before.circuit().clone();
@@ -369,14 +411,11 @@ impl<O: ProjectObserver> Editor<O> {
                     if *additive {
                         self.session.selection.extend(previous.iter().copied());
                     }
-                    self.session.selection.extend(
-                        self.session
-                            .circuit
-                            .components
-                            .iter()
-                            .filter(|c| rect.intersects(bounds::bounds(c)))
-                            .map(|c| c.id),
-                    );
+                    for c in &self.session.circuit.components {
+                        if self.marquee_hits(c, rect) {
+                            self.session.selection.insert(c.id);
+                        }
+                    }
                     self.session.selection.extend(
                         self.session
                             .circuit
@@ -486,6 +525,7 @@ impl<O: ProjectObserver> Editor<O> {
                     }
                 }
             }
+            Tool::Place(Kind::Frame) => self.place(Point::snapped(world.x, world.y)),
             Tool::Place(_) => self.place(snap),
             Tool::Wire => {
                 if !self.allow_edit() {

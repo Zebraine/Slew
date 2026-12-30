@@ -367,3 +367,93 @@ fn shrinking_a_property_only_truncates_data_on_release_and_undo_restores_it() {
     }
     w.close();
 }
+
+#[test]
+fn frame_canvas_gestures_and_inspector_edit_one_annotation() {
+    let p = Point::new;
+    let mut c = slew_core::Circuit::default();
+    let pin = c.add_component(Component::new(Kind::Pin, p(190, 160)));
+    let mut w = fixture("frame-gestures", &Project::single("Frames", c));
+    w.rt.state.view.camera = slew_editor::Camera {
+        zoom: 1.,
+        offset: slew_editor::Vec2F::ZERO,
+    };
+    w.act(A::Tool(Tool::Place(Kind::Frame)));
+    let screen = |w: &TestWindow, at| {
+        let s = &w.rt.state;
+        let point = s.view.screen(at);
+        (s.slot[0] + point.x, s.slot[1] + point.y)
+    };
+    let click = |w: &mut TestWindow, at| {
+        let (x, y) = screen(w, at);
+        w.click_at(x, y);
+    };
+    let drag = |w: &mut TestWindow, from, to| {
+        let (x, y) = screen(w, from);
+        let (u, v) = screen(w, to);
+        w.rt.pointer_move(x, y);
+        w.rt.pointer_down(x, y);
+        w.rt.pointer_move(u, v);
+        w.frame(None);
+        w.rt.pointer_up(u, v);
+        w.frame(None);
+    };
+    click(&mut w, p(101, 98));
+    let bounds = |w: &TestWindow| Form::target(&w.rt.state.m).unwrap().grid_bounds();
+    assert_eq!(bounds(&w), (p(100, 100), p(300, 240)));
+    w.act(A::Command(C::Undo));
+    assert_eq!(w.rt.state.m.editor.session.circuit.components.len(), 1);
+    w.act(A::Tool(Tool::Place(Kind::Frame)));
+    drag(&mut w, p(102, 98), p(334, 273));
+    let original = (p(100, 100), p(330, 270));
+    assert_eq!(bounds(&w), original);
+    let id = Form::target(&w.rt.state.m).unwrap().id;
+    for (from, to, expected) in [
+        (p(100, 100), p(82, 74), (p(80, 70), p(330, 270))),
+        (p(330, 270), p(345, 290), (p(100, 100), p(350, 290))),
+    ] {
+        let (x, y) = screen(&w, from);
+        w.rt.pointer_move(x, y);
+        w.frame(None);
+        assert_eq!(w.rt.cursor(), rune::Cursor::ResizeNwse);
+        drag(&mut w, from, to);
+        assert_eq!(bounds(&w), expected);
+        w.act(A::Command(C::Undo));
+        assert_eq!(bounds(&w), original);
+    }
+    click(&mut w, p(180, 160));
+    assert_eq!(Form::target(&w.rt.state.m).unwrap().id, pin);
+    drag(&mut w, p(140, 120), p(240, 195));
+    assert_eq!(w.rt.state.m.editor.session.selection, [pin].into());
+    click(&mut w, p(330, 200));
+    assert_eq!(Form::target(&w.rt.state.m).unwrap().id, id);
+    for (name, value) in [
+        ("Label", "Address"),
+        ("Width", "250"),
+        ("Height", "180"),
+        ("Fill opacity", "0"),
+    ] {
+        let key = format!("prop{}", slot(&w, name));
+        w.reveal("sidebar", &key);
+        w.replace(&key, value);
+        w.key(Key::Enter, Mods::NONE);
+    }
+    let f = Form::target(&w.rt.state.m).unwrap();
+    assert_eq!(f.label, "Address");
+    assert_eq!(
+        (f.frame.width, f.frame.height, f.frame.fill_alpha),
+        (250, 180, 0)
+    );
+    w.act(A::Command(C::Undo));
+    assert_eq!(Form::target(&w.rt.state.m).unwrap().frame.fill_alpha, 41);
+    let color = slot(&w, "Color");
+    w.reveal_and_click(&format!("color{color}"));
+    w.replace("hex", "EF6A24FF");
+    w.click("accept");
+    assert_eq!(Form::target(&w.rt.state.m).unwrap().color, [239, 106, 36]);
+    click(&mut w, p(230, 160));
+    assert!(w.rt.state.m.editor.session.selection.is_empty());
+    click(&mut w, p(112, 89));
+    assert_eq!(Form::target(&w.rt.state.m).unwrap().id, id);
+    w.close();
+}

@@ -188,10 +188,18 @@ impl EditSession {
 
     pub fn normalize_wires_since(&mut self, before: &Snapshot) {
         for definition in &mut self.project.circuits {
-            if !definition.is_read_only()
-                && before.project.circuit(definition.id).map(|d| &d.circuit)
-                    != Some(&definition.circuit)
-            {
+            // Editing annotations must preserve even intentionally split, collinear wires.
+            let unchanged = before.project.circuit(definition.id).is_some_and(|old| {
+                let functional = |c: &&slew_core::Component| !c.kind.is_annotation();
+                old.circuit.wires == definition.circuit.wires
+                    && old
+                        .circuit
+                        .components
+                        .iter()
+                        .filter(functional)
+                        .eq(definition.circuit.components.iter().filter(functional))
+            });
+            if !definition.is_read_only() && !unchanged {
                 let mapped = definition.circuit.normalize_wires();
                 if definition.id == self.context.active {
                     self.selection = self

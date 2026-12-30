@@ -682,3 +682,93 @@ fn compositor_damage_tracks_effects() {
     assert!(w.rt.state.panels.host.is_none());
     w.close();
 }
+
+#[test]
+fn frame_underlay_matches_clean_png_after_retained_canvas_edits() {
+    use slew_core::{Component, Kind, Point};
+    use slew_render::export::{ExportFrame, ExportScene, OutputSize};
+    let mut w = TestWindow::with_state(State::new(None, None));
+    w.frame(None);
+    let s = &mut w.rt.state;
+    s.view.camera = slew_editor::Camera {
+        offset: Vec2F::ZERO,
+        zoom: 1.,
+    };
+    s.m.settings.show_grid = false;
+    let e = &mut s.m.editor;
+    e.set_tool(Tool::Select);
+    let c = &mut e.session.circuit;
+    c.add_component(Component::new(Kind::Pin, Point::new(190, 160)));
+    c.add_wire(Point::new(50, 200), Point::new(360, 200));
+    let mut frame = Component::new(Kind::Frame, Point::new(100, 100));
+    frame.label = "Addresses".into();
+    let id = c.add_component(frame);
+    e.sync_project();
+    w.rt.invalidate();
+    w.frame(None);
+    let mut fills = Vec::new();
+    for (alpha, x, width, color, label) in [
+        (41, 100, 200, [23, 88, 203], "Addresses"),
+        (0, 100, 200, [23, 88, 203], "Addresses"),
+        (255, 110, 230, [254, 192, 67], "Changed"),
+    ] {
+        let e = &mut w.rt.state.m.editor;
+        let mut f = e.session.circuit.component(id).unwrap().clone();
+        f.frame.fill_alpha = alpha;
+        f.position.x = x;
+        f.frame.width = width;
+        f.color = color;
+        f.label = label.into();
+        e.update_property(f);
+        e.commit_properties();
+        w.rt.invalidate();
+        w.frame(None);
+        w.frame(None);
+        w.compare_canvas("frame", 99., 0.3);
+        assert!(!w.canvas.picture.as_ref().unwrap().stamps.is_empty());
+        let s = &w.rt.state;
+        let [left, top, width, height] = w
+            .canvas
+            .picture
+            .as_ref()
+            .unwrap()
+            .slot
+            .map(|v| v.round() as u32);
+        let gpu = w.pixels();
+        let scene = ExportScene::capture(&s.m.editor, &s.m.appearance, s.m.display_settings());
+        let output = OutputSize::new(width, height).unwrap();
+        let capture = ExportFrame::capture(s.view, output).unwrap();
+        let proof = scene
+            .render(capture, scene.matched(1.).clean(), s.fonts.clone())
+            .unwrap();
+        let png = image::load_from_memory(&proof.png().unwrap())
+            .unwrap()
+            .into_rgba8();
+        let pixel = |x, y| gpu.get_pixel(left + x, top + y).0;
+        for (x, y) in [(210, 135), (190, 160), (x as u32, 170), (x as u32 + 2, 90)] {
+            let a = pixel(x, y);
+            let b = png.get_pixel(x, y).0;
+            assert!(
+                a.iter().zip(b).all(|(u, v)| u.abs_diff(v) <= 5),
+                "{alpha} at {x},{y}: {a:?} vs {b:?}"
+            );
+        }
+        assert_ne!(pixel(220, 200), pixel(220, 190));
+        assert_ne!(pixel(190, 160), pixel(210, 135));
+        let x = x as u32;
+        let title = (x + 2..x + 42).flat_map(|i| (85..95).map(move |j| (i, j)));
+        assert!(title.clone().any(|(i, j)| pixel(i, j)[..3] == color));
+        assert!(title.clone().any(|(i, j)| {
+            let ink = pixel(i, j);
+            if alpha == 255 {
+                ink[0] < 80
+            } else {
+                ink[0] > 190
+            }
+        }));
+        fills.push(pixel(210, 135));
+    }
+    assert_ne!(fills[0], fills[1]);
+    assert_eq!(&fills[2][..3], &[254, 192, 67]);
+    w.close();
+}

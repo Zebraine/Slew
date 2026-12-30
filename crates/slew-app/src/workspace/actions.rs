@@ -118,6 +118,7 @@ impl Field {
                 min: 0,
                 max: 255,
                 step: 1,
+                unit: None,
                 hex: false,
                 value: 0,
             }),
@@ -129,6 +130,7 @@ impl Field {
     pub fn unit(&self) -> Option<&'static str> {
         match self {
             Field::Panel(dialogs::Input::Number(i)) => dialogs::settings::unit(*i),
+            Field::Number(_, n) => n.unit,
             _ => None,
         }
     }

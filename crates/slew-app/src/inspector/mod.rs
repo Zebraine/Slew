@@ -27,6 +27,7 @@ pub struct Number {
     pub max: i64,
     pub hex: bool,
     pub step: i64,
+    pub unit: Option<&'static str>,
 }
 impl Number {
     pub fn format(self) -> String {
@@ -148,6 +149,7 @@ impl Form {
             max: (*range.end()).into(),
             hex,
             step,
+            unit: None,
         };
         if let Some(Value::Number(i)) = self.field(k, Control::Number(n))
             && i.clamp(n.min, n.max) != n.value

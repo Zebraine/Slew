@@ -46,6 +46,8 @@ pub enum CanvasCursor {
     Crosshair,
     PointingHand,
     Grab,
+    ResizeNwse,
+    ResizeNesw,
 }
 
 pub fn overlays(
@@ -67,6 +69,25 @@ pub fn overlays_indexed(
         rect: input.rect,
     };
     let accent = p.accent.base;
+    if p.policy.include_selection
+        && let Some(c) = editor.selected_frame()
+    {
+        let r = frame::rect(&canvas, c);
+        for at in [
+            r.left_top(),
+            r.right_top(),
+            r.left_bottom(),
+            r.right_bottom(),
+        ] {
+            p.rect(
+                RectF::from_center_size(at, Vec2F::splat(8.)),
+                1.,
+                p.palette.surface,
+                Stroke::new(1.5, accent),
+                Placement::Inside,
+            );
+        }
+    }
     if let Some((start, current)) = editor.marquee() {
         let rect = RectF::from_points(
             canvas.screen_vec(start.to_vec()),
@@ -90,8 +111,7 @@ pub fn overlays_indexed(
     let hit = index.pick(editor, world, input.tolerance());
     let hover = feedback(editor, input, hit);
     if let Some(position) = hover.ghost {
-        let mut ghost = editor.template.clone();
-        ghost.position = position;
+        let ghost = editor.placement_at(position);
         component(p, &canvas, &ghost, false, true, None, None);
     }
     if let Some(port) = hover.connection {
@@ -125,11 +145,24 @@ pub fn feedback<O: ProjectObserver>(
     let port = hit.port.map(|(p, _, _)| p);
     let over = hit.body.is_some() || hit.wire.is_some();
     match editor.tool {
-        Tool::Place(_) => {
-            result.ghost = Some(port.unwrap_or(grid));
+        Tool::Place(kind) => {
+            result.ghost = Some(if kind == Kind::Frame {
+                grid
+            } else {
+                port.unwrap_or(grid)
+            });
             result.cursor = Some(CanvasCursor::Crosshair);
         }
         Tool::Poke => result.cursor = over.then_some(CanvasCursor::PointingHand),
+        Tool::Select
+            if let Some((_, corner)) = editor.frame_handle(hit.body, world, input.tolerance()) =>
+        {
+            result.cursor = Some(if corner.nwse() {
+                CanvasCursor::ResizeNwse
+            } else {
+                CanvasCursor::ResizeNesw
+            });
+        }
         Tool::Select if input.modifiers.ctrl && over => result.cursor = Some(CanvasCursor::Grab),
         _ => {
             result.connection =

@@ -101,6 +101,28 @@ pub fn editor_circuit(
         cache,
         editor.display,
     );
+    if !cache.visible_frames.is_empty() {
+        let mut badges = editor.frame_badges.borrow_mut();
+        let view = (canvas.camera.zoom, p.pixels_per_point, p.compact);
+        if badges.revision != session.circuit_revision() || badges.view != view {
+            badges.revision = session.circuit_revision();
+            badges.view = view;
+            badges.bounds.clear();
+        }
+        for &i in &cache.visible_frames {
+            let c = &session.circuit.components[i];
+            if !c.label.is_empty() {
+                badges.bounds.entry(c.id).or_insert_with(|| {
+                    frame::badge(p, canvas, c, Rgba8::WHITE).map_or(RectF::EMPTY, |(r, _)| {
+                        RectF::from_min_max(
+                            canvas.world(r.min).to_point(),
+                            canvas.world(r.max).to_point(),
+                        )
+                    })
+                });
+            }
+        }
+    }
 }
 
 fn paint_circuit(
@@ -123,7 +145,7 @@ fn paint_circuit(
         canvas.world(clip.min).to_point(),
         canvas.world(clip.max).to_point(),
     );
-    cache.query(world);
+    cache.query(world, circuit);
     let palette = p.signals;
     let ink = ComponentInk {
         simulation: Some(simulation),

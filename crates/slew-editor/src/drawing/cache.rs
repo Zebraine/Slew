@@ -112,7 +112,7 @@ pub struct CircuitCache {
     pub(super) visible_markers: Vec<usize>,
     pub(super) visible_bodies: Vec<usize>,
     pub(super) visible_frames: Vec<usize>,
-    frames: Vec<bool>,
+    has_frames: bool,
     query_rect: Option<RectF>,
     pub(super) badges: Vec<RectF>,
     measured_zoom: Vec<f32>,
@@ -144,7 +144,7 @@ impl CircuitCache {
     pub fn working_generation(&self) -> u64 {
         self.generation
     }
-    pub(super) fn query(&mut self, world: RectF) {
+    pub(super) fn query(&mut self, world: RectF, circuit: &Circuit) {
         if self.query_rect == Some(world) {
             return;
         }
@@ -153,9 +153,9 @@ impl CircuitCache {
         self.points.query(world, &mut self.visible_markers);
         self.bodies.query(world, &mut self.visible_bodies);
         self.visible_frames.clear();
-        if !self.frames.is_empty() {
+        if self.has_frames {
             self.visible_bodies.retain(|&i| {
-                if self.frames[i] {
+                if circuit.components[i].kind == Kind::Frame {
                     self.visible_frames.push(i);
                     false
                 } else {
@@ -212,11 +212,7 @@ impl CircuitCache {
             }
             self.generation = self.generation.wrapping_add(1);
             self.query_rect = None;
-            self.frames.clear();
-            if circuit.components.iter().any(|c| c.kind == Kind::Frame) {
-                self.frames
-                    .extend(circuit.components.iter().map(|c| c.kind == Kind::Frame));
-            }
+            self.has_frames = circuit.components.iter().any(|c| c.kind == Kind::Frame);
             self.bodies = Index::build(
                 circuit
                     .components

@@ -994,3 +994,68 @@ fn neutral_plugin_projection_keeps_authored_graphics_and_omits_focus_and_faults(
     assert_eq!(authored, record(&editor, neutral));
     assert_ne!(authored, record(&editor, RenderPolicy::default()));
 }
+
+#[test]
+fn frame_badge_and_handles_follow_zoom_contrast_and_selection_policy() {
+    let mut e: Editor = Editor::default();
+    let mut c = Component::new(Kind::Frame, Point::new(80, 100));
+    c.label = "Title".into();
+    let id = e.session.circuit.add_component(c);
+    e.session.selection.insert(id);
+    let sink = RecordingCanvasSink::default();
+    let mut cache = CircuitCache::default();
+    let mut canvas = viewport();
+    let mut input = CanvasInput {
+        hovered: true,
+        rect: canvas.rect,
+        camera: canvas.camera,
+        pointer: Some(PointF::new(80., 100.)),
+        ..Default::default()
+    };
+    let p = painter(&sink);
+    editor_circuit(&p, &canvas, &e, &mut cache);
+    let ops = sink.take();
+    assert!(
+        matches!(ops[0], DrawOp::Rect{ fill, stroke, .. } if fill.a == 41 && stroke.width == 2.)
+    );
+    let DrawOp::Rect {
+        rect: pill,
+        radius,
+        fill,
+        ..
+    } = ops[1]
+    else {
+        panic!("missing badge")
+    };
+    assert_eq!((radius, fill), (2., Rgba8::from_rgb(23, 88, 203)));
+    let DrawOp::Text(title) = &ops[2] else {
+        panic!("missing title")
+    };
+    assert_eq!(
+        (title.anchor, title.align, title.color),
+        (PointF::new(83., 96.), Align::LeftBottom, Rgba8::WHITE)
+    );
+    assert_eq!(e.hit(pill.center().to_vec(), 7.), Some(id));
+    assert_eq!(e.hit(vec2(pill.right() + 1., pill.center().y), 7.), None);
+    assert_eq!(overlays(&p, &e, &input), Some(CanvasCursor::ResizeNwse));
+    assert_eq!(sink.take().len(), 4);
+    input.pointer = Some(PointF::new(280., 100.));
+    assert_eq!(overlays(&p, &e, &input), Some(CanvasCursor::ResizeNesw));
+    sink.take();
+    e.session.circuit.components[0].color = [250, 240, 180];
+    let clean = painter(&sink).with_policy(RenderPolicy::default().clean(), 1.);
+    editor_circuit(&clean, &canvas, &e, &mut cache);
+    overlays(&clean, &e, &input);
+    let ops = sink.take();
+    assert_eq!(ops.len(), 3);
+    assert!(matches!(&ops[2], DrawOp::Text(t) if t.color == crate::theme::rgb(0x101522)));
+    canvas.camera.zoom = 0.1;
+    let compact = painter(&sink).with_policy(
+        RenderPolicy::matched(&crate::Settings::default(), 1.).clean(),
+        0.1,
+    );
+    editor_circuit(&compact, &canvas, &e, &mut cache);
+    let ops = sink.take();
+    assert_eq!(ops.len(), 1);
+    assert!(matches!(&ops[0],DrawOp::Rect { stroke,.. } if stroke.width == 0.75));
+}

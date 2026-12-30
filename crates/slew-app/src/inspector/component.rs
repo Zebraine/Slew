@@ -73,9 +73,18 @@ impl Form {
                     GRID.into(),
                 );
             }
-            let mut percent = (u16::from(c.frame.fill_alpha) * 100 + 127) / 255;
-            if self.num("Fill opacity", &mut percent, 0..=100) {
-                c.frame.fill_alpha = ((percent * 255 + 50) / 100) as u8;
+            let opacity = Number {
+                value: (i64::from(c.frame.fill_alpha) * 100 + 127) / 255,
+                min: 0,
+                max: 100,
+                hex: false,
+                step: 1,
+                unit: Some("%"),
+            };
+            if let Some(Value::Number(percent)) =
+                self.field(tr("Fill opacity"), Control::Number(opacity))
+            {
+                c.frame.fill_alpha = ((percent.clamp(0, 100) * 255 + 50) / 100) as u8;
             }
         } else {
             self.bits(c);
@@ -279,6 +288,7 @@ impl Form {
             max: (1_i64 << count) - 1,
             step: 1,
             hex: true,
+            unit: None,
         };
         let slot = self.slot;
         if let Some(Value::Number(v)) = self.field(tr("Hex"), Control::Number(n))

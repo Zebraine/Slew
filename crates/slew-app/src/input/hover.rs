@@ -17,6 +17,8 @@ impl From<CanvasCursor> for CursorKind {
             CanvasCursor::Crosshair => Self::Crosshair,
             CanvasCursor::PointingHand => Self::PointingHand,
             CanvasCursor::Grab => Self::OpenHand,
+            CanvasCursor::ResizeNwse => Self::ResizeUpLeftDownRight,
+            CanvasCursor::ResizeNesw => Self::ResizeUpRightDownLeft,
         }
     }
 }

@@ -700,3 +700,148 @@ fn edit_revisions_advance_but_save_points_follow_history_across_navigation() {
     assert_ne!(e.session.checkpoint(), original);
     assert!(e.session.revision() > undone);
 }
+
+#[test]
+fn frame_border_and_badge_yield_to_pins_and_wires_and_marquee_skips_interior() {
+    let p = Point::new;
+    let mut e: Editor = Editor::default();
+    let c = &mut e.session.circuit;
+    let pin = c.add_component(Component::new(Kind::Pin, p(190, 160)));
+    let edge = c.add_component(Component::new(Kind::Pin, p(300, 160)));
+    let wire = c.add_wire(p(80, 200), p(140, 200)).unwrap();
+    let mut f = Component::new(Kind::Frame, p(100, 100));
+    f.label = "Arithmetic".into();
+    let id = c.add_component(f);
+    e.sync_project();
+    let mut i = frame(1.);
+    let mut index = HoverIndex::default();
+    for (at, expected) in [
+        (p(120, 100), Some(id)),
+        (p(120, 88), Some(id)),
+        (p(200, 240), Some(id)),
+        (p(240, 140), None),
+        (p(180, 160), Some(pin)),
+        (p(300, 160), Some(edge)),
+        (p(100, 200), Some(wire)),
+    ] {
+        let world = bounds::pos(at).to_vec();
+        assert_eq!(e.hit(world, i.tolerance()), expected);
+        let hit = index.pick(&e, world, i.tolerance());
+        assert_eq!(hit.body.or_else(|| hit.wire.map(|w| w.id)), expected);
+        i.pointer = Some(i.screen(at));
+        i.clicked = true;
+        i.modifiers.ctrl = expected == Some(wire);
+        e.interact(&i, &[]);
+        assert_eq!(e.session.selection, expected.into_iter().collect());
+    }
+    i = frame(1.);
+    drag(&mut i, p(145, 130), p(230, 185));
+    e.interact(&i, &[]);
+    assert_eq!(e.session.selection, BTreeSet::from([pin]));
+    release(&mut i);
+    e.interact(&i, &[]);
+    drag(&mut i, p(70, 80), p(150, 130));
+    e.interact(&i, &[]);
+    assert!(e.session.selection.contains(&id));
+}
+
+#[test]
+fn frame_click_and_drag_place_one_snapped_annotation_per_undo() {
+    let p = Point::new;
+    let mut e: Editor = Editor::default();
+    let mut i = frame(1.);
+    e.set_tool(Tool::Place(Kind::Frame));
+    i.pointer = Some(i.screen(p(63, 69)));
+    i.clicked = true;
+    e.interact(&i, &[]);
+    assert_eq!(
+        e.session.circuit.components[0].grid_bounds(),
+        (p(60, 70), p(260, 210))
+    );
+    e.undo();
+    assert!(e.session.circuit.components.is_empty() && !e.can_undo());
+    i = frame(1.);
+    for (to, min, max) in [
+        (p(93, 75), p(90, 80), p(310, 240)),
+        (p(316, 244), p(310, 240), p(330, 260)),
+    ] {
+        e.set_tool(Tool::Place(Kind::Frame));
+        drag(&mut i, p(308, 241), to);
+        e.interact(&i, &[]);
+        assert!(e.session.circuit.components.is_empty());
+        assert_eq!(
+            e.placement_at(Point::snapped(to.x as f32, to.y as f32))
+                .grid_bounds(),
+            (min, max)
+        );
+        release(&mut i);
+        e.interact(&i, &[]);
+        assert_eq!(e.session.circuit.components[0].grid_bounds(), (min, max));
+        e.undo();
+        assert!(e.session.circuit.components.is_empty() && !e.can_undo());
+    }
+}
+
+#[test]
+fn frame_resize_previews_all_corners_without_publishing_and_restores_in_one_step() {
+    let p = Point::new;
+    let mut e: Editor = Editor::default();
+    let c = &mut e.session.circuit;
+    c.add_wire(p(0, 130), p(80, 130));
+    c.add_wire(p(80, 130), p(400, 130));
+    let id = c.add_component(Component::new(Kind::Frame, p(100, 100)));
+    let wires = c.wires.clone();
+    e.session.selection.insert(id);
+    e.sync_project();
+    let original = (p(100, 100), p(300, 240));
+    for (from, to, expected) in [
+        (p(100, 100), p(64, 86), (p(60, 90), p(300, 240))),
+        (p(300, 100), p(329, 250), (p(100, 220), p(330, 240))),
+        (p(100, 240), p(302, 191), (p(280, 100), p(300, 190))),
+        (p(300, 240), p(15000, 15000), (p(100, 100), p(10100, 10100))),
+    ] {
+        let mut i = frame(1.);
+        drag(&mut i, from, to);
+        e.interact(&i, &[]);
+        e.sync_after_frame();
+        assert_eq!(
+            e.session.circuit.component(id).unwrap().grid_bounds(),
+            expected
+        );
+        assert_eq!(
+            e.session
+                .project
+                .main_circuit()
+                .circuit
+                .component(id)
+                .unwrap()
+                .grid_bounds(),
+            original
+        );
+        assert!(!e.can_undo());
+        release(&mut i);
+        e.interact(&i, &[]);
+        assert_eq!(e.session.circuit.wires, wires);
+        e.undo();
+        assert_eq!(
+            e.session.circuit.component(id).unwrap().grid_bounds(),
+            original
+        );
+        assert!(!e.can_undo());
+        e.redo();
+        assert_eq!(
+            e.session.circuit.component(id).unwrap().grid_bounds(),
+            expected
+        );
+        e.undo();
+    }
+    let mut i = frame(1.);
+    drag(&mut i, p(100, 100), p(130, 160));
+    e.interact(&i, &[]);
+    escape(&mut e);
+    assert_eq!(
+        e.session.circuit.component(id).unwrap().grid_bounds(),
+        original
+    );
+    assert!(!e.can_undo());
+}

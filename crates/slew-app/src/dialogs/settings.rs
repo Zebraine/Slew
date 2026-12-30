@@ -197,6 +197,7 @@ pub fn spin(i: usize, s: Settings) -> Option<crate::inspector::Number> {
         max: max.into(),
         hex: false,
         step: 1,
+        unit: unit(i),
     })
 }
 pub fn unit(i: usize) -> Option<&'static str> {

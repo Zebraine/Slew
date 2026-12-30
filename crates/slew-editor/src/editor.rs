@@ -9,6 +9,7 @@ use crate::{PointF, RectF, Vec2F, bounds, simulation::SimulationControls};
 use slew_core::{Circuit, Component, GRID, Gate, GateSize, Id, Kind, Point, Project};
 use std::collections::BTreeSet;
 
+mod frame;
 mod interaction;
 mod signals;
 pub use signals::{HoverHit, HoverIndex, SignalHover};
@@ -39,6 +40,14 @@ pub enum Tool {
     Place(Kind),
 }
 enum Gesture {
+    PlaceFrame {
+        start: Point,
+    },
+    ResizeFrame {
+        id: Id,
+        corner: frame::Corner,
+        before: Snapshot,
+    },
     Slider {
         id: Id,
         before: Snapshot,
@@ -134,6 +143,7 @@ pub struct Editor<O: ProjectObserver = ()> {
     publish_clipboard: bool,
     paste_count: i32,
     gesture: Option<Gesture>,
+    pub(crate) frame_badges: std::cell::RefCell<frame::FrameBadges>,
     wire_start: Option<Point>,
     pub observer: O,
 }
@@ -165,6 +175,7 @@ impl<O: ProjectObserver> Editor<O> {
             publish_clipboard: false,
             paste_count: 0,
             gesture: None,
+            frame_badges: Default::default(),
             wire_start: None,
             observer: O::default(),
         }
@@ -184,6 +195,11 @@ impl<O: ProjectObserver> Editor<O> {
         for component in &self.session.circuit.components {
             if include(component.id) {
                 rect = rect.union(bounds::bounds(component));
+                if component.kind == Kind::Frame
+                    && let Some((a, b)) = component.label_bounds()
+                {
+                    rect = rect.union(RectF::from_points(bounds::pos(a), bounds::pos(b)));
+                }
             }
         }
         for w in &self.session.circuit.wires {
@@ -296,7 +312,7 @@ impl<O: ProjectObserver> Editor<O> {
         // record(), so simulation, autosave and history all see the same completed edit.
         if !matches!(
             self.gesture,
-            Some(Gesture::Move { .. } | Gesture::Endpoint { .. })
+            Some(Gesture::Move { .. } | Gesture::ResizeFrame { .. } | Gesture::Endpoint { .. })
         ) {
             self.sync_project();
         }
@@ -435,6 +451,7 @@ impl<O: ProjectObserver> Editor<O> {
         match self.gesture.take() {
             Some(
                 Gesture::Move { before, .. }
+                | Gesture::ResizeFrame { before, .. }
                 | Gesture::Endpoint { before, .. }
                 | Gesture::Slider { before, .. },
             ) => self.restore(before),
@@ -618,6 +635,9 @@ impl<O: ProjectObserver> Editor<O> {
         self.session.selection.clear();
         for mut c in clip.components {
             c.position = c.position + offset;
+            if c.kind == Kind::Frame {
+                c.position = c.frame.clamp_position(c.position);
+            }
             self.session
                 .selection
                 .insert(self.session.circuit.add_component(c));
@@ -713,8 +733,7 @@ impl<O: ProjectObserver> Editor<O> {
         }
         self.commit_properties();
         let before = self.snapshot();
-        let mut c = self.template.clone();
-        c.position = at;
+        let c = self.placement_at(at);
         self.focus_text = c.kind == Kind::Text;
         self.session.selection = BTreeSet::from([self.session.circuit.add_component(c)]);
         self.tool = Tool::Select;
