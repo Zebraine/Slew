@@ -97,7 +97,7 @@ pub enum HostDialog {
     Unsaved,
     ConfirmLegacy(PathBuf),
     Replace(PathBuf),
-    ExportPreview(ExportPreview),
+    ExportPreview(Box<ExportPreview>),
     ReplaceImage(PathBuf),
     ImageMessage {
         title: &'static str,
@@ -120,7 +120,7 @@ pub enum HostDialog {
 pub enum Response {
     Bundle(bundle::Op),
     Library(libraries::Op),
-    Captured(Result<Vec<u8>, String>),
+    Captured(preview::Encoded),
     Import,
     Recover,
     ConfirmPlugins,

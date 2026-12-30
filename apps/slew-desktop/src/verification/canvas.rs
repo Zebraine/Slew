@@ -283,7 +283,7 @@ fn dense_canvas_reuses_bodies_and_invalidates_changed_ink() {
 }
 
 #[test]
-fn match_compacts_ink_while_legacy_preview_explicitly_keeps_full_detail() {
+fn export_matches_live_compaction_and_can_request_full_detail() {
     use slew_render::text::RasterMode;
     let mut w = TestWindow::new(1);
     for z in [1., 0.75, 0.74, 0.2] {
@@ -292,26 +292,19 @@ fn match_compacts_ink_while_legacy_preview_explicitly_keeps_full_detail() {
         assert_eq!(w.canvas.picture.as_ref().unwrap().compact, z < 0.75);
     }
     w.act(Action::File(FileAction::ExportImage));
-    let Some(slew_app::dialogs::HostDialog::ExportPreview(v)) = &mut w.rt.state.panels.host else {
-        panic!("missing export preview")
-    };
-    v.camera = w.rt.state.view.camera;
-    w.frame(None);
+    w.image_ready();
     assert_eq!(w.canvas.slots, 3);
     assert!(w.canvas.picture.is_none());
     let s = &w.rt.state;
-    let Some(slew_app::dialogs::HostDialog::ExportPreview(v)) = &s.panels.host else {
-        unreachable!()
-    };
-    let scene = slew_render::SceneSink::new(1.);
-    let mut settings = s.m.display_settings();
-    settings.show_grid = v.grid;
-    let record = |policy| {
-        scene.circuit_into(&scene, &s.m.editor, &settings, v.viewport(), None, policy);
-        scene.take()
-    };
-    let ops = record(RenderPolicy::full(&settings));
-    let matched = record(RenderPolicy::matched(&settings, 1.));
+    let v = w.image();
+    let frame = v.frame().unwrap();
+    let record = |policy| v.scene().record(frame, policy, s.fonts.clone()).unwrap();
+    let (scene, ops) = record(RenderPolicy::full(&s.m.display_settings()));
+    let (_, matched) = record(v.policy);
+    assert_eq!(
+        v.policy,
+        RenderPolicy::matched(&s.m.display_settings(), s.device_scale)
+    );
     assert!(
         matched
             .iter()
@@ -319,20 +312,21 @@ fn match_compacts_ink_while_legacy_preview_explicitly_keeps_full_detail() {
     );
     let mut batcher = GpuBatcher::new();
     for mode in [RasterMode::Exact, RasterMode::Live] {
-        let full = batcher.record(&scene, v.rect.get(), &ops, mode).unwrap();
+        let full = batcher
+            .record(&scene, frame.viewport().rect, &ops, mode)
+            .unwrap();
         let compact = batcher
-            .record(&scene, v.rect.get(), &matched, mode)
+            .record(&scene, frame.viewport().rect, &matched, mode)
             .unwrap();
         assert!(full.textures.len() > compact.textures.len());
-        if matches!(mode, RasterMode::Live) {
-            let preview = w.canvas.preview.as_ref().unwrap();
-            assert_eq!(
-                preview.last_frame_stats().texture_quads,
-                full.textures.len()
-            );
-        }
     }
+    assert!(w.canvas.preview.is_some());
+    w.canvas.release_gpu();
+    assert!(w.canvas.preview.is_none());
+    w.frame(None);
+    assert!(w.canvas.preview.is_some());
     w.key(Key::Escape, Mods::NONE);
+    assert!(w.canvas.preview.is_none());
     w.close();
 }
 
@@ -659,7 +653,7 @@ fn compositor_damage_tracks_effects() {
     w.rt.pointer_up(x - 45., y);
     w.frame(None);
     w.act(Action::File(FileAction::ExportImage));
-    w.frame(None);
+    w.image_ready();
     assert_eq!(w.canvas.slots, 3);
     assert!(w.damage(chrome).is_err());
     assert_eq!(w.canvas.slots, 3);

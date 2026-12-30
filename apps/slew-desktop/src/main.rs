@@ -54,7 +54,7 @@ struct CanvasPass {
     #[cfg(target_os = "linux")]
     motion: linux::Motion,
     gpu: Option<(DeviceKey, rune_gpu::TextureFormat, render::Canvas)>,
-    preview: Option<render::Canvas>,
+    preview: Option<render::Preview>,
     slots: u8,
     scene: Option<LiveScene>,
     batcher: GpuBatcher,
@@ -130,6 +130,9 @@ impl PreparedFrame {
             && scale > 0.
         {
             s.slot = [x / scale, y / scale];
+            s.device_scale = scale;
+            s.canvas_pixels = [(x + w).round() - x.round(), (y + h).round() - y.round()]
+                .map(|n| n.max(1.) as u32);
             s.size(w / scale, h / scale);
         }
         Self {
@@ -167,13 +170,12 @@ impl CanvasPass {
         if !dual {
             self.preview = None;
         }
-        // A preview has its own camera and grid. Both the dual frame and
+        // A proof has an independent texture. Both the dual frame and
         // the first frame after closing it must refresh the entire window.
         let track_damage = !dual && !f.ui.retained_damage_policy().is_disabled();
         let mut current = None;
         let mut tick = false;
-        // The preview temporarily borrows the batcher's frame. Partial damage
-        // retains its own picture and may draw with multiple different clips.
+        // Partial damage retains its own picture and may draw with multiple clips.
         let mut next = None;
         #[cfg(test)]
         if self.cold {
@@ -269,44 +271,49 @@ impl CanvasPass {
                 self.preview = None;
                 self.gpu = Some((key, site.format, render::Canvas::new(f.device, site.format)));
             }
-            let canvas = &mut self.gpu.as_mut().unwrap().2;
+            let Some((_, _, canvas)) = &mut self.gpu else {
+                return;
+            };
             // The project can already be loaded when the first drawable
             // arrives. Advance the GPU cache only once the canvas exists.
             if self.generation != s.generation {
                 canvas.clear_textures();
                 self.generation = s.generation;
             }
+            if preview {
+                let Some(slew_app::dialogs::HostDialog::ExportPreview(v)) = &mut s.panels.host
+                else {
+                    return;
+                };
+                self.slots |= 2;
+                preview_resized |=
+                    v.resize_slot(slew_editor::Vec2F::new(w / scale, h / scale), scale);
+                if let (Some(display), Some(rect)) = (v.display(), v.display_bounds()) {
+                    let proof = self
+                        .preview
+                        .get_or_insert_with(|| render::Preview::new(f.device, site.format, canvas));
+                    let target = slew_render::gpu_batch::RenderTarget::embedded(
+                        origin,
+                        site.size,
+                        [0; 4],
+                        Some(site.scissor),
+                    );
+                    if !proof.prepare(f.device, f.queue, target, display, rect, scale) {
+                        v.display_failed();
+                        preview_resized = true;
+                        return;
+                    }
+                    proof.render(pass, site.scissor);
+                }
+                return;
+            }
             let Some(live) = &mut self.scene else {
                 return;
             };
             let scene = &live.scene;
-            let canvas = if preview {
-                self.preview
-                    .get_or_insert_with(|| canvas.sibling(f.device, site.format))
-            } else {
-                canvas
-            };
             let replay = Instant::now();
             scene.set_scale(scale);
-            if preview {
-                let Some(slew_app::dialogs::HostDialog::ExportPreview(v)) = &s.panels.host else {
-                    return;
-                };
-                let rect = slew_editor::RectF::from_min_size(
-                    slew_editor::PointF::ZERO,
-                    slew_editor::Vec2F::new(w / scale, h / scale),
-                );
-                if v.rect.get() != rect {
-                    v.rect.set(rect);
-                    preview_resized = true;
-                }
-                canvas::record_preview(scene, &s.m, v);
-                let ops = scene.take();
-                self.batcher
-                    .record_live_into(scene, rect, &ops, &[], false, &mut self.frame)
-                    .expect("preview batch");
-                scene.recycle(ops);
-            } else if tick || current.is_some() {
+            if tick || current.is_some() {
                 #[cfg(test)]
                 {
                     self.work[1] += 1;
@@ -375,7 +382,7 @@ impl CanvasPass {
             // plan even if the existing CPU batch still describes the scene.
             let same_target = previous.is_some_and(|(_, old)| old == target) && !recreate;
             #[cfg(test)]
-            if !preview {
+            {
                 self.trace.target = Some(target);
             }
             let replay_only = !tick
@@ -404,7 +411,7 @@ impl CanvasPass {
             let measure = s.performance.is_some();
             #[cfg(any(test, feature = "verify"))]
             let measure = measure || s.live.is_some();
-            let prepared = (!preview && measure).then(|| {
+            let prepared = measure.then(|| {
                 if replay_only {
                     std::time::Duration::ZERO
                 } else {
@@ -412,10 +419,7 @@ impl CanvasPass {
                 }
             });
             canvas.render(pass, site.scissor);
-            self.slots |= if preview { 2 } else { 1 };
-            if preview {
-                return;
-            }
+            self.slots |= 1;
             #[cfg(test)]
             if self.cold {
                 return;
@@ -519,7 +523,7 @@ impl CanvasPass {
             live.after_frame(f.rt);
             f.rt.state.live = Some(live);
         }
-        // The export controls depend on the logical extent of the painted slot.
+        // Only the preview sample and fit percentage depend on slot layout.
         // Refresh them once after first layout and after any resize.
         if outcome.preview_resized {
             f.rt.invalidate();

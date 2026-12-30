@@ -159,7 +159,7 @@ fn catalogue_rename_and_safe_remove_preserve_the_parent_view() {
 
 #[test]
 fn appearance_export_uses_an_independent_camera_and_matches_the_artwork() {
-    use slew_editor::{Camera, Vec2F, geometry::ZoomEvent};
+    use slew_editor::{Camera, Vec2F};
     let mut w = TestWindow::new(0);
     w.reveal_and_click("appearance");
     assert!(w.rt.state.art());
@@ -173,67 +173,61 @@ fn appearance_export_uses_an_independent_camera_and_matches_the_artwork() {
     settings.show_grid = false;
     settings.show_origin_marker = false;
     w.act(A::File(F::ExportImage));
-    let camera = |w: &TestWindow| {
-        assert_eq!(w.rt.state.view.camera.offset, initial.offset);
-        assert_eq!(w.rt.state.view.camera.zoom, initial.zoom);
-        let Some(H::ExportPreview(p)) = &w.rt.state.panels.host else {
-            panic!("missing preview")
-        };
-        p.camera
-    };
-    let ([left, top, _, _], _) = w.rt.presented("preview").unwrap();
-    let anchor = Vec2F::new(85., 75.);
-    let (x, y) = (left + anchor.x, top + anchor.y);
-    let mut expected = initial;
-    for b in [PointerButton::Middle, PointerButton::Primary] {
-        w.rt.button_down(x, y, b);
+    w.image_ready();
+    assert!(w.rt.presented("captured").is_none());
+    let frame = w.image().frame().unwrap();
+    let (cx, cy) = w.rt.find("preview").unwrap();
+    let (x, y) = (cx + 34., cy - 25.);
+    let k = f64::from(w.image().fit_percent()) * frame.density() / 100.;
+    for button in [PointerButton::Middle, PointerButton::Primary] {
+        let before = w.image().frame().unwrap();
+        w.rt.button_down(x, y, button);
         w.rt.pointer_move(x + 23., y - 12.);
-        w.rt.button_up(x + 23., y - 12., b);
+        w.rt.button_up(x + 23., y - 12., button);
         w.frame(None);
-        expected.pan(Vec2F::new(23., -12.));
-        assert_eq!(camera(&w).offset, expected.offset);
+        let after = w.image().frame().unwrap();
+        assert!((after.center()[0] - before.center()[0] + 23. / k / before.zoom()).abs() < 0.01);
     }
-    w.rt.wheel_event(rune::WheelEvent::new(0., 40.).at(x, y));
-    expected.scroll(ZoomEvent::Points(40.), anchor, true);
+    let anchor = [
+        frame.logical()[0] * 0.5 + 34. / k,
+        frame.logical()[1] * 0.5 - 25. / k,
+    ];
+    let world = w.image().frame().unwrap().world_at(anchor);
+    w.rt.wheel_event(rune::WheelEvent::new(0., 20.).at(x, y));
     w.frame(None);
-    assert_eq!(camera(&w).zoom, expected.zoom);
+    let wheel = w.image().frame().unwrap();
+    assert!((wheel.zoom() - 1.5 / 1.1_f64.sqrt()).abs() < 1e-6);
     w.rt.magnify_event(rune::MagnifyEvent::new(0.5).at(x, y));
-    expected.scroll(ZoomEvent::Pinch(1.5), anchor, true);
     w.frame(None);
-    assert!(
-        (camera(&w).offset - expected.offset).length() < 0.01,
-        "{:?} vs {expected:?}",
-        camera(&w)
-    );
-    w.click("actual");
-    assert_eq!(camera(&w).zoom, 1.);
-    w.click("fit");
+    let pinched = w.image().frame().unwrap();
+    assert_eq!(pinched.zoom(), wheel.zoom() * 1.5);
+    for (a, b) in pinched.world_at(anchor).into_iter().zip(world) {
+        assert!((a - b).abs() < 0.02);
+    }
+    w.key(Key::Text("+".into()), Mods::NONE);
+    assert!(w.image().frame().unwrap().zoom() > pinched.zoom());
+    w.key(Key::Left, Mods::NONE);
+    w.key(Key::Text("f".into()), Mods::NONE);
+    w.image_ready();
+    assert_eq!(w.image().mode, slew_app::dialogs::preview::FrameMode::Fit);
     w.click("match");
-    assert_eq!(camera(&w).offset, initial.offset);
-    assert_eq!(camera(&w).zoom, initial.zoom);
+    w.image_ready();
+    assert_eq!(w.image().frame().unwrap(), frame);
+    assert_eq!(w.rt.state.view.camera.offset, initial.offset);
+    assert_eq!(w.rt.state.view.camera.zoom, initial.zoom);
     let files = Temp::new();
     let path = files.path("appearance.png");
-    let state = &w.rt.state;
-    let Some(H::ExportPreview(p)) = &state.panels.host else {
-        unreachable!()
-    };
-    let scene = slew_render::SceneSink::with_fonts(1., state.fonts.clone());
-    scene.appearance(
-        &state.m.editor,
-        &state.m.appearance,
-        &state.m.display_settings(),
-        &slew_editor::input::CanvasInput {
-            camera: initial,
-            rect: p.rect.get(),
-            blocked: true,
-            ..Default::default()
-        },
-    );
-    let png = slew_render::cpu::png(&scene, p.rect.get(), &scene.take()).unwrap();
+    let v = w.image();
+    let png = v
+        .scene()
+        .render(frame, v.policy, w.rt.state.fonts.clone())
+        .unwrap()
+        .png()
+        .unwrap();
     w.click("capture");
     w.picker_ready();
     w.submit_path(&path);
-    assert_eq!(fs::read(&path).unwrap(), png);
+    assert!(fs::read(&path).unwrap() == png);
     let image = image::open(path).unwrap().into_rgba8();
     assert!(image.pixels().any(|p| p != image.get_pixel(0, 0)));
     w.click("dismiss");
@@ -243,19 +237,20 @@ fn appearance_export_uses_an_independent_camera_and_matches_the_artwork() {
 #[test]
 fn export_size_guards_and_localized_compact_picker() {
     let mut w = TestWindow::new(0);
-    w.rt.state.m.settings.ui_scale = slew_editor::UiScale::P150;
-    w.rt.set_viewport((1440., 900.), 1.);
     w.act(A::File(F::ExportImage));
-    for (key, value) in [("scale", "8"), ("scale", "NaN"), ("previewZoom", "0")] {
-        if key == "previewZoom" {
-            w.click("exportScale1");
-            assert!(w.rt.presented("previewError").is_none());
-        }
+    w.image_ready();
+    let old = w.image().display().unwrap().clone();
+    for (key, value) in [("width", "99999"), ("width", "NaN"), ("width", "0")] {
         w.replace(key, value);
         assert!(w.rt.presented("previewError").is_some(), "{value}");
+        assert!(std::sync::Arc::ptr_eq(w.image().display().unwrap(), &old));
+        assert!(!w.image().ready());
         w.click("capture");
         assert!(matches!(w.rt.state.panels.host, Some(H::ExportPreview(_))));
     }
+    w.click("canvasPixels");
+    w.replace("previewZoom", "0");
+    assert!(w.rt.presented("previewError").is_some());
     w.click("dismiss");
     assert!(!w.rt.state.blocked(), "invalid export cancellation");
     let files = Temp::new();
@@ -274,15 +269,12 @@ fn export_size_guards_and_localized_compact_picker() {
         };
         m.apply_settings(settings);
         w.act(A::File(F::ExportImage));
-        for key in ["preview", "scale", "grid", "capture"] {
+        for key in ["preview", "optionsTab", "inspect", "capture"] {
             w.visible_in("dialog", key);
         }
         assert!(w.rt.presented("previewError").is_none());
+        w.image_ready();
         w.click("capture");
-        assert!(
-            w.rt.state.panels.picker().is_some(),
-            "capture with {language:?}"
-        );
         w.picker_ready();
         w.act(A::Panel(Event::Picker(Op::Visit(files.0.clone()))));
         w.picker_ready();
@@ -391,6 +383,7 @@ fn framed_png_freezes_grid_camera_scale_and_palette_before_path_selection() {
     let mut c = slew_core::Circuit::default();
     c.add_wire(Point::new(200, 100), Point::new(350, 100))
         .unwrap();
+    c.add_component(Component::new(Kind::Clock, Point::new(100, 60)));
     let mut w = fixture("framed", &Project::single("Framed", c));
     let mut settings = Settings {
         show_grid: true,
@@ -412,44 +405,81 @@ fn framed_png_freezes_grid_camera_scale_and_palette_before_path_selection() {
     w.rt.pointer_move(x + 35., y + 66.);
     w.rt.pointer_up(x + 35., y + 66.);
     w.frame(None);
-    w.click("exportScale2");
-    let Some(H::ExportPreview(v)) = &w.rt.state.panels.host else {
-        unreachable!()
-    };
-    let rect = v.rect.get();
-    let (width, height) = slew_render::cpu::dimensions(rect, 2.);
+    w.click("edge1024");
+    w.image_ready();
+    let v = w.image();
+    let frame = v.frame().unwrap();
+    let (width, height) = frame.output().dimensions();
+    assert_eq!(width, 1024);
     assert!(w.rt.a11y_json().contains(&format!("{width} × {height} px")));
-    w.replace("scale", "1.5");
-    w.key(Key::Enter, Mods::NONE);
-    let Some(H::ExportPreview(v)) = &w.rt.state.panels.host else {
-        unreachable!()
-    };
-    let view = v.viewport();
-    assert_eq!(view.camera.zoom, 1.25);
-    assert!(!v.grid);
-    let wire = (view.screen(Point::new(270, 100)) - rect.min) * 1.5;
-    let scene = slew_render::SceneSink::with_fonts(1.5, w.rt.state.fonts.clone());
-    crate::canvas::record_preview(&scene, &w.rt.state.m, v);
-    let png = slew_render::cpu::png(&scene, rect, &scene.take()).unwrap();
+    assert_eq!(frame.zoom(), 1.25);
+    assert!(!v.policy.show_grid);
+    let wire = frame.viewport().screen(Point::new(270, 100)).to_vec() * frame.density() as f32;
+    let proof = v
+        .scene()
+        .render(frame, v.policy, w.rt.state.fonts.clone())
+        .unwrap();
+    w.click("inspect");
+    w.image_ready();
+    assert!(w.image().inspecting());
+    let (x, y) = w.rt.find("preview").unwrap();
+    w.rt.pointer_down(x, y);
+    w.rt.pointer_move(x + 120., y - 10.);
+    w.rt.pointer_up(x + 120., y - 10.);
+    w.frame(None);
+    w.image_ready();
+    assert_eq!(w.image().frame(), Some(frame));
+    // Inspect must land on physical pixel centers. Compare the rendered
+    // viewport to the worker's opaque CPU crop, including anti-aliased ink.
+    let [left, top, ..] = w.rt.presented("preview").unwrap().0;
+    let offset = w.image().display_bounds().unwrap().min;
+    let x = (left + offset.x).round() as u32;
+    let y = (top + offset.y).round() as u32;
+    let display = w.image().display().unwrap();
+    let (cw, ch) = display.dimensions();
+    let screen = w.pixels();
+    let mut ink = 0;
+    for j in 0..ch {
+        for i in 0..cw {
+            let k = ((j * cw + i) * 4) as usize;
+            let expected = &display.pixels[k..k + 4];
+            ink += usize::from(expected != [12, 34, 56, 255]);
+            assert_eq!(screen[(x + i, y + j)].0, expected, "crop at {i},{j}");
+        }
+    }
+    assert!(ink > 80, "empty crop");
+    w.key(Key::Escape, Mods::NONE);
+    assert!(!w.image().inspecting());
+    w.image_ready();
     w.click("capture");
     w.picker_ready();
     w.key(Key::Escape, Mods::NONE);
+    w.image_ready();
     w.click("capture");
     w.picker_ready();
     assert_eq!(w.rt.state.m.settings, settings);
-    w.rt.state.m.apply_settings(Settings::default());
+    let tick = w.rt.state.m.editor.simulation.view.ticks;
+    w.rt.state
+        .m
+        .editor
+        .simulation
+        .actions
+        .push(slew_editor::SimulationAction::Tick);
+    w.rt.state.sync(Trigger::Workspace);
+    w.until(|s| s.m.editor.simulation.view.ticks > tick);
+    w.rt.state.m.apply_settings(Settings {
+        ui_scale: slew_editor::UiScale::P150,
+        ..Default::default()
+    });
+    w.rt.set_viewport((980., 620.), 1.25);
+    w.frame(None);
     w.submit_path(&files.path("framed"));
     let bytes = fs::read(files.path("framed.png")).unwrap();
-    assert!(bytes == png);
+    assert!(bytes == proof.png().unwrap());
     let image = image::load_from_memory(&bytes).unwrap().into_rgba8();
-    assert_eq!(image.dimensions(), slew_render::cpu::dimensions(rect, 1.5));
+    assert_eq!(image.dimensions(), (width, height));
     assert_ne!(image[(wire.x as u32, wire.y as u32)].0, [12, 34, 56, 255]);
-    if let Some((x, y, pixel)) = image
-        .enumerate_pixels()
-        .find(|(_, y, p)| (*y as f32 - wire.y).abs() >= 5. && p.0 != [12, 34, 56, 255])
-    {
-        panic!("unexpected pixel at ({x}, {y}) {pixel:?} for {rect:?}, wire {wire:?}");
-    }
+    assert_eq!(image[(0, 0)].0, [12, 34, 56, 255]);
     w.click("dismiss");
     w.close();
 }
@@ -597,5 +627,110 @@ fn long_file_prompts_keep_the_decision_visible_during_scroll() {
         w.key(Key::Escape, Mods::NONE);
         assert!(w.rt.state.panels.host.is_none());
     }
+    w.close();
+}
+
+#[test]
+fn export_layout_keeps_controls_compact_and_output_fixed_across_displays() {
+    use slew_editor::{Density, UiScale};
+    let mut w = TestWindow::new(0);
+    w.act(A::File(F::ExportImage));
+    w.image_ready();
+    let frame = w.image().frame();
+    let initial = w.rt.state.canvas_pixels;
+    assert_eq!(
+        frame.unwrap().output().dimensions(),
+        (initial[0], initial[1])
+    );
+    for language in Language::ALL {
+        for (window, ui_scale, density, theme) in [
+            (
+                (720., 480.),
+                UiScale::P150,
+                Density::Comfortable,
+                ThemeMode::Dark,
+            ),
+            (
+                (1280., 800.),
+                UiScale::P100,
+                Density::Comfortable,
+                ThemeMode::Light,
+            ),
+            (
+                (1600., 1000.),
+                UiScale::P80,
+                Density::Compact,
+                ThemeMode::Dark,
+            ),
+        ] {
+            w.rt.update(|s, _| {
+                s.m.apply_settings(slew_editor::Settings {
+                    language,
+                    ui_scale,
+                    density,
+                    theme,
+                    reduce_motion: true,
+                    ..Default::default()
+                })
+            });
+            w.rt.set_viewport(window, 1.);
+            w.frame(None);
+            w.image_ready();
+            w.dialog_shell(&["capture"]);
+            assert!(
+                w.rt.a11y_json()
+                    .contains(language.translate("Export image"))
+            );
+            assert!(w.rt.presented("cancel").is_none());
+            for key in ["match", "fit", "inspect", "capture"] {
+                w.compact_dialog_action(key);
+                w.visible_in("dialog", key);
+            }
+            let [x, y, pw, ph] = w.rt.presented("preview").unwrap().0;
+            let footer = w.rt.presented("footer").unwrap().0;
+            assert!(
+                pw > 250. && ph > 65. && y + ph < footer[1],
+                "preview {pw}×{ph} at {x},{y}"
+            );
+            let tabs = window.0 < 800.;
+            if tabs {
+                w.click("optionsTab");
+            }
+            let [left, top, width, height] = w.rt.presented("imageOptions").unwrap().0;
+            if !tabs {
+                assert!((280. ..=340.).contains(&width) && left >= x + pw);
+            }
+            assert!(top + height <= footer[1] + 1.);
+            for key in [
+                "width",
+                "height",
+                "canvasPixels",
+                "edge1024",
+                "fullDetail",
+                "refresh",
+            ] {
+                w.reveal("imageOptions", key);
+                let [a, b, c, d] = w.rt.presented(key).unwrap().0;
+                assert!(
+                    a >= left - 1.
+                        && a + c <= left + width + 1.
+                        && b >= top - 1.
+                        && b + d <= top + height + 1.,
+                    "{key} {:?} outside {:?}",
+                    [a, b, c, d],
+                    [left, top, width, height]
+                );
+                if key != "width" && key != "height" {
+                    w.compact_dialog_action(key);
+                }
+            }
+            if tabs {
+                w.click("previewTab");
+            }
+            w.image_ready();
+            assert_eq!(w.image().frame(), frame);
+        }
+    }
+    w.key(Key::Escape, Mods::NONE);
     w.close();
 }

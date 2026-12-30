@@ -67,6 +67,7 @@ pub struct Refresh {
 /// [refresh](DesktopSession::refresh) without notifying the request observer
 /// unless the result explicitly requests it.
 pub struct DesktopSession {
+    images: crate::files::image::Service,
     analysis: analysis::Service,
     generation: generation::Service,
     preferences: Preferences,
@@ -114,6 +115,7 @@ impl DesktopSession {
         });
         model.simulation_mut().awaiting_snapshot = true;
         Ok(Self {
+            images: crate::files::image::Service::new(wake(&callback))?,
             analysis: Default::default(),
             generation: Default::default(),
             preferences,
@@ -337,8 +339,18 @@ impl DesktopSession {
 
     /// Present only when the shell has no active host dialog. The preview
     /// captures the current viewport lazily, after any document replacement.
-    pub fn dialog(&self, preview: impl FnOnce() -> ExportPreview) -> Option<HostDialog> {
+    pub fn dialog(&mut self, preview: impl FnOnce() -> ExportPreview) -> Option<HostDialog> {
         self.files.present_dialog(preview)
+    }
+
+    /// Drive the one image worker from foreground poll. The mailbox is
+    /// published before wake, even when simulation presentation is idle.
+    pub fn update_image(
+        &mut self,
+        dialogs: &mut crate::dialogs::DialogState,
+        fonts: &slew_render::text::Fonts,
+    ) -> bool {
+        !self.closed() && self.images.update(dialogs, fonts)
     }
 
     fn title(&self, doc: &DocumentView) -> String {
@@ -392,6 +404,7 @@ impl DesktopSession {
     /// Stop the preparation, simulation (including audio), and computation
     /// workers and release recovery ownership before the window disappears.
     fn shutdown(&mut self) {
+        self.images.shutdown();
         self.files.shutdown_loading();
         self.simulator.stop();
         self.analysis = Default::default();

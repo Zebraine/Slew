@@ -219,11 +219,11 @@ impl HostDialog {
         action: slew_editor::FileAction,
         directory: PathBuf,
         suggested: &str,
-        camera: slew_editor::Camera,
+        preview: impl FnOnce() -> ExportPreview,
     ) -> Option<Self> {
         use slew_editor::{FileAction, PluginImportTarget};
         let dialog = if action == FileAction::ExportImage {
-            HostDialog::ExportPreview(ExportPreview::new(camera, m.settings.show_grid))
+            HostDialog::ExportPreview(Box::new(preview()))
         } else {
             let mode = Mode::from_action(action)?;
             let picker = Picker::new(mode, directory, suggested);

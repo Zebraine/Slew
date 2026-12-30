@@ -95,10 +95,11 @@ Press **F12** or click **FPS** in the status bar to show or hide the overlay. A 
 
 ## Exporting PNG images
 
-1. Choose **File → Export Image…** in the circuit or appearance editor. The preview opens with the current camera and theme. Drag with the left or middle mouse button to pan; scroll or pinch to zoom around the pointer.
-2. Enter a **View zoom** percentage, choose **Fit** or **100%**, or return with **Match view**. **Show grid** affects only the exported image.
-3. Choose **1×**–**4×** or enter an **Export scale** from `0.25` to `8`. Pixel dimensions update live (up to 32,768 px per side and 33,554,432 total pixels).
-4. Click **Choose Path…** to render on the CPU and save `<circuit>.png`. Cancelling the file picker returns to the framing preview; overwriting an existing file requires confirmation.
+1. Choose **File → Export Image…** in the circuit or appearance editor. The image starts at the canvas’s physical pixel dimensions and captures the displayed view, colors, selection, grid, origin and simulation tick. The simulator keeps running. Choose **Refresh** to capture a newer tick or **Off** to omit live state.
+2. Enter a width or height in pixels, or choose a preset. **Lock aspect ratio** keeps the ratio fixed across repeated edits. A change in aspect ratio reveals more of the circuit to contain the original region. The limits are 32,768 px per side and 33,554,432 pixels total. **Use largest safe size** reduces an oversized draft proportionally.
+3. Drag with the left or middle button to pan. Scroll or pinch over the image to zoom, or enter a framing zoom from 0.01% to 6,400%. **Fit all** can zoom out further. **Match view** restores the original region and zoom. With the preview focused, use arrows to pan, **+** and **−** to zoom (hold **Shift** for larger steps), and **F** to fit.
+4. Choose **Full** detail to include small labels and contacts. **Clean output** hides selection, focus and appearance guides. The checkerboard behind a transparent image appears only in the preview. **Inspect 1:1** displays one file pixel per device pixel. Pan to inspect and press **Esc** to leave inspection. Framing and inspection leave the file dimensions unchanged.
+5. Wait for **Ready**, then choose **Export…** to save the previewed PNG. Cancelling the picker or replacement confirmation returns to the draft. On a narrow window, switch between **Preview** and **Options**.
 
 ## Platform notes
 

@@ -45,13 +45,14 @@ pub(super) enum Dialog {
         path: PathBuf,
         bytes: Vec<u8>,
     },
-    ExportPreview(Option<ExportPreview>),
+    ExportPreview(Option<Box<ExportPreview>>),
     ImagePicker {
         picker: Picker,
-        preview: ExportPreview,
+        preview: Box<ExportPreview>,
         png: Vec<u8>,
     },
     ReplaceImage {
+        preview: Box<ExportPreview>,
         target: super::image::ExportTarget,
         png: Vec<u8>,
     },
@@ -98,8 +99,9 @@ impl Dialog {
             )
     }
 
-    // The view edits a copy. Validated bytes and continuations stay here.
-    pub(super) fn presentation(&self, preview: impl FnOnce() -> ExportPreview) -> HostDialog {
+    // Validated bytes and continuations stay here. Move a restored proof
+    // to the page so a superseded full pixmap is released on the next edit.
+    pub(super) fn presentation(&mut self, preview: impl FnOnce() -> ExportPreview) -> HostDialog {
         use HostDialog as H;
         fn rows(resolution: &crate::plugins::Resolution) -> Vec<PluginRow> {
             resolution
@@ -142,7 +144,9 @@ impl Dialog {
             Self::Unsaved(_) => H::Unsaved,
             Self::ConfirmLegacy(path) => H::ConfirmLegacy(path.clone()),
             Self::Replace { path, .. } => H::Replace(path.clone()),
-            Self::ExportPreview(saved) => H::ExportPreview(saved.clone().unwrap_or_else(preview)),
+            Self::ExportPreview(saved) => {
+                H::ExportPreview(saved.take().unwrap_or_else(|| Box::new(preview())))
+            }
             Self::ImagePicker { picker, .. } | Self::MemoryExport { picker, .. } => {
                 H::Picker(picker.clone())
             }

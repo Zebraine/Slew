@@ -14,6 +14,7 @@ use slew_app::{
 use slew_editor::FileAction;
 mod bundle;
 mod editors;
+mod image;
 mod libraries;
 pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02X}")).collect()
@@ -357,104 +358,6 @@ fn picker_view(s: &State, t: Theme, p: &picker::Picker) -> DialogSpec {
         )),
     )
 }
-fn preview(s: &State, t: Theme, v: &slew_app::dialogs::ExportPreview) -> DialogSpec {
-    let mut r = line().flex_wrap();
-    for (key, name, op) in [
-        ("out", "−", Z::Out),
-        ("in", "+", Z::In),
-        ("fit", "Fit", Z::Fit),
-        ("actual", "Actual size", Z::Actual),
-        ("match", "Match", Z::Match),
-    ] {
-        r = r.child(event(s, t, tr(name), key, E::Preview(op)))
-    }
-    let grid = labeled_checkbox(t, v.grid, tr("Show grid"), "grid", |s| {
-        s.act(Action::Panel(E::Preview(Z::Grid)), [0.; 2])
-    });
-    s.panels.ring.register("grid", &E::Preview(Z::Grid));
-    r = r
-        .child(grid)
-        .child(input(s, t, I::ViewZoom, &v.zoom, "previewZoom", 86.))
-        .child(label(t, "%"));
-    let canvas = rune::effect(crate::PREVIEW_SLOT)
-        .key("preview")
-        .label(tr("Export preview"))
-        .w_full()
-        .min_h(0.)
-        .grow(1.)
-        .hit()
-        .cursor(Cursor::Grab)
-        .pointer_buttons([PointerButton::Middle])
-        .on_drag(|s: &mut State, d, tx| {
-            if d.cancelled() {
-                s.panels.pan = Default::default();
-                return;
-            }
-            let at = PointF::new(d.x, d.y);
-            let b = if tx.button() == PointerButton::Middle {
-                B::Middle
-            } else {
-                B::Left
-            };
-            match d.phase {
-                Phase::Down => s.panels.start_preview_pan(b, at),
-                Phase::Move => s.panels.move_preview_pan(at),
-                Phase::Up => s.panels.release_preview_pan(b, d.clicks as usize, at),
-            };
-        })
-        .on_magnify(|s: &mut State, e, _| {
-            s.panels.preview_zoom(
-                PointF::new(e.x, e.y),
-                slew_editor::geometry::ZoomEvent::Pinch(1. + e.delta),
-                s.m.settings.invert_wheel_zoom,
-            )
-        })
-        .on_wheel(|s: &mut State, w, _| {
-            s.panels.preview_zoom(
-                PointF::new(w.x, w.y),
-                input::scroll(
-                    w.ticks
-                        .map_or(ScrollDelta::Pixels(w.dy), ScrollDelta::Lines),
-                ),
-                s.m.settings.invert_wheel_zoom,
-            )
-        });
-    let mut c = stack().child(r.key("previewTools")).child(canvas);
-    if let Err(e) = v.validate() {
-        c = c.child(label(t, tr(e)).key("previewError").wrap())
-    }
-    let mut scale = line()
-        .flex_wrap()
-        .key("previewScale")
-        .child(label(t, tr("Export scale")));
-    for n in 1..=4 {
-        scale = scale.child(
-            event(
-                s,
-                t,
-                &format!("{n}×"),
-                &format!("exportScale{n}"),
-                E::Preview(Z::Scale(n)),
-            )
-            .checked(v.factor() == Some(f32::from(n))),
-        );
-    }
-    scale = scale.child(input(s, t, I::ExportScale, &v.scale, "scale", 70.));
-    if let Some(factor) = v.factor() {
-        let (width, height) = slew_render::cpu::dimensions(v.rect.get(), factor);
-        scale = scale.child(label(t, format!("{width} × {height} px")).key("dimensions"));
-    }
-    page(
-        "imagePreview",
-        SizeClass::Wide,
-        "Export image",
-        Body::Panes(c.child(scale).key("imagePreview")),
-        Some(footer(
-            vec![],
-            panel_command("Choose Path…", "capture", E::Preview(Z::ChoosePath)),
-        )),
-    )
-}
 fn host(s: &State, t: Theme, d: &H, viewport: [f32; 2]) -> DialogSpec {
     let mut c = stack();
     let (key, title, actions) = match d {
@@ -462,7 +365,7 @@ fn host(s: &State, t: Theme, d: &H, viewport: [f32; 2]) -> DialogSpec {
         | H::PluginPicker { picker: p, .. }
         | H::MemoryPicker { picker: p, .. }
         | H::PluginImportPicker { picker: p, .. } => return picker_view(s, t, p),
-        H::ExportPreview(v) => return preview(s, t, v),
+        H::ExportPreview(v) => return image::spec(s, t, v, viewport),
         H::Bundle(b) => return bundle::panel(s, t, b),
         H::Libraries(m) => return libraries::manager(s, t, m, viewport),
         H::Plugins(rows) => {

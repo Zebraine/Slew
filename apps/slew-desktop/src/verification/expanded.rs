@@ -366,44 +366,42 @@ fn picker_preview_and_export() {
     w.rt.invalidate();
     w.frame(None);
     assert_eq!(w.canvas.slots, 3);
-    let preview = |s: &State| match &s.panels.host {
-        Some(H::ExportPreview(v)) => v.clone(),
-        _ => panic!("missing preview"),
-    };
-    for key in ["out", "in", "actual", "match", "grid", "fit"] {
+    for key in ["out", "in", "match", "grid", "fit"] {
         w.click(key)
     }
-    assert_ne!(preview(&w.rt.state).grid, w.rt.state.m.settings.show_grid);
-    let before = preview(&w.rt.state).camera.offset;
+    w.image_ready();
+    assert_ne!(w.image().policy.show_grid, w.rt.state.m.settings.show_grid);
+    let before = w.image().frame().unwrap();
     let (x, y) = w.rt.find("preview").unwrap();
     w.rt.pointer_down(x, y);
     w.rt.pointer_move(x + 33., y + 27.);
     w.rt.pointer_up(x + 33., y + 27.);
-    w.rt.invalidate();
     w.frame(None);
-    assert!((preview(&w.rt.state).camera.offset.x - before.x - 33.).abs() < 1.);
-    w.replace("scale", "1.5");
+    assert!(w.image().frame().unwrap().center()[0] < before.center()[0]);
+    w.replace("width", "960");
     w.key(Key::Enter, Mods::NONE);
-    let v = preview(&w.rt.state);
-    let size = slew_render::cpu::dimensions(v.rect.get(), v.validate().unwrap());
-    assert_eq!(v.factor(), Some(1.5));
+    w.image_ready();
+    let v = w.image().clone();
+    let size = v.frame().unwrap().output().dimensions();
+    assert_eq!(size.0, 960);
     w.dialog_shell(&["capture"]);
-    w.assert_view("preview", &["preview", "scale", "grid", "capture"]);
+    w.assert_view(
+        "preview",
+        &["preview", "width", "height", "grid", "capture"],
+    );
     assert_eq!(w.canvas.slots, 3);
-    let main = &w.canvas.gpu.as_ref().unwrap().2;
-    let other = w.canvas.preview.as_ref().unwrap();
-    assert_eq!(main.cache_stats(), other.cache_stats());
-    assert!(main.last_frame_stats().draws > 0 && other.last_frame_stats().draws > 0);
+    assert!(w.canvas.preview.is_some());
     let recent = w.rt.state.m.recent().to_owned();
     w.click("capture");
+    w.act(A::Panel(slew_app::dialogs::Event::Preview(
+        slew_app::dialogs::preview::Op::ChoosePath,
+    )));
     w.picker_ready();
+    assert!(w.canvas.preview.is_none());
     w.click("cancel");
     w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("capture")));
-    let restored = preview(&w.rt.state);
-    assert_eq!(restored.camera.offset, v.camera.offset);
-    assert_eq!(restored.camera.zoom, v.camera.zoom);
-    assert_eq!(restored.grid, v.grid);
-    assert_eq!(restored.scale, v.scale);
+    assert_eq!(w.image().frame(), v.frame());
+    assert_eq!(w.image().policy, v.policy);
     w.click("capture");
     w.picker_ready();
     let dir = slew_app::test_support::Temp::new();
@@ -418,9 +416,9 @@ fn picker_preview_and_export() {
     w.assert_view("replace", &["replace", "cancel"]);
     w.click("cancel");
     assert_eq!(fs::read(&path).unwrap(), b"overwrite guard");
-    assert!(w.rt.state.panels.host.is_none());
-    w.act(A::File(F::ExportImage));
-    w.replace("scale", "1.5");
+    assert_eq!(w.image().frame(), v.frame());
+    assert_eq!(w.image().policy, v.policy);
+    assert!(w.image().ready());
     w.click("capture");
     w.picker_ready();
     w.submit_path(&path.with_extension(""));

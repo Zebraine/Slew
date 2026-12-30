@@ -416,6 +416,22 @@ impl TestWindow {
             );
         }
     }
+    fn image(&self) -> &slew_app::dialogs::ExportPreview {
+        let Some(slew_app::dialogs::HostDialog::ExportPreview(v)) = &self.rt.state.panels.host
+        else {
+            panic!("missing export preview")
+        };
+        v
+    }
+    fn image_ready(&mut self) {
+        self.until(|s| {
+            let Some(slew_app::dialogs::HostDialog::ExportPreview(v)) = &s.panels.host else {
+                panic!("lost image dialog")
+            };
+            assert!(v.validate().is_ok(), "{:?}", v.message());
+            v.ready()
+        });
+    }
     fn until(&mut self, ready: impl Fn(&State) -> bool) {
         let start = Instant::now();
         while !ready(&self.rt.state) {

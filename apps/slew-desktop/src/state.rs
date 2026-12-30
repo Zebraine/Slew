@@ -84,6 +84,8 @@ pub struct State {
     pub popup: Option<Popup>,
     pub window: (f32, f32),
     pub slot: [f32; 2],
+    pub canvas_pixels: [u32; 2],
+    pub device_scale: f32,
     pub generation: u64,
     pub frames: u64,
     pub performance: Option<crate::ui::performance::Performance>,
@@ -176,6 +178,8 @@ impl State {
             popup: None,
             window: host.size(),
             slot: [0.; 2],
+            canvas_pixels: [0; 2],
+            device_scale: 1.,
             generation: 0,
             frames: 0,
             performance: None,
@@ -266,17 +270,24 @@ impl State {
             self.jobs(u.analysis);
             // A library scan or mutation completes behind its own dialog.
             // Merge the last keystroke and scroll, even if typed after submit.
-            if was_loading
+            let update_library = was_loading
                 && u.notify
-                && let Some(HostDialog::Libraries(current)) = &self.panels.host
-            {
-                match self
-                    .session
-                    .dialog(|| ExportPreview::new(self.view.camera, self.m.settings.show_grid))
-                {
-                    Some(HostDialog::Libraries(mut next))
-                        if next.stamp.session_id == current.stamp.session_id =>
-                    {
+                && matches!(self.panels.host, Some(HostDialog::Libraries(_)));
+            if self.panels.host.is_none() || update_library {
+                let host = self.session.dialog(|| {
+                    ExportPreview::capture(
+                        &self.m,
+                        self.view,
+                        self.canvas_pixels,
+                        self.device_scale,
+                        self.revision,
+                    )
+                });
+                match (host, &self.panels.host) {
+                    (
+                        Some(HostDialog::Libraries(mut next)),
+                        Some(HostDialog::Libraries(current)),
+                    ) if next.stamp.session_id == current.stamp.session_id => {
                         next.retain_view(current);
                         if next.list_key().is_some() && next.list_key() == current.list_key() {
                             self.panels.host = Some(HostDialog::Libraries(next));
@@ -285,21 +296,17 @@ impl State {
                             self.present_host(HostDialog::Libraries(next));
                         }
                     }
-                    Some(host) => self.present_host(host),
-                    None => {
+                    (Some(host), _) => {
+                        self.present_host(host);
+                        if let Some((mode, row)) = returning {
+                            self.restore_picker_focus(mode, row);
+                        }
+                    }
+                    (None, Some(_)) => {
                         self.panels.host = None;
                         self.edit = None;
                     }
-                }
-            }
-            if self.panels.host.is_none()
-                && let Some(host) = self
-                    .session
-                    .dialog(|| ExportPreview::new(self.view.camera, self.m.settings.show_grid))
-            {
-                self.present_host(host);
-                if let Some((mode, row)) = returning {
-                    self.restore_picker_focus(mode, row);
+                    (None, None) => {}
                 }
             }
             if !was_loading
@@ -473,6 +480,15 @@ impl State {
             }
         }
         let mut redraw = self.refresh() || scanned;
+        if with_language(self.m.language(), || {
+            self.session.update_image(&mut self.panels, &self.fonts)
+        }) {
+            if !self.panels.responses.is_empty() {
+                self.edit = None;
+                self.sync(Trigger::Workspace);
+            }
+            redraw = true;
+        }
         self.host.flush_title(tx);
         redraw |= self.poll_menu(tx);
         if self.visible
@@ -794,6 +810,18 @@ impl State {
             return true;
         }
         if down && matches!(e.key, Key::Escape) {
+            if let Some(HostDialog::ExportPreview(v)) = &mut self.panels.host
+                && v.inspecting()
+                && !v.encoding()
+            {
+                v.apply(
+                    slew_app::dialogs::preview::Op::Inspect,
+                    false,
+                    &self.m,
+                    self.revision,
+                );
+                return true;
+            }
             if let Some(HostDialog::Libraries(manager)) = &self.panels.host
                 && matches!(
                     manager.page,

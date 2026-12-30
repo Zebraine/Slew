@@ -135,6 +135,8 @@ impl Fields {
 pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32) -> El {
     if let Edit::Panel(i) = edit
         && s.panels.trap_buttons()
+        && !matches!(&s.panels.host, Some(HostDialog::ExportPreview(v))
+            if v.encoding() || (i == Input::FramingZoom && v.inspecting()))
     {
         s.panels
             .ring
@@ -143,6 +145,9 @@ pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32)
     let placeholder = tr(match edit {
         Edit::Search | Edit::Catalogue => "Search",
         Edit::Panel(Input::LibraryQuery) => "Search libraries…",
+        Edit::Panel(Input::FramingZoom) => "Framing zoom",
+        Edit::Panel(Input::Width) => "Width",
+        Edit::Panel(Input::Height) => "Height",
         Edit::Ports => "Search ports",
         Edit::Panel(Input::Variable(_)) => "Variable name",
         Edit::Panel(Input::Path) => "File name or full path",
@@ -227,7 +232,14 @@ pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32)
         input.single_line().h(t.row + 1.)
     };
     let container = rune::col().key(format!("{id}-field")).w(width).child(input);
-    if invalid {
+    // Export validation is shared across fields and shown once in the
+    // inspector, with the exact violated constraint and recovery action.
+    if invalid
+        && !matches!(
+            edit,
+            Edit::Panel(Input::FramingZoom | Input::Width | Input::Height)
+        )
+    {
         let message = match edit {
             Edit::Color(_, channels) => slew_editor::tf!("Enter {} hex digits", channels * 2),
             Edit::Panel(Input::ThemeColor(_)) => slew_editor::tf!("Enter {} hex digits", 6),
@@ -640,7 +652,7 @@ impl State {
                 self.panels.hex.validate(part.component()).ok()?;
                 return Some(());
             }
-            Edit::Panel(Input::ViewZoom | Input::ExportScale) => {
+            Edit::Panel(Input::FramingZoom | Input::Width | Input::Height) => {
                 let Some(HostDialog::ExportPreview(v)) = &self.panels.host else {
                     return None;
                 };

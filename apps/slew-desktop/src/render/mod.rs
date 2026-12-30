@@ -3,7 +3,9 @@ use rune_gpu as gpu;
 
 mod cache;
 mod pipeline;
+mod preview;
 mod srgb;
+pub use preview::Preview;
 
 use bytemuck::{Pod, Zeroable};
 pub use cache::TextureCache;
@@ -51,9 +53,6 @@ impl Canvas {
         Self::with_cache(device, format, TextureCache::new(device))
     }
 
-    pub fn sibling(&self, device: &gpu::Device, format: gpu::TextureFormat) -> Self {
-        Self::with_cache(device, format, self.cache.clone())
-    }
     /// The cache and all canvases sharing it must use the same device.
     pub fn with_cache(
         device: &gpu::Device,

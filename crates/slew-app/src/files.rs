@@ -1,6 +1,6 @@
 //! File workflow: unsaved actions, protected imports and transactional saves.
 mod dialog;
-mod image;
+pub(crate) mod image;
 mod loading;
 mod settings;
 #[cfg(test)]
@@ -414,11 +414,11 @@ impl Files {
         std::mem::take(&mut self.replaced)
     }
     pub fn present_dialog(
-        &self,
+        &mut self,
         preview: impl FnOnce() -> crate::dialogs::ExportPreview,
     ) -> Option<crate::dialogs::HostDialog> {
         self.dialog
-            .as_ref()
+            .as_mut()
             .map(|dialog| dialog.presentation(preview))
     }
     pub fn answer(

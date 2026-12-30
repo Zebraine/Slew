@@ -30,16 +30,20 @@ fn native_examples_replay_identically_with_warm_caches_in_both_themes() {
             assert!(!snapshot.plugin_graphics.is_empty());
         }
         let scene = SceneSink::with_fonts(1.25, w.rt.state.fonts.clone());
-        let mut preview = slew_app::dialogs::ExportPreview::new(Camera::default(), false);
+        let mut camera = Camera::default();
         let area = rect(-14., 3., 880., 540.);
-        preview.rect.set(area);
-        m.editor.fit(&mut preview.camera, area.size());
+        m.editor.fit(&mut camera, area.size());
         let mut previous = None;
         for theme in [ThemeMode::Light, ThemeMode::Dark] {
             m.settings.theme = theme;
             m.settings.show_origin_marker = false;
             let render = || {
-                crate::canvas::record_preview(&scene, m, &preview);
+                scene.circuit(
+                    &m.editor,
+                    &m.display_settings(),
+                    Viewport { camera, rect: area },
+                    None,
+                );
                 let ops = scene.take();
                 assert!(ops.iter().any(|op| matches!(op, DrawOp::Text(_))));
                 export::png(&scene, area, &ops).unwrap()

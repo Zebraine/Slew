@@ -27,15 +27,16 @@ pub struct DialogState {
     pub settings: settings::SettingsPage,
     pub scan: u64,
     pub ring: host_controls::Ring,
-    pub pan: crate::input::Pointer,
+    pub pan: Option<(crate::input::PointerButton, slew_editor::PointF)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Input {
     Query,
     LibraryQuery,
-    ViewZoom,
-    ExportScale,
+    FramingZoom,
+    Width,
+    Height,
     ThemeColor(slew_editor::theme::ColorSlot),
     Number(usize),
     Variable(bool),
@@ -120,12 +121,12 @@ impl DialogState {
                     m.search(text);
                 }
             }
-            Input::ViewZoom | Input::ExportScale => {
+            Input::FramingZoom | Input::Width | Input::Height => {
                 if let Some(HostDialog::ExportPreview(p)) = &mut self.host {
-                    if field == Input::ExportScale {
-                        p.scale = text.into();
-                    } else {
-                        p.edit_zoom(text)
+                    match field {
+                        Input::Width => p.edit_size(preview::Side::Width, text),
+                        Input::Height => p.edit_size(preview::Side::Height, text),
+                        _ => p.edit_zoom(text),
                     }
                 }
             }
@@ -204,8 +205,8 @@ impl DialogState {
                 _ => false,
             },
             Event::Picker(op) => self.picker().is_some_and(|p| p.enabled(op)),
-            Event::Preview(preview::Op::ChoosePath) => {
-                matches!(&self.host, Some(HostDialog::ExportPreview(v)) if v.validate().is_ok())
+            Event::Preview(op) => {
+                matches!(&self.host, Some(HostDialog::ExportPreview(v)) if v.enabled(*op))
             }
             Event::Respond(Response::Bundle(bundle::Op::Export)) => matches!(
                 &self.host,

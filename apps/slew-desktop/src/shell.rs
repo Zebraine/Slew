@@ -292,16 +292,7 @@ impl State {
             Event::Respond(r) => {
                 p.respond(r);
             }
-            Event::Preview(op) => {
-                if let Some(HostDialog::ExportPreview(v)) = &mut p.host
-                    && let Some(scale) = v.apply(op, self.view.camera, &self.m)
-                {
-                    let scene = slew_render::SceneSink::with_fonts(scale, self.fonts.clone());
-                    crate::canvas::record_preview(&scene, &self.m, v);
-                    let bytes = slew_render::cpu::png(&scene, v.rect.get(), &scene.take());
-                    p.respond(Response::Captured(bytes));
-                }
-            }
+            Event::Preview(op) => self.preview_op(op, false),
             Event::NextError => {
                 if let Some((i, v)) = p.next_error() {
                     self.begin(Edit::Panel(Input::Location(i)), v)
@@ -312,6 +303,13 @@ impl State {
                 self.shell.issues = true
             }
             Event::Picker(op) => self.pick(op),
+        }
+    }
+    pub fn preview_op(&mut self, op: slew_app::dialogs::preview::Op, shift: bool) {
+        if let Some(HostDialog::ExportPreview(v)) = &mut self.panels.host {
+            slew_editor::i18n::with_language(self.m.settings.language, || {
+                v.apply(op, shift, &self.m, self.revision)
+            });
         }
     }
     pub fn show(&mut self, m: Modal) {
@@ -440,8 +438,9 @@ impl State {
                 return self.begin(Edit::Panel(f), m.query().into());
             }
             (Input::Location(i), Some(HostDialog::Plugins(rows))) => &rows[i].location,
-            (Input::ViewZoom, Some(HostDialog::ExportPreview(v))) => &v.zoom,
-            (Input::ExportScale, Some(HostDialog::ExportPreview(v))) => &v.scale,
+            (Input::FramingZoom, Some(HostDialog::ExportPreview(v))) => &v.zoom,
+            (Input::Width, Some(HostDialog::ExportPreview(v))) => &v.resolution.width_text,
+            (Input::Height, Some(HostDialog::ExportPreview(v))) => &v.resolution.height_text,
             (Input::Path, _) => &self.panels.picker().unwrap().filename,
             (Input::Directory, _) => &self.panels.picker().unwrap().path,
             _ => return,
@@ -455,6 +454,26 @@ impl State {
         };
         let cmd = mods.cmd || (!crate::MAC && mods.ctrl);
         let p = &mut self.panels;
+        use slew_app::dialogs::preview::{FrameMode, Op as Image};
+        if field.is_none()
+            && p.ring.active == Some(Stop::Preview(Image::Viewport))
+            && matches!(p.host, Some(HostDialog::ExportPreview(_)))
+        {
+            let op = match k {
+                "up" => Some(Image::Pan(0, 1)),
+                "down" => Some(Image::Pan(0, -1)),
+                "left" => Some(Image::Pan(1, 0)),
+                "right" => Some(Image::Pan(-1, 0)),
+                "+" | "=" => Some(Image::Zoom(true)),
+                "-" | "−" => Some(Image::Zoom(false)),
+                "f" => Some(Image::FrameMode(FrameMode::Fit)),
+                _ => None,
+            };
+            if let Some(op) = op {
+                self.preview_op(op, mods.shift);
+                return true;
+            }
+        }
         let event = if p.trap_buttons() {
             match p.ring.step(k, mods.shift, field) {
                 Step::Focus(s) => {
@@ -474,6 +493,10 @@ impl State {
                 Step::Handled => return true,
                 Step::Dismiss => {
                     self.dismiss_dialog();
+                    return true;
+                }
+                Step::Dispatch(Event::Preview(op)) => {
+                    self.preview_op(op, mods.shift);
                     return true;
                 }
                 Step::Dispatch(e) => e,

@@ -405,7 +405,7 @@ fn retained_counter_and_invalidation() {
     w.accept_tick("atlas reset");
     assert_eq!(w.canvas.gpu.as_ref().unwrap().2.rebinds, rebinds + 1);
     w.act(Action::File(FileAction::ExportImage));
-    w.frame(None);
+    w.image_ready();
     assert_eq!(w.canvas.slots, 3);
     w.compare_cold("preview");
     w.key(Key::Escape, Mods::NONE);

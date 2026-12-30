@@ -1,6 +1,8 @@
 //! Save a viewport image without entering the circuit save/recovery transaction.
+mod worker;
 use super::{Dialog, Files, Mode, Picker, Response};
 use crate::{preferences::Preferences, storage};
+pub(crate) use worker::Service;
 
 use slew_editor::i18n::tr;
 use std::{
@@ -11,6 +13,7 @@ use std::{
 };
 
 pub(super) struct ExportTarget {
+    selected: PathBuf,
     pub(super) path: PathBuf,
     invalid: &'static str,
     pub(super) existing: Option<(u64, SystemTime)>,
@@ -31,7 +34,8 @@ impl ExportTarget {
 
     pub(super) fn write(&self, bytes: &[u8]) -> Result<(), String> {
         storage::atomic_replace(&self.path, bytes, None, || {
-            if storage::destination(&self.path)? != self.path
+            if storage::destination(&self.selected)? != self.path
+                || storage::destination(&self.path)? != self.path
                 || Self::inspect(&self.path, self.invalid)? != self.existing
             {
                 return Err("The export destination changed. Choose the file again.".into());
@@ -81,6 +85,7 @@ impl Files {
             return Err("Choose a separate file outside the recovery directory.".into());
         }
         Ok(ExportTarget {
+            selected: selected.to_owned(),
             invalid,
             existing: ExportTarget::inspect(&path, invalid)?,
             path,
@@ -94,19 +99,19 @@ impl Files {
         preferences: &Preferences,
         circuit_name: &str,
     ) {
-        let (target, png) = match (dialog, response) {
-            (dialog, Response::Wait) => {
-                self.dialog = Some(dialog);
-                return;
-            }
-            (Dialog::ImagePicker { preview, .. }, Response::Cancel) => {
+        let (target, png, preview) = match (dialog, response) {
+            (
+                Dialog::ImagePicker { preview, .. } | Dialog::ReplaceImage { preview, .. },
+                Response::Cancel,
+            ) => {
                 self.dialog = Some(Dialog::ExportPreview(Some(preview)));
                 return;
             }
             (_, Response::Cancel) => return,
-            (Dialog::ExportPreview(Some(preview)), Response::Captured(Ok(png))) => {
-                // Circuit names are user content. Never allow a suggested name to
-                // redirect the picker outside its current directory.
+            (Dialog::ExportPreview(Some(mut preview)), Response::Captured(encoded))
+                if preview.encoding && preview.key == encoded.key && preview.proof.is_some() =>
+            {
+                preview.encoding = false;
                 let stem = circuit_name
                     .trim()
                     .replace(|c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c), "_");
@@ -118,45 +123,64 @@ impl Files {
                         format!("{stem}.png"),
                     ),
                     preview,
-                    png,
+                    png: encoded.png,
                 });
                 return;
             }
-            (Dialog::ExportPreview(_), Response::Captured(Err(error))) => {
-                self.dialog = Some(Dialog::ImageMessage {
-                    title: "Image export failed",
-                    body: tr(&error).into(),
-                });
-                return;
-            }
-            (Dialog::ImagePicker { png, .. }, Response::Pick(path)) => {
+            (Dialog::ImagePicker { png, preview, .. }, Response::Pick(path)) => {
                 match self.export_target(Mode::ExportImage, &path, preferences) {
                     Ok(target) if target.existing.is_some() => {
-                        self.dialog = Some(Dialog::ReplaceImage { target, png });
+                        self.dialog = Some(Dialog::ReplaceImage {
+                            target,
+                            png,
+                            preview,
+                        });
                         return;
                     }
-                    Ok(target) => (target, png),
+                    Ok(target) => (target, png, preview),
                     Err(e) => {
-                        self.image_result(&path, Err(e));
+                        self.image_failure(preview, &path, e);
                         return;
                     }
                 }
             }
-            (Dialog::ReplaceImage { target, png }, Response::Replace) => (target, png),
-            _ => unreachable!("image export dialog returned an unrelated response"),
+            (
+                Dialog::ReplaceImage {
+                    target,
+                    png,
+                    preview,
+                },
+                Response::Replace,
+            ) => (target, png, preview),
+            (dialog, _) => {
+                self.dialog = Some(dialog);
+                return;
+            }
         };
-        self.image_result(&target.path, target.write(&png));
+        match target.write(&png) {
+            Ok(()) => {
+                self.dialog = Some(Dialog::ImageMessage {
+                    title: "Image exported",
+                    body: target.path.display().to_string(),
+                })
+            }
+            Err(e) => self.image_failure(preview, &target.path, e),
+        }
     }
 
-    fn image_result(&mut self, path: &Path, result: Result<(), String>) {
-        let (title, body) = match result {
-            Ok(()) => ("Image exported", path.display().to_string()),
-            Err(error) => (
-                "Image export failed",
-                format!("{}\n\n{}", path.display(), tr(&error)),
-            ),
-        };
-        self.dialog = Some(Dialog::ImageMessage { title, body });
+    fn image_failure(
+        &mut self,
+        mut preview: Box<crate::dialogs::ExportPreview>,
+        path: &Path,
+        error: String,
+    ) {
+        preview.warning = Some(format!(
+            "{} · {}\n{}",
+            tr("Image export failed"),
+            path.display(),
+            tr(&error)
+        ));
+        self.dialog = Some(Dialog::ExportPreview(Some(preview)));
     }
 }
 
