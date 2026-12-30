@@ -36,17 +36,16 @@ Release packages include the official plugins. Before opening plugin examples fr
 
 ### Browse & Install
 
-1. Choose **Project → Manage Libraries…** or the **+** beside **Libraries** (on **Project**) or **Plugins** (on **Components**). Select **Browse libraries**. Badges identify project neighbors, the user store, configured directories and bundled libraries.
-2. Choose **Install Library File…** to copy a validated `.lrs` or `.wasm` file into your user store. Slew reuses an identical file and reports a conflict if the contents differ. Install any required Wasm files separately.
-3. Choose **Add to Project** on a listed library. The manager stays open and reports each result so you can add several libraries before closing with **×**. A Wasm module registers its tools under **Components → Plugins**. A circuit library adds read-only snapshots of all public exports, including the helpers they need, under **Project → Libraries**. Transitive helpers stay hidden from the explorer and public exports.
+Open **Project → Manage Libraries…** or use the **+** beside **Libraries** or **Plugins**. The three tabs share one draft. Use **Ctrl+F** (**Cmd+F** on macOS) to filter by name, identity, path, tool or circuit. The search stays in place when you choose a file or change tabs.
 
-Use **Ctrl+F** (**Cmd+F** on macOS) to search **Project Libraries** and **Browse libraries**. Each word must occur somewhere in the library’s name, identity, status, origin, path, public circuits or tools. The search stays in place across updates and file selection. Press **Esc** to clear it.
+1. In **Browse libraries**, choose **Add to Project** on a project neighbor, user-store file, configured directory entry or bundled library. To copy a local file into the user store, choose **Install Library File…**. After confirming the installation, you can add it from the list.
+2. To switch sources, choose **Relink…** in **Project Libraries**, even on a **Synced** row. You can also add another copy in **Browse libraries**. The same circuit library ID or plugin ID and version turns the addition into a switch, even after **Remove from Project…**. Slew checks existing circuit and Pin identities or the plugin tools used in the project.
+3. Check the pending badges and footer count. **Undo change** clears a row’s change. **Discard changes** clears the whole draft. Closing with **×** or **Esc** while changes are pending asks whether to discard them.
+4. Choose **Confirm** to check all changes together. If a check fails, the manager keeps the draft and shows what to fix. After a successful commit, the manager stays open on the same tab. A single **Undo** restores all project edits. Store operations are permanent.
 
-Drag a snapshot onto a local circuit to place an instance. Double-click its entry to inspect it. Its read-only banner offers **Detach to Local** to edit an independent copy, or **Open Source** to open the resolved library after handling any unsaved changes. To make all snapshots from one library editable together, choose **Detach** on its **Project Libraries** row.
+A Wasm module registers tools under **Components → Plugins**. A circuit library adds read-only snapshots of its public exports under **Project → Libraries**. Required private helpers stay hidden. Drag a snapshot onto a local circuit to place an instance or double-click to inspect it. Its banner offers **Detach to Local** and **Open Source**.
 
-Choose **Remove from Project…** on a **Project Libraries** row to review the impact. Removing an unused circuit library removes its embedded exports and helpers. Removing an unused Wasm plugin clears only the selected version’s registration. Both changes support **Undo** and leave files on disk untouched. **Esc** or **×** returns to the filtered list.
-
-When circuits still use a library, the review lists the parent circuits and instance IDs. Choose **Back** to edit those instances or **Detach to Local** to keep the complete circuit library as editable local definitions with the same connections. Detaching preserves Wasm instances. Remove all instances of a plugin before removing its registration. If a plugin is missing or incompatible, use **Relink…** to locate a matching module.
+**Remove from Project…** removes an unused library’s embedded exports and helpers or unregisters the selected plugin version. It leaves files on disk. If instances remain at confirmation, the manager lists their parent circuits and IDs. Add a replacement or remove the instances before trying again. To keep a circuit library as editable local definitions, choose **Detach** instead. This preserves its connections and Wasm instances.
 
 ### Plugin repositories
 
@@ -54,18 +53,19 @@ Under **Settings → Libraries → Plugin repositories**, use **Add official rep
 
 1. Open **Project → Manage Libraries… → Repositories**. Choose a saved source or the official shortcut, or type a one-time reference. Only **Fetch** or **Enter** in the reference field requests the manifest.
 2. Press **Ctrl+F** to filter the results by localized or original name, plugin ID, version or filename. This search runs locally. **Incompatible** explains the required ABI or minimum Slew version.
-3. For a trusted source, choose **Download & Install** on an **Available** or **Update available** row. **Cancel** stops a pending request. Slew verifies the module before saving it in `$CONFIG/slew/libraries/`. A matching digest shows **Installed**. A different version or digest for the same ID shows **Update available**. Conflicting files are never overwritten.
-4. The manager stays open. Already registered dependencies can become available immediately. To register a new module, switch to **Browse libraries** and choose **Add to Project**. Installation alone leaves the document and undo history unchanged.
+3. Choose **Stage for Project** to switch a local plugin to the repository copy or register a new one. **Installed** means the user store already has that exact module. You can still stage it to switch the project without downloading it again.
+4. Use **Download & Install** to queue an installation. It also replaces a pending project removal of the same plugin ID and version. If the store has a conflicting filename or identity, stage **Delete from Store…** on that exact old entry in **Browse libraries** before confirming.
+5. Choose **Confirm** to download and verify all queued modules. **Cancel** stops a pending request. Inspect any permanent file changes before approving them.
 
 Opening a project or the manager, switching tabs, checking local sources, searching, resolving dependencies and running a simulation all work offline. See [repository verification](plugins.md#repository-verification) for compatibility and trust checks.
 
 ### Delete a file from the user store
 
-On **Browse libraries**, choose **Delete from Store…** to review the exact file, then **Delete File** to delete it permanently. Project Undo cannot restore a deleted file. Other projects or sessions may still depend on it. **Cancel**, **Esc** and **×** return to the filtered list. If the file changes during review, check the refreshed entry and confirm again.
+On **Browse libraries**, choose **Delete from Store…** to stage deletion. **Confirm** checks the complete draft and lists the exact paths to delete or replace. Choose **Apply changes** only after checking this list. **Cancel** returns to the draft. Pressing **Enter** alone cannot approve the operation. Other projects may depend on these files, and project **Undo** cannot restore them.
 
 Only verified, direct `.lrs` and `.wasm` files in `$CONFIG/slew/libraries/` qualify, including manually copied files. Project neighbors, configured and bundled libraries, nested files, links and protected locations are excluded. Deletion is unavailable on platforms where Slew cannot verify file identity and link count, including Windows.
 
-Slew blocks deletion of Wasm dependencies used by the current project, including registrations without instances and tools in hidden helpers. A circuit source can be deleted after review. Embedded snapshots remain usable. Another matching source may resolve instead, or the source may go offline until you relink it. Updates, **Open Source** and bundle export with locked sources require a usable source.
+Slew checks the final project, including registrations without instances and tools in hidden helpers. If it still needs a Wasm file, remove the unused registration, switch to another copy or stage a verified replacement in the same draft. A circuit source can be deleted after review. Embedded snapshots remain usable. Another matching source may resolve instead, or the source may go offline until you relink it. Updates, **Open Source** and bundle export with locked sources require a usable source.
 
 ### Review changes
 
@@ -78,7 +78,7 @@ In **Project → Manage Libraries…**, choose **Check Updates** at the top righ
 | **Source offline** | Continue using embedded circuits. Choose **Relink…** to locate the source for updates. |
 | **Missing** or **Mismatch** | Read the diagnostic and choose **Relink…**. Unresolved Wasm tools keep static graphics and output `E`. |
 
-The preview lists added, removed and changed pins, then shows affected parent instances and contact positions. Check for disconnections and width mismatches. **Apply Update** keeps existing wires in place and makes one undoable edit. If the source changes during review, check again before applying it.
+The preview lists added, removed and changed pins, then shows affected parent instances and contact positions. Check for disconnections and width mismatches. Choose **Stage update**, then **Confirm** to apply the reviewed change with the rest of the draft. Wires keep their coordinates. If the source changes during review, check again before applying it.
 
 ## Portable bundles
 

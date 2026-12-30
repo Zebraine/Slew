@@ -29,6 +29,7 @@ Record major architectural changes here. Number each record in sequence and use 
 | [0023](0023-export-frame-and-render-policy.md) | Partially superseded by [ADR 0024](0024-live-image-preview.md) | Resolve document ink before caching and produce exact CPU export proofs |
 | [0024](0024-live-image-preview.md) | Accepted | Replay the export frame on the GPU and encode only on request |
 | [0025](0025-external-plugin-repositories-and-split.md) | Accepted, implemented | Distribute plugins from external repositories and pin official release assets |
+| [0026](0026-staged-library-changes.md) | Accepted, implemented | Validate a library draft and commit project changes together |
 
 Acceptance records a design choice. The [project README](../../README.md) describes the desktop users can run today.
 

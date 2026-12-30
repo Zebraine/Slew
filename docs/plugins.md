@@ -29,9 +29,11 @@ Use `Evaluate` only for reset and explicit actions. During simulation, `StableOu
 
 ## Loading and dependency resolution
 
-Open [**Project → Manage Libraries…**](desktop.md#libraries) to browse and install circuit libraries and Wasm modules. **Add to Project** registers a module’s tools under **Components → Plugins** or embeds a library’s public circuits and required helpers under **Project → Libraries**.
+In [**Project → Manage Libraries…**](desktop.md#libraries), **Add to Project** stages a module registration or embeds a circuit library’s public circuits and required helpers on **Confirm**. **Remove from Project…** stages removal. Slew checks remaining instances across local circuits, snapshots and hidden helpers when you confirm.
 
-**Remove from Project…** unregisters an unused module in one undoable edit. [**Delete from Store…**](desktop.md#delete-a-file-from-the-user-store) permanently removes an eligible file after confirmation. Slew blocks deletion of a Wasm file referenced by the open project. Other projects may also depend on that file.
+To switch a local module to a repository copy, use **Repositories → Fetch → Stage for Project**. For a file already on disk, choose **Browse libraries → Add to Project** or **Project Libraries → Relink…**, including on a synced row. The same ID and version replace the binding even if you staged removal first. Every existing instance must match the replacement’s tool definition. Confirmed project edits share one **Undo**.
+
+[**Delete from Store…**](desktop.md#delete-a-file-from-the-user-store) queues a permanent deletion. If a store module conflicts with the new download, queue deletion of that exact file in the same draft. Slew checks the final dependencies and asks you to review all permanent changes together. Project Undo leaves the store unchanged. Other projects may still use those files.
 
 Slew searches three tiers in order for circuit sources and modules.
 
@@ -45,11 +47,13 @@ The CLI reads user search paths only with `--library-config FILE` before the com
 
 ## Repository verification
 
-Save sources under **Settings → Libraries → Plugin repositories** or enter a one-time reference in [**Manage Libraries… → Repositories**](desktop.md#plugin-repositories). GitHub references `owner/repo` and `owner/repo@tag` select the latest or tagged release’s `slew-plugins.json` asset. A direct HTTPS URL points to the manifest. The desktop contacts a repository only for **Fetch** (including **Enter** in the reference field) or **Download & Install**. Project loading, library discovery, dependency resolution and simulation use local files only.
+Save sources under **Settings → Libraries → Plugin repositories** or enter a one-time reference in [**Manage Libraries… → Repositories**](desktop.md#plugin-repositories). GitHub references `owner/repo` and `owner/repo@tag` select the latest or tagged release’s `slew-plugins.json` asset. A direct HTTPS URL points to the manifest. The desktop contacts a repository only for **Fetch** (including **Enter** in the reference field) or when you **Confirm** a draft containing downloads. Project loading, library discovery, dependency resolution and simulation use local files only.
 
 **Fetch** reads a [schema 1 manifest](adr/0025-external-plugin-repositories-and-split.md#repository-manifest) of at most 1 MiB. Only Wasm entries are supported. Plugins requiring an ABI other than 5 or a newer Slew release remain visible with installation disabled. Search and tab changes reuse the downloaded manifest for the current manager session.
 
-Choose sources you trust. The manifest supplies the expected hash, so a compromised publisher could change both a module and its hash. **Download & Install** checks the selected file’s size (up to 4 MiB) and SHA-256, rejects Wasm imports, then validates ABI 5 and the exact `Describe` ID and version in Wasmtime. The user store publishes verified files atomically and refuses conflicting filenames or identities. Installation refreshes local availability without editing the project. Use **Browse libraries → Add to Project** for an undoable registration.
+Choose sources you trust. The manifest supplies the expected hash, so a compromised publisher could change both a module and its hash. **Installed** requires the same ID, version and SHA-256 in the user store. A copy beside the project or in another search directory does not earn this badge.
+
+**Download & Install** queues a store installation. **Stage for Project** also queues a project binding and reuses an exact installed copy when available. On **Confirm**, Slew checks each download’s size (up to 4 MiB) and SHA-256, rejects Wasm imports, then validates ABI 5 and the exact `Describe` ID and version in Wasmtime. The manager limits staged installation bytes to 64 MiB per batch. No modules are published if any check fails. A store installation alone refreshes local availability and leaves project history unchanged.
 
 ## Resource limits and faults
 
