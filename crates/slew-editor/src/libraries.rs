@@ -318,7 +318,118 @@ fn vendor(
     Ok((candidate, exported))
 }
 
+fn prepare_import(
+    project: &Project,
+    source: CircuitLibrarySource,
+    upstream: &Project,
+    selected_circuit_agent_ids: &[String],
+) -> Result<(Project, Vec<Id>), String> {
+    source.validate()?;
+    validate(upstream)?;
+    validate(project)?;
+    if project.circuit_libraries.iter().any(|s| s.id == source.id) {
+        return Err("Library already imported. Use a library update.".into());
+    }
+    let mut requested: BTreeSet<_> = selected_circuit_agent_ids.iter().cloned().collect();
+    let mut roots = BTreeSet::new();
+    for d in upstream.circuits.iter().filter(|d| d.is_exported()) {
+        if selected_circuit_agent_ids.is_empty() || requested.remove(&circuit_key(d)?) {
+            roots.insert(d.id);
+        }
+    }
+    if roots.is_empty() || !requested.is_empty() {
+        return Err("Select existing public library circuits.".into());
+    }
+    let (candidate, exported) = vendor(project, &source, upstream, &roots)?;
+    Ok((candidate, exported))
+}
+
+/// An unpublished document. This has no editor, history or runtime observer.
+/// The host checks the revision before committing the validated result.
+pub struct LibraryBatch(Project);
+
+impl LibraryBatch {
+    pub fn new(project: Project) -> Self {
+        Self(project)
+    }
+    pub fn project(&self) -> &Project {
+        &self.0
+    }
+
+    /// A change of source must satisfy every saved circuit and Pin. Only
+    /// an explicitly reviewed update may change an existing interface.
+    pub fn bind(
+        &mut self,
+        source: CircuitLibrarySource,
+        upstream: &Project,
+        reviewed: bool,
+    ) -> Result<(), String> {
+        source.validate()?;
+        if self.0.circuit_libraries.iter().any(|s| s.id == source.id) {
+            let (diff, mut next) =
+                update::prepare_update(&self.0, &source.id, upstream, &source.content_sha256)?;
+            if !reviewed && !diff.interface_compatible {
+                return Err(
+                    "The replacement does not match the imported circuits and Pins.".into(),
+                );
+            }
+            if let Some(current) = next
+                .circuit_libraries
+                .iter_mut()
+                .find(|s| s.id == source.id)
+            {
+                *current = source;
+            }
+            self.0 = next;
+        } else {
+            self.0 = prepare_import(&self.0, source, upstream, &[])?.0;
+        }
+        Ok(())
+    }
+
+    pub fn detach(&mut self, library: &str) -> Result<(), String> {
+        detach(&mut self.0, library)
+    }
+
+    pub fn remove(&mut self, library: &str) -> Result<(), String> {
+        remove_snapshots(&mut self.0, library)
+    }
+
+    pub fn plugin_sources(&mut self) -> &mut Vec<slew_core::plugin::PluginSource> {
+        &mut self.0.plugin_sources
+    }
+
+    pub fn validate(self) -> Result<ValidatedLibraries, String> {
+        validate(&self.0)?;
+        Ok(ValidatedLibraries(self.0))
+    }
+}
+
+pub struct ValidatedLibraries(Project);
+impl ValidatedLibraries {
+    pub fn project(&self) -> &Project {
+        &self.0
+    }
+}
+
+fn remove_snapshots(project: &mut Project, library: &str) -> Result<(), String> {
+    if inspect_remove_circuit_library(project, library)?
+        .usage
+        .instances
+        != 0
+    {
+        return Err("Other circuits still use this library.".into());
+    }
+    project.circuits.retain(|d| origin(d, library).is_none());
+    project.circuit_libraries.retain(|s| s.id != library);
+    Ok(())
+}
+
 impl<O: ProjectObserver> Editor<O> {
+    pub fn commit_libraries(&mut self, batch: ValidatedLibraries) {
+        self.commit_library(batch.0);
+    }
+
     fn prepare_library(&mut self) {
         self.cancel_gesture();
         self.commit_properties();
@@ -333,25 +444,13 @@ impl<O: ProjectObserver> Editor<O> {
         upstream: &Project,
         selected_circuit_agent_ids: &[String],
     ) -> Result<Vec<Id>, String> {
-        source.validate()?;
-        validate(upstream)?;
         self.prepare_library();
-        let project = &self.session.project;
-        validate(project)?;
-        if project.circuit_libraries.iter().any(|s| s.id == source.id) {
-            return Err("Library already imported. Use a library update.".into());
-        }
-        let mut requested: BTreeSet<_> = selected_circuit_agent_ids.iter().cloned().collect();
-        let mut roots = BTreeSet::new();
-        for d in upstream.circuits.iter().filter(|d| d.is_exported()) {
-            if selected_circuit_agent_ids.is_empty() || requested.remove(&circuit_key(d)?) {
-                roots.insert(d.id);
-            }
-        }
-        if roots.is_empty() || !requested.is_empty() {
-            return Err("Select existing public library circuits.".into());
-        }
-        let (candidate, exported) = vendor(project, &source, upstream, &roots)?;
+        let (candidate, exported) = prepare_import(
+            &self.session.project,
+            source,
+            upstream,
+            selected_circuit_agent_ids,
+        )?;
         self.commit_library(candidate);
         Ok(exported)
     }
@@ -360,15 +459,7 @@ impl<O: ProjectObserver> Editor<O> {
     pub fn detach_library(&mut self, library_id: &str) -> Result<(), String> {
         self.prepare_library();
         let mut project = self.session.project.clone();
-        if !project.circuit_libraries.iter().any(|s| s.id == library_id) {
-            return Err("Choose a circuit library.".into());
-        }
-        for def in &mut project.circuits {
-            if origin(def, library_id).is_some() {
-                def.library_origin = None;
-            }
-        }
-        remove_unused_source(&mut project, library_id);
+        detach(&mut project, library_id)?;
         validate(&project)?;
         self.commit_library(project);
         Ok(())
@@ -411,4 +502,17 @@ impl<O: ProjectObserver> Editor<O> {
         self.commit_library(project);
         Ok(())
     }
+}
+
+fn detach(project: &mut Project, library_id: &str) -> Result<(), String> {
+    if !project.circuit_libraries.iter().any(|s| s.id == library_id) {
+        return Err("Choose a circuit library.".into());
+    }
+    for def in &mut project.circuits {
+        if origin(def, library_id).is_some() {
+            def.library_origin = None;
+        }
+    }
+    remove_unused_source(project, library_id);
+    Ok(())
 }

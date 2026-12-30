@@ -662,3 +662,32 @@ fn plugin_removal_blocks_inferred_and_snapshot_uses_and_guards_paste() {
     assert_eq!(editor.session.project.plugin_sources, [sibling]);
     assert_eq!(editor.session.checkpoint(), removed);
 }
+
+#[test]
+fn batch_switch_preserves_parent_and_rejects_missing_pin_before_single_commit() {
+    let mut editor = Editor::<()>::default();
+    let mut up = upstream();
+    let id = editor.import_circuit_library(source(), &up, &[]).unwrap()[0];
+    editor.set_tool(Tool::Place(Kind::Subcircuit(id)));
+    editor.place(Point::new(120, 120));
+    let before = editor.session.project.clone();
+    let mut next = source();
+    next.path = "store/blocks.lrs".into();
+    let mut batch = LibraryBatch::new(before.clone());
+    batch.bind(next.clone(), &up, false).unwrap();
+    batch.plugin_sources()[0].path = "other.wasm".into();
+    let pin = up.main_circuit().circuit.components[1].id;
+    up.main_circuit_mut()
+        .circuit
+        .agent_ids
+        .items
+        .insert(pin, 9001);
+    assert!(batch.bind(next.clone(), &up, false).is_err());
+    assert_eq!(editor.session.project, before);
+    editor.commit_libraries(batch.validate().unwrap());
+    assert_eq!(editor.session.project.circuits, before.circuits);
+    assert_eq!(editor.session.project.circuit_libraries, [next]);
+    assert_eq!(editor.session.project.plugin_sources[0].path, "other.wasm");
+    editor.undo();
+    assert_eq!(editor.session.project, before);
+}

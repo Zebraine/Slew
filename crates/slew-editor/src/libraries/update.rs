@@ -273,7 +273,7 @@ fn same_snapshot(old: &CircuitDefinition, next: &CircuitDefinition) -> bool {
     })
 }
 
-fn prepare_update(
+pub(super) fn prepare_update(
     project: &Project,
     library_id: &str,
     upstream: &Project,

@@ -131,13 +131,8 @@ pub fn inspect_remove_plugin_source(
 impl<O: ProjectObserver> Editor<O> {
     pub fn remove_circuit_library(&mut self, library: &str) -> Result<(), String> {
         self.prepare_library();
-        let impact = inspect_remove_circuit_library(&self.session.project, library)?;
-        if impact.usage.instances != 0 {
-            return Err("Other circuits still use this library.".into());
-        }
         let mut candidate = self.session.project.clone();
-        candidate.circuits.retain(|d| origin(d, library).is_none());
-        candidate.circuit_libraries.retain(|s| s.id != library);
+        remove_snapshots(&mut candidate, library)?;
         validate(&candidate)?;
         self.commit_library(candidate);
         Ok(())
