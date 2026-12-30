@@ -163,3 +163,57 @@ fn stale_targets_and_mismatched_analysis_cannot_replace_a_definition() {
     a.rename(true, 0, "Other".into()).unwrap();
     assert!(RebuildTarget::bind(&d, &a).is_err());
 }
+
+#[test]
+fn preview_counts_instances_without_touching_the_document() {
+    let (mut a, d) = fixture();
+    let mut project = Project::single("child", d.circuit);
+    let child = project.main;
+    let target = RebuildTarget::bind(project.main_circuit(), &a).unwrap();
+    let parent = project.add("parent".into()).unwrap();
+    for x in [0, 200] {
+        let instance = project.instance(child, Point::new(x, 0)).unwrap();
+        project
+            .circuit_mut(parent)
+            .unwrap()
+            .circuit
+            .add_component(instance);
+    }
+    let before = project.clone();
+    a.swap(true, 0, 1).unwrap();
+    assert_eq!(
+        target.preview(&project, &a).unwrap(),
+        Impact {
+            parents: 1,
+            ..Default::default()
+        }
+    );
+    a.rename(true, 1, "Other".into()).unwrap();
+    assert_eq!(
+        target.preview(&project, &a).unwrap(),
+        Impact {
+            interface_changed: true,
+            parents: 1,
+            removed: 2,
+            changed: 2
+        }
+    );
+    assert_eq!(project, before);
+    project.main_circuit_mut().name = "edited".into();
+    assert!(target.preview(&project, &a).is_err());
+    project.main_circuit_mut().library_origin = Some(crate::CircuitOrigin {
+        library_id: "source".into(),
+        source_circuit_agent_id: "child".into(),
+        interface_hash: String::new(),
+        pin_map: Default::default(),
+        transitive: false,
+    });
+    let library = RebuildTarget::bind_named(project.main_circuit());
+    assert!(
+        library
+            .preview(&project, &a)
+            .unwrap_err()
+            .message
+            .contains("read-only")
+    );
+}

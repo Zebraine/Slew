@@ -21,6 +21,15 @@ pub fn analysis_pins(circuit: &Circuit) -> Vec<&Component> {
     pins
 }
 
+/// Contact counts include every instance, while each parent is counted once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Impact {
+    pub interface_changed: bool,
+    pub parents: usize,
+    pub removed: usize,
+    pub changed: usize,
+}
+
 #[derive(Clone)]
 pub struct RebuildTarget {
     original: Arc<CircuitDefinition>,
@@ -79,6 +88,81 @@ impl RebuildTarget {
     }
     pub fn name(&self) -> &str {
         &self.original.name
+    }
+
+    pub fn validate<'a>(&self, project: &'a crate::Project) -> Result<&'a CircuitDefinition> {
+        let current = project
+            .circuit(self.id())
+            .filter(|d| *d == self.original.as_ref())
+            .ok_or_else(|| {
+                Error::new("The circuit changed during analysis. Please analyze it again.")
+            })?;
+        if current.is_read_only() {
+            return Err(Error::new(
+                "Library circuits are read-only. Detach this circuit to edit it.",
+            ));
+        }
+        Ok(current)
+    }
+
+    /// The standard layout places each side in list order. Rebuild just its Pins
+    /// with the real identity/appearance rules, without evaluating any logic.
+    pub fn preview(&self, project: &crate::Project, analysis: &Analysis) -> Result<Impact> {
+        let current = self.validate(project)?;
+        let mut pins = Circuit::default();
+        for (output, name) in analysis
+            .inputs()
+            .iter()
+            .map(|s| (false, s.as_str()))
+            .chain(analysis.outputs().iter().map(|o| (true, o.name())))
+        {
+            let mut pin =
+                Component::new(Kind::Pin, Point::new(0, 10 * pins.components.len() as i32));
+            pin.label = name.to_owned();
+            pin.output = output;
+            if output {
+                pin.facing = crate::Facing::West;
+            }
+            pins.add_component(pin);
+        }
+        let next = CircuitDefinition {
+            circuit: self.rebuild(current, pins)?,
+            ..current.clone()
+        }
+        .interface();
+        let old = current.interface();
+        let ports: BTreeMap<_, _> = next.ports.iter().map(|p| (p.pin, p)).collect();
+        let mut removed = 0;
+        let mut changed = 0;
+        for port in &old.ports {
+            match ports.get(&port.pin) {
+                None => removed += 1,
+                Some(new)
+                    if new.offset != port.offset
+                        || new.bits != port.bits
+                        || new.output != port.output =>
+                {
+                    changed += 1
+                }
+                _ => {}
+            }
+        }
+        let mut impact = Impact {
+            interface_changed: removed + changed > 0 || next.ports.len() != old.ports.len(),
+            ..Impact::default()
+        };
+        for parent in &project.circuits {
+            let instances = parent
+                .circuit
+                .components
+                .iter()
+                .filter(|c| c.kind == Kind::Subcircuit(self.id()))
+                .count();
+            impact.parents += usize::from(instances > 0);
+            impact.removed += instances * removed;
+            impact.changed += instances * changed;
+        }
+        Ok(impact)
     }
 
     /// Prepare a replacement without mutating the target or its parent circuits.

@@ -405,3 +405,21 @@ fn associative_branches_split_evenly_and_keep_operand_order() {
         }
     }
 }
+
+#[test]
+fn loss_counts_match_collapsed_rows_and_unicode_bounds_are_exact() {
+    let mut a = Analysis::default();
+    a.add_input("甲".repeat(32)).unwrap();
+    assert!(a.add_input("乙".repeat(33)).is_err());
+    assert!(a.add_output("甲".repeat(32)).is_err());
+    a.add_input("乙_2".into()).unwrap();
+    a.add_output("值".into()).unwrap();
+    a.apply_expression(0, "乙_2").unwrap();
+    assert_eq!(a.collapsed_cells(0), 0);
+    assert_eq!(a.collapsed_cells(1), 2);
+    a.remove(true, 1).unwrap();
+    assert_eq!(a.outputs()[0].values(), [Cell::DontCare; 2]);
+    let text = format!("{}1", " ".repeat(16_383));
+    a.apply_expression(0, &text).unwrap();
+    assert!(a.apply_expression(0, &(text + " ")).is_err());
+}

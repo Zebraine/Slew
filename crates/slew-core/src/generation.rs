@@ -8,7 +8,7 @@ mod layout;
 mod minimize;
 mod mode;
 mod rebuild;
-pub use rebuild::{RebuildTarget, analysis_pins};
+pub use rebuild::{Impact, RebuildTarget, analysis_pins};
 #[cfg(test)]
 mod tests;
 
@@ -252,6 +252,30 @@ impl Analysis {
         }
         Ok(())
     }
+    /// Number of merged output cells that would lose a distinction between rows.
+    pub fn collapsed_cells(&self, input: usize) -> usize {
+        if self.expression_mode || input >= self.inputs.len() {
+            return 0;
+        }
+        let bit = 1 << (self.inputs.len() - input - 1);
+        self.outputs
+            .iter()
+            .map(|output| {
+                output
+                    .values
+                    .chunks_exact(bit * 2)
+                    .map(|pair| {
+                        pair[..bit]
+                            .iter()
+                            .zip(&pair[bit..])
+                            .filter(|(a, b)| a != b)
+                            .count()
+                    })
+                    .sum::<usize>()
+            })
+            .sum()
+    }
+
     pub fn remove(&mut self, input: bool, index: usize) -> Result<()> {
         self.check_index(input, index)?;
         if input && self.expression_mode {
