@@ -86,7 +86,8 @@ pub(super) fn decode_settings(bytes: &[u8]) -> Result<Settings, String> {
         return Err("File exceeds the 8 MiB limit.".into());
     }
     // Host history and geometry can occur in a local config copied by the user.
-    // Deserialize only the portable sections, retaining serde's strict field checks.
+    // Validate host libraries too, but import only portable settings. Both
+    // directories and repositories belong to the destination machine.
     let file: File<IgnoredAny, IgnoredAny, IgnoredAny> =
         serde_json::from_slice(bytes).map_err(|error| match error.classify() {
             serde_json::error::Category::Data => {

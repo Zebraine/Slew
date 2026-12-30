@@ -7,7 +7,7 @@ fn config(version: u32, hz: u32) -> File {
 
 #[test]
 fn unlimited_is_distinct_from_the_default_and_requires_v21() {
-    assert_eq!(CONFIG_VERSION, 22);
+    assert_eq!(CONFIG_VERSION, 23);
     assert_eq!(TickHz::default().hz().unwrap().get(), 4);
     assert_eq!(TickHz::new(0), Some(TickHz::UNLIMITED));
     assert!(TickHz::UNLIMITED.is_unlimited());
@@ -76,4 +76,59 @@ fn library_search_paths_require_v22_and_reject_invalid_sections() {
     file.validate_local().unwrap();
     assert_eq!(file.libraries.as_ref().unwrap().directories, paths);
     assert!(file.portable().libraries.is_none());
+}
+
+#[test]
+fn repositories_are_ordered_distinct_remote_references_since_v23() {
+    for version in 1..=22 {
+        let old = config(version, 4);
+        old.validate_local().unwrap();
+        assert!(old.libraries.unwrap_or_default().repositories.is_empty());
+    }
+    let file = |version, repositories: serde_json::Value| {
+        serde_json::from_value::<File>(json!({
+            "version":version, "libraries":{"repositories":repositories,"directories":["/offline"]}
+        }))
+    };
+    assert!(file(22, json!(["a/b"])).unwrap().validate_local().is_err());
+    let mut references = (0..14)
+        .map(|i| format!("org/plugins@v{i}"))
+        .collect::<Vec<_>>();
+    references.extend(["https://example.org/path/index".into(), "org/plugin".into()]);
+    let valid = file(23, json!(references)).unwrap();
+    valid.validate_local().unwrap();
+    let restored: File = serde_json::from_slice(&serde_json::to_vec(&valid).unwrap()).unwrap();
+    assert_eq!(
+        restored.libraries.as_ref().unwrap().repositories,
+        references
+    );
+    assert_eq!(
+        restored.libraries.as_ref().unwrap().directories,
+        ["/offline"]
+    );
+    assert!(restored.portable().libraries.is_none());
+    references.push("org/extra".into());
+    for invalid in [
+        json!(null),
+        json!({}),
+        json!([""]),
+        json!(["a/b", "a/b"]),
+        json!([
+            "a/b",
+            "https://github.com/a/b/releases/latest/download/slew-plugins.json"
+        ]),
+        json!(["./b"]),
+        json!(["a/b@.."]),
+        json!(["a/b@x/y"]),
+        json!(["http://127.0.0.1"]),
+        json!(["file:///tmp/foo"]),
+        json!(["https://user@host"]),
+        json!(["https://host/#"]),
+        json!(references),
+    ] {
+        assert!(
+            !file(23, invalid.clone()).is_ok_and(|f| f.validate_local().is_ok()),
+            "{invalid}"
+        );
+    }
 }

@@ -1,16 +1,19 @@
 pub const DEFAULT_TICK_HZ: u32 = 4;
 pub const MAX_TICK_HZ: u32 = 32768;
-pub const CONFIG_VERSION: u32 = 22;
+pub const CONFIG_VERSION: u32 = 23;
 
 /// Additional host search locations, in precedence order. Offline paths remain valid.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Libraries {
     pub directories: Vec<String>,
+    /// Host-only sources for explicit repository operations.
+    pub repositories: Vec<String>,
 }
 
 impl Libraries {
     pub const MAX_DIRECTORIES: usize = 16;
+    pub const MAX_REPOSITORIES: usize = 16;
     pub const MAX_PATH_BYTES: usize = 1024;
 
     pub fn validate(&self) -> Result<(), &'static str> {
@@ -23,6 +26,14 @@ impl Libraries {
             })
         {
             return Err("Invalid or duplicate library directories.");
+        }
+        let mut seen = std::collections::HashSet::new();
+        if self.repositories.len() > Self::MAX_REPOSITORIES
+            || self.repositories.iter().any(|reference| {
+                crate::repository::remote_reference(reference).is_none_or(|url| !seen.insert(url))
+            })
+        {
+            return Err("Invalid or duplicate library repositories.");
         }
         Ok(())
     }

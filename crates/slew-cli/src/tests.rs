@@ -34,7 +34,7 @@ impl Drop for Temp {
 }
 
 #[test]
-fn settings_catalog_and_patch_preserve_unlimited_ticks_in_v22() {
+fn settings_catalog_and_patch_preserve_unlimited_ticks_in_v23() {
     let catalog = settings::catalog();
     let key = "simulation.tick_hz";
     let entry = catalog["entries"]
@@ -43,7 +43,7 @@ fn settings_catalog_and_patch_preserve_unlimited_ticks_in_v22() {
         .iter()
         .find(|e| e["key"] == key)
         .unwrap();
-    assert_eq!(catalog["version"], 22);
+    assert_eq!(catalog["version"], 23);
     assert_eq!(entry["minimum"], 0);
     assert_eq!(entry["maximum"], 32768);
     assert_eq!(entry["default"], 4);
@@ -57,8 +57,9 @@ fn settings_catalog_and_patch_preserve_unlimited_ticks_in_v22() {
     };
     let patched = settings::patch(&path, None, vec![op], false).unwrap();
     let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(saved["version"], 22);
+    assert_eq!(saved["version"], 23);
     assert_eq!(saved["libraries"]["directories"], json!([]));
+    assert_eq!(saved["libraries"]["repositories"], json!([]));
     assert_eq!(saved["simulation"]["tick_hz"], 0);
     let read = settings::get(&path).unwrap();
     assert_eq!(read["settings"], patched["settings"]);
@@ -106,7 +107,7 @@ fn settings_patch_upgrades_library_paths_atomically_and_preserves_search_order()
     let saved = settings::get(&path).unwrap();
     assert_eq!(saved["settings"]["libraries"]["directories"], paths);
     assert_eq!(saved["settings"]["simulation"]["tick_hz"], 0);
-    assert_eq!(saved["version"], 22);
+    assert_eq!(saved["version"], 23);
 }
 
 #[test]

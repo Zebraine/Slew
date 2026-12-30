@@ -15,7 +15,11 @@ pub struct File<R = Vec<String>, W = WindowState, P = WorkspaceLayout> {
     pub shortcuts: Shortcuts,
     #[serde(default)]
     pub files: FileSettings,
-    #[serde(default, deserialize_with = "present")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub workspace: Option<WorkspaceSettings>,
     #[serde(
         default,
@@ -259,6 +263,9 @@ impl<R, W, P> File<R, W, P> {
             return Err("Unknown or invalid settings.");
         }
         if let Some(libraries) = &self.libraries {
+            if self.version < 23 && !libraries.repositories.is_empty() {
+                return Err("Unknown or invalid settings.");
+            }
             libraries.validate()?;
         }
         let workspace = self.workspace.unwrap_or_default();

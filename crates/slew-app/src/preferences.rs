@@ -251,7 +251,10 @@ impl Preferences {
         let baseline = self.loaded.config.settings.clone();
         let directory_changed =
             workspace.host.fallback_directory.as_deref() != self.loaded.config.plugins.directory();
-        let libraries_changed = workspace.host.libraries != self.loaded.config.libraries;
+        let directories_changed =
+            workspace.host.libraries.directories != self.loaded.config.libraries.directories;
+        let repositories_changed =
+            workspace.host.libraries.repositories != self.loaded.config.libraries.repositories;
         let recent_changed = workspace.recent() != self.loaded.config.recent;
         if self.path.is_none() {
             self.path = config_path();
@@ -284,8 +287,11 @@ impl Preferences {
             workspace.host.fallback_directory =
                 loaded.config.plugins.directory().map(Path::to_owned);
         }
-        if !libraries_changed {
-            workspace.host.libraries = loaded.config.libraries.clone();
+        if !directories_changed {
+            workspace.host.libraries.directories = loaded.config.libraries.directories.clone();
+        }
+        if !repositories_changed {
+            workspace.host.libraries.repositories = loaded.config.libraries.repositories.clone();
         }
         if !recent_changed {
             workspace.recent = loaded.config.recent.clone();

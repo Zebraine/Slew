@@ -70,6 +70,10 @@ pub fn catalog() -> Value {
                     "type":"array","maxItems":Libraries::MAX_DIRECTORIES,"uniqueItems":true,
                     "items":{"type":"string","minLength":1,"x-maxUtf8Bytes":Libraries::MAX_PATH_BYTES}
                 }),
+                "libraries.repositories" => json!({
+                    "type":"array","maxItems":Libraries::MAX_REPOSITORIES,"uniqueItems":true,
+                    "items":{"type":"string","minLength":1,"x-maxUtf8Bytes":slew_preferences::repository::MAX_URL_BYTES}
+                }),
                 "simulation.tick_hz" => range(0, MAX_TICK_HZ),
                 "editor.default_gate_inputs" => range(2, 32),
                 "editor.default_pin_bits" | "editor.default_tunnel_width" => range(1, 32),
@@ -148,8 +152,10 @@ pub fn patch(
         document[section][field] = op.value;
     }
     document["version"] = CONFIG_VERSION.into();
-    if document["libraries"].get("directories").is_none() {
-        document["libraries"]["directories"] = json!([]);
+    for key in ["directories", "repositories"] {
+        if document["libraries"].get(key).is_none() {
+            document["libraries"][key] = json!([]);
+        }
     }
     // Materialize migrated defaults and use the desktop's sparse hex encoding.
     let appearance = document

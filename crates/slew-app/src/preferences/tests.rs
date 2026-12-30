@@ -116,7 +116,7 @@ fn missing_fields_default_and_invalid_json_stays_intact_after_edits() {
     for json in [
         "{",
         "{}",
-        r#"{"version":23}"#,
+        r#"{"version":24}"#,
         r#"{"version":21,"libraries":{}}"#,
         r#"{"version":22,"libraries":{"directories":["dup","dup"]}}"#,
         r#"{"version":16,"editor":{"default_font_family":"unknown"}}"#,
@@ -438,7 +438,9 @@ fn supported_preferences_round_trip_with_current_defaults() {
         assert_eq!(encoded["appearance"]["dark_artwork_contrast"], true);
         assert!(config.plugins.fallback_directory.is_none());
         assert!(config.libraries.directories.is_empty());
+        assert!(config.libraries.repositories.is_empty());
         assert_eq!(encoded["libraries"]["directories"], serde_json::json!([]));
+        assert_eq!(encoded["libraries"]["repositories"], serde_json::json!([]));
         assert_eq!(encoded["appearance"]["theme"], "light");
         assert_eq!(encoded["appearance"]["density"], "comfortable");
         assert_eq!(encoded["appearance"]["accent"], "indigo");
@@ -758,7 +760,7 @@ fn portable_files_migrate_validate_bindings_and_ignore_host_metadata() {
     for json in [
         "",
         "{}",
-        r#"{"version":23}"#,
+        r#"{"version":24}"#,
         r#"{"version":21,"libraries":{}}"#,
         r#"{"version":22,"libraries":{"directories":["bad\npath"]}}"#,
         r#"{"version":16,"editor":{"default_font_family":"unknown"}}"#,
@@ -855,18 +857,35 @@ fn refused_import_preserves_live_settings_and_conflicting_or_protected_config() 
 }
 
 #[test]
-fn library_directories_persist_locally_and_survive_portable_settings_imports() {
+fn local_library_settings_survive_v22_migration_and_portable_imports() {
     use serde_json::{Value, json};
     let temp = Temp::new();
     let path = temp.0.join("preferences.json");
+    fs::write(
+        &path,
+        br#"{"version":22,"libraries":{"directories":["/offline/z","/offline/a"]}}"#,
+    )
+    .unwrap();
     let mut ws = Workspace::default();
     let mut prefs = Preferences::at(Some(path.clone()), &mut ws);
-    ws.host.libraries.directories = vec!["/offline/z".into(), "/offline/a".into()];
+    assert_eq!(ws.host.libraries.directories, ["/offline/z", "/offline/a"]);
+    assert!(ws.host.libraries.repositories.is_empty());
+    let mut project = slew_file::Document::default();
+    project.main_circuit_mut().circuit.agent_ids.circuit = Some(42);
+    ws.replace_project(project);
+    let before = slew_file::serialize_native(ws.project()).unwrap();
+    ws.host.libraries.repositories = (0..16).map(|i| format!("owner/repo@v{i}")).collect();
     prefs.synchronize(&mut ws);
+    assert_eq!(before, slew_file::serialize_native(ws.project()).unwrap());
+    let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["version"], 23);
+    assert_eq!(
+        saved["libraries"]["repositories"],
+        json!(ws.host.libraries.repositories)
+    );
     let portable: Value = serde_json::from_slice(&Preferences::export_settings(&ws)).unwrap();
     assert!(portable.get("libraries").is_none());
-    let other =
-        json!({"version":22,"libraries":{"directories":["/other"]},"editor":{"show_grid":false}});
+    let other = json!({"version":23,"libraries":{"directories":["/other"],"repositories":["other/repo"]},"editor":{"show_grid":false}});
     let settings = Preferences::validate_import(&serde_json::to_vec(&other).unwrap()).unwrap();
     prefs.import_settings(settings, &mut ws).unwrap();
     let mut restarted = Workspace::default();
@@ -875,7 +894,58 @@ fn library_directories_persist_locally_and_survive_portable_settings_imports() {
         restarted.host.libraries.directories,
         ["/offline/z", "/offline/a"]
     );
+    assert_eq!(
+        restarted.host.libraries.repositories,
+        (0..16)
+            .map(|i| format!("owner/repo@v{i}"))
+            .collect::<Vec<_>>()
+    );
     assert!(!restarted.preferences().show_grid);
+}
+
+#[test]
+fn invalid_repositories_block_local_reads_writes_and_portable_imports() {
+    use serde_json::json;
+    let temp = Temp::new();
+    let path = temp.0.join("preferences.json");
+    let original = br#"{"version":23,"libraries":{"repositories":["a/b"]}}"#;
+    fs::write(&path, original).unwrap();
+    for repositories in [
+        vec!["bad/ref@..".to_owned()],
+        vec!["a/b".into(), "a/b".into()],
+        (0..17).map(|i| format!("a/b{i}")).collect(),
+    ] {
+        let invalid = json!({"version":23,"libraries":{"repositories":repositories}}).to_string();
+        assert!(schema::decode(invalid.as_bytes()).is_err());
+        assert!(Preferences::validate_import(invalid.as_bytes()).is_err());
+        let mut ws = Workspace::default();
+        let mut prefs = Preferences::at(Some(path.clone()), &mut ws);
+        ws.host.libraries.repositories = repositories;
+        prefs.synchronize(&mut ws);
+        assert!(ws.host.config_error.is_some());
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+}
+
+#[test]
+fn retry_merges_independent_library_directory_and_repository_changes() {
+    let temp = Temp::new();
+    let path = temp.0.join("preferences.json");
+    let mut ws = Workspace::default();
+    let mut prefs = Preferences::at(Some(path.clone()), &mut ws);
+    ws.host.libraries.repositories = vec!["owner/repo".into()];
+    fs::write(
+        &path,
+        br#"{"version":23,"libraries":{"directories":["/offline"]}}"#,
+    )
+    .unwrap();
+    prefs.synchronize(&mut ws);
+    assert!(ws.host.config_error.is_some());
+    ws.retry_settings = true;
+    prefs.synchronize(&mut ws);
+    let loaded = schema::decode(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(loaded.libraries.directories, ["/offline"]);
+    assert_eq!(loaded.libraries.repositories, ["owner/repo"]);
 }
 
 #[test]
@@ -1128,6 +1198,7 @@ fn cli_catalog_and_atomic_patch_round_trip_every_desktop_preference() {
         assert_eq!(expected[section][field], entry["default"], "{key}");
         let value = match entry["type"].as_str().unwrap() {
             "array" if key == "libraries.directories" => json!(["/first", "/second"]),
+            "array" if key == "libraries.repositories" => json!(["owner/repo", "owner/repo@tag"]),
             "string" if key == "editor.default_font_family" => json!("Liberation Serif"),
             "bool" => json!(!entry["default"].as_bool().unwrap()),
             "enum" => entry["values"]
