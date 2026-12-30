@@ -34,8 +34,8 @@ Slew 是用 Rust 独立实现的数字逻辑电路编辑器与仿真器，采用
 下图展示 Rune 桌面工作台的 Gruvbox 浅色与 Nord 深色主题：
 
 <p align="center">
-  <img src="assets/workbench-light.png" alt="Slew 浅色工作台（Gruvbox）编辑流水线 CPU" width="49%">
-  <img src="assets/workbench-dark.png" alt="Slew 深色工作台（Nord）显示实时信号颜色" width="49%">
+  <img src="assets/workbench-light.png" alt="Slew 浅色工作台（Gruvbox，100% 缩放）展示原生 v4 仪表与四位十六进制数码管" width="49%">
+  <img src="assets/workbench-dark.png" alt="Slew 深色工作台（Nord，100% 缩放）展示 LumenSoC 实时信号与八位十六进制数码管" width="49%">
 </p>
 
 ## 快速开始
@@ -84,7 +84,7 @@ slew-cli run examples/scripts/verify_lumenos.py -- --jobs 4
 | [无界面 CLI 指南](docs/cli.md) | 十组命令、宿主参数、Wasmtime 缓存、声明式测试与长连接 JSON 协议 |
 | [Python SDK 指南](docs/python-sdk.md) | 强类型电路建模（`slew`）、LSP `.pyi` 配置与脚本内布局/布线/分区策略 |
 | [Wasm 插件指南](docs/plugins.md) | ABI 5 加载与依赖解析、内存与 fuel 限制、Lumen I/O 外设与模块缓存 |
-| [工程格式说明](docs/formats.md) | 原生 `.lrs` v1/v2/v3 CBOR 格式、`.lrsb` 便携包、`.circ` XML 支持与转换命令 |
+| [工程格式说明](docs/formats.md) | 原生 `.lrs` v1–v4 CBOR 格式、`.lrsb` 便携包、`.circ` XML 支持与转换命令 |
 | [路线图](docs/roadmap.md) 与 [架构决策](https://github.com/Zebraine/slew/blob/main/docs/adr/README.md) | 已完成的里程碑、后续计划与完整 ADR 记录 |
 
 ## 从源码构建

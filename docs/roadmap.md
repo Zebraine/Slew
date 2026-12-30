@@ -42,6 +42,10 @@ The architecture decision records in the source repository describe the design c
   - Verified offscreen rendering on software Vulkan and reproduced the Linux release archive byte for byte.
 - **Unified Libraries and Portable Bundles** ([ADR 0022](https://github.com/Zebraine/slew/blob/main/docs/adr/0022-unified-libraries-and-portable-bundles.md)) — Unified circuit and Wasm discovery, added read-only snapshots with update previews and enabled [portable `.lrsb` transfers](formats.md#portable-bundles) across the desktop, CLI and Python SDK.
 - **Reproducible examples** — Added [17 runnable boards and three shared libraries](../examples/README.md) with relative dependency hints, source assets and Python SDK builders in both the repository and release packages.
+- **`v0.9.0` — Unified libraries, external plugin registry, native v4 primitives & desktop polish** ([ADRs 0022–0025](https://github.com/Zebraine/slew/blob/main/docs/adr/README.md))
+  - Split the seven official Wasm plugins into [Zebraine/slew-plugins](https://github.com/Zebraine/slew-plugins) with reviewed release lock synchronization (`plugins.lock.json`) and desktop/CLI remote repository browsing, fetch and installation.
+  - Added native `.lrs` v3/v4 built-in tools (`Frame`, `BitSlice`, `ReductionGate`, `ResetPulse`, `LedBar`, multi-digit `HexDisplay`, `Breakpoint` and `Callout`), rebuilt all 17 runnable boards and 3 shared libraries from typed Python SDK scripts, and added routing tidiness metrics and orientation comparison helpers.
+  - Unified all desktop popup dialogs around the fixed-header shell, simplified GPU-backed PNG export, defaulted to the system file dialog with mutual one-shot fallback, added `Auto-wire` and base-annotation visibility toggles, retired redundant live chrome readouts, and added silent quiescence sleep for settled automatic clocks (including periodic plugin state comparison).
 
 ## Active & upcoming
 

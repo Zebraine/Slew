@@ -34,8 +34,8 @@ Design hierarchical circuits, inspect live four-state signals and advance the cl
 The Rune desktop workbench in Gruvbox Light and Nord Dark themes:
 
 <p align="center">
-  <img src="assets/workbench-light.png" alt="Slew Rune workbench in Gruvbox Light editing a pipelined CPU" width="49%">
-  <img src="assets/workbench-dark.png" alt="Slew Rune workbench in Nord Dark showing live signal colors" width="49%">
+  <img src="assets/workbench-light.png" alt="Slew Rune workbench in Gruvbox Light at 100% zoom showing native v4 instruments and a four-digit hex display" width="49%">
+  <img src="assets/workbench-dark.png" alt="Slew Rune workbench in Nord Dark at 100% zoom showing LumenSoC live signals and an eight-digit hex display" width="49%">
 </p>
 
 ## Quick Start
@@ -82,7 +82,7 @@ The [example guide](examples/README.md) lists all 17 boards, three shared librar
 | [Headless CLI](docs/cli.md) | Command groups, host options, Wasmtime cache, declarative tests and stateful JSON protocol |
 | [Python SDK](docs/python-sdk.md) | Typed authoring (`slew`), LSP `.pyi` setup, script-owned routing/layout/partition policies |
 | [Wasm plugins](docs/plugins.md) | ABI 5 loading, dependency resolution, fuel/memory limits, Lumen I/O and module caching |
-| [Project formats](docs/formats.md) | Native `.lrs` v1/v2/v3 CBOR, portable `.lrsb` bundles, `.circ` XML support and conversion |
+| [Project formats](docs/formats.md) | Native `.lrs` v1–v4 CBOR, portable `.lrsb` bundles, `.circ` XML support and conversion |
 | [Roadmap](docs/roadmap.md) & [ADRs](https://github.com/Zebraine/slew/blob/main/docs/adr/README.md) | Completed milestones, upcoming work and architecture decision records |
 
 ## Build from Source
