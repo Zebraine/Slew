@@ -574,3 +574,30 @@ fn relative_edges_use_local_shapes_and_large_rows_stay_bounded() {
             .all(|p| p[0].position.y == p[1].position.y)
     );
 }
+
+#[test]
+fn nearby_offset_uses_the_terminal_normal_at_a_splitter_corner() {
+    let mut c = Circuit::default();
+    let mut sink = Component::new(Kind::Splitter, Point::new(500, 500));
+    sink.facing = Facing::North;
+    let port = sink.ports()[4];
+    let (min, _) = sink.grid_bounds();
+    assert_eq!(port.x - min.x, port.y - min.y);
+    assert_eq!(sink.port_side(4), Some(Facing::North));
+    let target = c.add_component(sink);
+    let id = add(&mut c, Kind::Constant);
+    let cfg = LayoutConfig {
+        pinned: vec![target],
+        single_fanout: SingleFanout {
+            mode: FanoutMode::Nearby,
+            distance: 100,
+            offsets: vec![20],
+            rotate: true,
+        },
+        ..Default::default()
+    };
+    layout_circuit(&mut c, &cfg, Some(&[vec![(id, 0), (target, 4)]])).unwrap();
+    let tie = c.component(id).unwrap();
+    assert_eq!(tie.facing, Facing::South);
+    assert_eq!(tie.position, port + Point::new(-20, -100));
+}

@@ -26,10 +26,15 @@ impl StaticText {
                     .sum::<f32>()
             })
             .fold(0., f32::max);
-        let size = Vec2F::new(
-            columns * op.font.size,
-            1.35 * op.font.size * op.text.split('\n').count() as f32,
-        );
+        // Splitter captions are one centered line of digits and punctuation.
+        // Their ink fits an em. Including paragraph leading would occupy
+        // adjacent escape lanes even for a straight horizontal departure.
+        let height = if self.branch_index.is_some() {
+            op.font.size
+        } else {
+            1.35 * op.font.size * op.text.split('\n').count() as f32
+        };
+        let size = Vec2F::new(columns * op.font.size, height);
         let slant = if op.font.italic {
             op.font.size * 0.25
         } else {
@@ -100,8 +105,8 @@ pub(super) fn splitter_labels(
                 )
             }
             Facing::East => (
-                canvas.screen_vec(local(c, vec2(23., port.y as f32))),
-                Align::LeftBottom,
+                canvas.screen_vec(local(c, vec2(23., port.y as f32 - 5.))),
+                Align::LeftCenter,
             ),
             Facing::West => (
                 canvas.screen_vec(local(c, vec2(23., port.y as f32 + 5.))),

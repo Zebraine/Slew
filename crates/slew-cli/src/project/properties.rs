@@ -201,18 +201,7 @@ pub(super) fn describe(c: &Component, data: &mut Value) {
             data["radix"] = code(&RADIX, c.radix).into();
             data["label_facing"] = json!(c.label_facing);
         }
-        Kind::Splitter => {
-            data["input_bits"] = c.bits.into();
-            data["fanout"] = c.splitter.fanout.into();
-            data["appearance"] = json!(c.splitter.appearance);
-            data["bit_order"] = if c.splitter.descending {
-                "descending"
-            } else {
-                "ascending"
-            }
-            .into();
-            data["mapping"] = json!(c.splitter.mapping[..usize::from(c.bits)]);
-        }
+        Kind::Splitter => describe_splitter(c, data),
         Kind::Constant => data["constant"] = c.constant.into(),
         Kind::Subcircuit(id) => {
             data["circuit_id"] = id.into();
@@ -230,4 +219,17 @@ pub(super) fn describe(c: &Component, data: &mut Value) {
             .collect(),
     );
     data["patchable_properties"] = writable.iter().map(|(key, _)| Value::from(*key)).collect();
+}
+
+pub(super) fn describe_splitter(c: &Component, data: &mut Value) {
+    data["input_bits"] = c.bits.into();
+    data["fanout"] = c.splitter.fanout.into();
+    data["appearance"] = json!(c.splitter.appearance);
+    data["bit_order"] = if c.splitter.descending {
+        "descending"
+    } else {
+        "ascending"
+    }
+    .into();
+    data["mapping"] = json!(c.splitter.mapping[..usize::from(c.bits)]);
 }

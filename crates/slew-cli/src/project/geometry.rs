@@ -148,7 +148,8 @@ fn describe(c: &Component, geometry: &labels::Geometry) -> Result<Value> {
 
 pub(super) fn orientation(c: &Component, data: &mut Value) {
     if c.kind == Kind::Splitter {
-        super::properties::describe(c, data);
+        super::properties::describe_splitter(c, data);
+        return;
     }
     for (name, _) in super::properties::fields(c.kind) {
         match name {

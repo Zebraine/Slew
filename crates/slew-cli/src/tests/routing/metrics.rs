@@ -720,3 +720,42 @@ fn static_interface_pin_text_does_not_inherit_every_port_net() {
         );
     }
 }
+
+#[test]
+fn splitter_straight_escape_lanes_clear_inline_and_external_ranges() {
+    use slew_core::{Component, Facing, Kind, Point, SplitAppearance};
+    let mut board = Board::new();
+    let mut ops = vec![];
+    for (i, facing) in Facing::ALL.into_iter().enumerate() {
+        for (j, appearance) in SplitAppearance::ALL.into_iter().enumerate() {
+            let at = Point::new(i as i32 * 500, j as i32 * 500);
+            let mut part = Component::new(Kind::Splitter, at);
+            part.facing = facing;
+            part.splitter.appearance = appearance;
+            part.splitter.fanout = 8;
+            part.bits = 32;
+            part.splitter.distribute(32, false);
+            ops.push(json!({"op":"add_component","circuit":1,"kind":"Splitter","position":[at.x,at.y],"properties":{"input_bits":32,"fanout":8,"facing":facing,"appearance":appearance}}));
+            for (k, p) in part.ports().into_iter().enumerate() {
+                let end = p + part.port_side(k).unwrap().transform(Point::new(100, 0));
+                ops.push(
+                    json!({"op":"add_raw_wire","circuit":1,"from":[p.x,p.y],"to":[end.x,end.y]}),
+                );
+            }
+        }
+    }
+    board.patch(ops.into(), false).unwrap();
+    for mode in ["estimated", "measured"] {
+        let metrics = board
+            .call(
+                "project_metrics",
+                json!({"labels":mode,"text_scope":"static"}),
+            )
+            .unwrap();
+        let layout = &metrics["circuits"][0]["layout"];
+        assert_eq!(layout["labels"]["items"].as_array().unwrap().len(), 192);
+        for key in ["wire_label_collisions", "label_overlaps"] {
+            assert_eq!(layout[key], json!([]), "{mode} {key}");
+        }
+    }
+}
