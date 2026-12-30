@@ -156,6 +156,14 @@ fn settings_shell_keeps_close_and_search_in_the_fixed_header() {
     w.close();
 }
 
+fn disabled(w: &TestWindow, key: &str) -> bool {
+    w.rt.elements()
+        .iter()
+        .find(|n| n.key.as_deref() == Some(key))
+        .unwrap()
+        .disabled
+}
+
 // Use a scaled UI so the two windows produce different card widths under the
 // Standard cap. Compare the actual interactive box, including its padding.
 fn compact_actions(w: &mut TestWindow, card: &str, keys: &[&str]) {
@@ -232,13 +240,6 @@ fn settings_card_actions_keep_intrinsic_hits_in_categories_and_search() {
             s.panels.settings.set_category(category);
             s.panels.settings.search(query);
         });
-    };
-    let disabled = |w: &TestWindow, key: &str| {
-        w.rt.elements()
-            .iter()
-            .find(|n| n.key.as_deref() == Some(key))
-            .unwrap()
-            .disabled
     };
     show(&mut w, Category::Workspace, "");
     compact_actions(&mut w, "recent", &["clearRecent"]);
@@ -633,8 +634,9 @@ fn plugin_repositories_are_host_only_searchable_and_validated() {
     let card = "libraries.repositories";
     let official = "Zebraine/slew-plugins";
     let custom = "maker/test-tools@v1.0";
-    compact_actions(&mut w, card, &["addRepository", "addOfficialRepository"]);
-    w.pref("addOfficialRepository");
+    compact_actions(&mut w, card, &["addRepository", "resetRepositories"]);
+    assert_eq!(w.rt.state.m.host.libraries.repositories, [official]);
+    assert!(disabled(&w, "resetRepositories"));
     assert!(w.rt.presented("addOfficialRepository").is_none());
     w.pref("copyRepository");
     assert_eq!(
@@ -648,7 +650,12 @@ fn plugin_repositories_are_host_only_searchable_and_validated() {
             compact_actions(
                 &mut w,
                 card,
-                &["copyRepository", "removeRepository", "addRepository"],
+                &[
+                    "copyRepository",
+                    "removeRepository",
+                    "addRepository",
+                    "resetRepositories",
+                ],
             );
         }
         for (reference, error) in [
@@ -673,7 +680,14 @@ fn plugin_repositories_are_host_only_searchable_and_validated() {
     assert!(w.rt.state.panels.settings.repository.is_empty());
     w.pref("removeRepository");
     assert_eq!(w.rt.state.m.host.libraries.repositories, [custom]);
-    assert!(w.rt.presented("addOfficialRepository").is_some());
+    assert!(!disabled(&w, "resetRepositories"));
+    w.pref("resetRepositories");
+    assert_eq!(w.rt.state.m.host.libraries.repositories, [official]);
+    assert!(disabled(&w, "resetRepositories"));
+    w.pref("removeRepository");
+    assert!(w.rt.state.m.host.libraries.repositories.is_empty());
+    assert!(!disabled(&w, "resetRepositories"));
+    w.pref("resetRepositories");
     w.rt.update(|s, _| {
         s.m.host
             .libraries
@@ -682,7 +696,8 @@ fn plugin_repositories_are_host_only_searchable_and_validated() {
     });
     w.replace("newRepository", "https://plugins.test/slew-plugins.json");
     w.click("addRepository");
-    w.click("addOfficialRepository");
+    w.replace("newRepository", custom);
+    w.click("addRepository");
     assert!(w.rt.a11y_json().contains(
         Language::SimplifiedChinese.translate("You can save up to 16 plugin repositories.")
     ));
@@ -753,7 +768,7 @@ fn settings_transfer() {
     assert_eq!(w.rt.state.m.settings, saved);
     assert_eq!(
         w.rt.state.m.host.libraries.repositories,
-        ["maker/tools", "other/tools"]
+        ["Zebraine/slew-plugins", "maker/tools", "other/tools"]
     );
     w.click("dismiss");
     let data = fs::read_to_string(&path).unwrap();

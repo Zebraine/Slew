@@ -370,12 +370,8 @@ pub struct Manager {
 }
 impl Manager {
     pub(crate) fn new(session_id: u64, saved: &[String]) -> Self {
-        let mut repositories = saved.to_vec();
-        if !super::settings::has_official_repository(saved) {
-            repositories.push(super::settings::OFFICIAL_REPOSITORY.to_owned());
-        }
         Self {
-            repositories: repositories.into(),
+            repositories: saved.to_vec().into(),
             reference: String::new(),
             manifest: None,
             progress: None,

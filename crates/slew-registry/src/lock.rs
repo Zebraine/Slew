@@ -19,7 +19,7 @@ use std::{
 };
 use url::Url;
 
-pub const OFFICIAL_REPOSITORY: &str = "Zebraine/slew-plugins";
+pub use slew_preferences::model::OFFICIAL_REPOSITORY;
 pub const OFFICIAL_MODULES: [&str; 7] = [
     "course",
     "display",

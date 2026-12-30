@@ -1,9 +1,10 @@
 pub const DEFAULT_TICK_HZ: u32 = 4;
 pub const MAX_TICK_HZ: u32 = 32768;
 pub const CONFIG_VERSION: u32 = 23;
+pub const OFFICIAL_REPOSITORY: &str = "Zebraine/slew-plugins";
 
 /// Additional host search locations, in precedence order. Offline paths remain valid.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Libraries {
     pub directories: Vec<String>,
@@ -11,7 +12,20 @@ pub struct Libraries {
     pub repositories: Vec<String>,
 }
 
+impl Default for Libraries {
+    fn default() -> Self {
+        Self {
+            directories: Vec::new(),
+            repositories: Self::default_repositories(),
+        }
+    }
+}
+
 impl Libraries {
+    pub fn default_repositories() -> Vec<String> {
+        vec![OFFICIAL_REPOSITORY.to_owned()]
+    }
+
     pub const MAX_DIRECTORIES: usize = 16;
     pub const MAX_REPOSITORIES: usize = 16;
     pub const MAX_PATH_BYTES: usize = 1024;

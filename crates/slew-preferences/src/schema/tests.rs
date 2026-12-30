@@ -80,17 +80,30 @@ fn library_search_paths_require_v22_and_reject_invalid_sections() {
 
 #[test]
 fn repositories_are_ordered_distinct_remote_references_since_v23() {
+    assert_eq!(Libraries::default().repositories, ["Zebraine/slew-plugins"]);
+    for current in [File::default(), config(23, 4)] {
+        assert_eq!(current.resolved_libraries(), Libraries::default());
+    }
     for version in 1..=22 {
+        for value in [json!([]), json!(["a/b"])] {
+            let explicit: File = serde_json::from_value(
+                json!({"version":version, "libraries":{"repositories":value}}),
+            )
+            .unwrap();
+            assert!(explicit.validate_local().is_err());
+        }
         let old = config(version, 4);
         old.validate_local().unwrap();
-        assert!(old.libraries.unwrap_or_default().repositories.is_empty());
+        assert!(old.resolved_libraries().repositories.is_empty());
     }
     let file = |version, repositories: serde_json::Value| {
         serde_json::from_value::<File>(json!({
             "version":version, "libraries":{"repositories":repositories,"directories":["/offline"]}
         }))
     };
-    assert!(file(22, json!(["a/b"])).unwrap().validate_local().is_err());
+    let removed = file(23, json!([])).unwrap();
+    removed.validate_local().unwrap();
+    assert!(removed.resolved_libraries().repositories.is_empty());
     let mut references = (0..14)
         .map(|i| format!("org/plugins@v{i}"))
         .collect::<Vec<_>>();
@@ -98,10 +111,7 @@ fn repositories_are_ordered_distinct_remote_references_since_v23() {
     let valid = file(23, json!(references)).unwrap();
     valid.validate_local().unwrap();
     let restored: File = serde_json::from_slice(&serde_json::to_vec(&valid).unwrap()).unwrap();
-    assert_eq!(
-        restored.libraries.as_ref().unwrap().repositories,
-        references
-    );
+    assert_eq!(restored.resolved_libraries().repositories, references);
     assert_eq!(
         restored.libraries.as_ref().unwrap().directories,
         ["/offline"]

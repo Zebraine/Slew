@@ -57,12 +57,13 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Config, &'static str> {
     {
         return Err("Unknown or invalid settings.");
     }
+    let libraries = file.resolved_libraries();
     let recent = file.recent.unwrap_or_default();
     let panels = file.panels.unwrap_or_default();
     let window = file.window.unwrap_or_default();
     slew_preferences::host::validate(window, panels, &recent)?;
     Ok(Config {
-        libraries: file.libraries.unwrap_or_default(),
+        libraries,
         plugins: PluginSettings {
             fallback_directory: file
                 .plugins
@@ -140,7 +141,7 @@ fn validated<R, W, P>(file: &File<R, W, P>) -> Result<Settings, &'static str> {
 }
 pub(super) fn encode(config: &Config) -> Vec<u8> {
     bytes(&File {
-        libraries: Some(config.libraries.clone()),
+        libraries: Some(config.libraries.clone().into()),
         plugins: Some(wire::PluginFields {
             fallback_directory: serde_json::Value::from(config.plugins.fallback_directory.clone()),
         }),

@@ -14,12 +14,12 @@ fn invalid(message: impl ToString) -> Error {
 }
 
 fn decode(bytes: &[u8]) -> Result<(Value, Value)> {
-    let mut file: File = serde_json::from_slice(bytes).map_err(invalid)?;
+    let file: File = serde_json::from_slice(bytes).map_err(invalid)?;
     file.validate_local().map_err(invalid)?;
     // An explicit config file also exposes its host search paths to CLI transactions.
-    let libraries = file.libraries.take().unwrap_or_default();
+    let libraries = file.resolved_libraries();
     let mut editable = file.portable();
-    editable.libraries = Some(libraries);
+    editable.libraries = Some(libraries.into());
     let mut settings = serde_json::to_value(editable).map_err(invalid)?;
     settings.as_object_mut().unwrap().remove("version");
     let document: Value = serde_json::from_slice(bytes).map_err(invalid)?;
@@ -154,7 +154,7 @@ pub fn patch(
     document["version"] = CONFIG_VERSION.into();
     for key in ["directories", "repositories"] {
         if document["libraries"].get(key).is_none() {
-            document["libraries"][key] = json!([]);
+            document["libraries"][key] = before["libraries"][key].clone();
         }
     }
     // Materialize migrated defaults and use the desktop's sparse hex encoding.

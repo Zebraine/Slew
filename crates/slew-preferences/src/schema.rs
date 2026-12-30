@@ -46,7 +46,7 @@ pub struct File<R = Vec<String>, W = WindowState, P = WorkspaceLayout> {
         deserialize_with = "libraries",
         skip_serializing_if = "Option::is_none"
     )]
-    pub libraries: Option<Libraries>,
+    pub libraries: Option<LibraryFields>,
     #[serde(default)]
     pub general: General,
     #[serde(default)]
@@ -57,6 +57,46 @@ pub struct File<R = Vec<String>, W = WindowState, P = WorkspaceLayout> {
     pub simulation: Simulation,
     #[serde(default)]
     pub generation: Generation,
+}
+
+impl Default for File {
+    fn default() -> Self {
+        Self {
+            version: CONFIG_VERSION,
+            shortcuts: Shortcuts::default(),
+            files: FileSettings::default(),
+            workspace: None,
+            recent: None,
+            window: None,
+            panels: None,
+            plugins: None,
+            libraries: Some(Libraries::default().into()),
+            general: General::default(),
+            appearance: Appearance::default(),
+            editor: Editor::default(),
+            simulation: Simulation::default(),
+            generation: Generation::default(),
+        }
+    }
+}
+
+/// Retain field presence until the file version is known. Even an explicit
+/// empty repository list is an unknown field in a v22 preferences file.
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LibraryFields {
+    pub directories: Vec<String>,
+    #[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    pub repositories: Option<Vec<String>>,
+}
+
+impl From<Libraries> for LibraryFields {
+    fn from(value: Libraries) -> Self {
+        Self {
+            directories: value.directories,
+            repositories: Some(value.repositories),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -241,7 +281,7 @@ fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     T::deserialize(d).map(Some)
 }
 
-fn libraries<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Libraries>, D::Error> {
+fn libraries<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<LibraryFields>, D::Error> {
     crate::object(d).map(Some)
 }
 
@@ -253,6 +293,22 @@ pub struct PluginFields {
 }
 
 impl<R, W, P> File<R, W, P> {
+    pub fn resolved_libraries(&self) -> Libraries {
+        let fields = self.libraries.as_ref();
+        Libraries {
+            directories: fields.map(|f| f.directories.clone()).unwrap_or_default(),
+            repositories: fields
+                .and_then(|f| f.repositories.clone())
+                .unwrap_or_else(|| {
+                    if self.version < 23 {
+                        Vec::new()
+                    } else {
+                        Libraries::default_repositories()
+                    }
+                }),
+        }
+    }
+
     pub fn validate(&self) -> Result<(UiScale, TickHz), &'static str> {
         if !matches!(self.version, 1..=CONFIG_VERSION) {
             return Err("Unsupported configuration version.");
@@ -263,10 +319,10 @@ impl<R, W, P> File<R, W, P> {
             return Err("Unknown or invalid settings.");
         }
         if let Some(libraries) = &self.libraries {
-            if self.version < 23 && !libraries.repositories.is_empty() {
+            if self.version < 23 && libraries.repositories.is_some() {
                 return Err("Unknown or invalid settings.");
             }
-            libraries.validate()?;
+            self.resolved_libraries().validate()?;
         }
         let workspace = self.workspace.unwrap_or_default();
         if let FontPreset::Named(name) = &self.editor.default_font_family

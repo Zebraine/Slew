@@ -931,11 +931,11 @@ fn repository_fetch_search_and_install_keep_the_manager_open() {
         w.dialog_shell(&["confirm"]);
         w.click("repositorySource0");
         assert!(
-            matches!(&w.rt.state.panels.host,Some(H::Libraries(m)) if m.reference()=="maker/modules@v2")
+            matches!(&w.rt.state.panels.host,Some(H::Libraries(m)) if m.reference()=="Zebraine/slew-plugins")
         );
         w.click("repositorySource1");
         assert!(
-            matches!(&w.rt.state.panels.host,Some(H::Libraries(m)) if m.reference()=="Zebraine/slew-plugins")
+            matches!(&w.rt.state.panels.host,Some(H::Libraries(m)) if m.reference()=="maker/modules@v2")
         );
         let url = server.url("slew-plugins.json");
         w.replace("repositoryRef", &url);

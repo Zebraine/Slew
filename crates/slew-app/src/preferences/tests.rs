@@ -420,6 +420,10 @@ fn layout_waits_for_idle_or_close_and_restores_only_when_enabled() {
 
 #[test]
 fn supported_preferences_round_trip_with_current_defaults() {
+    assert_eq!(
+        Config::default().libraries.repositories,
+        ["Zebraine/slew-plugins"]
+    );
     for version in 1..=slew_editor::CONFIG_VERSION {
         let json = serde_json::json!({"version":version,"editor":{"show_grid":false}});
         let config = schema::decode(json.to_string().as_bytes()).unwrap();
@@ -438,9 +442,18 @@ fn supported_preferences_round_trip_with_current_defaults() {
         assert_eq!(encoded["appearance"]["dark_artwork_contrast"], true);
         assert!(config.plugins.fallback_directory.is_none());
         assert!(config.libraries.directories.is_empty());
-        assert!(config.libraries.repositories.is_empty());
+        if version < 23 {
+            assert!(config.libraries.repositories.is_empty());
+            let explicit = serde_json::json!({"version":version,"libraries":{"repositories":[]}});
+            assert!(schema::decode(explicit.to_string().as_bytes()).is_err());
+        } else {
+            assert_eq!(config.libraries.repositories, ["Zebraine/slew-plugins"]);
+        }
         assert_eq!(encoded["libraries"]["directories"], serde_json::json!([]));
-        assert_eq!(encoded["libraries"]["repositories"], serde_json::json!([]));
+        assert_eq!(
+            encoded["libraries"]["repositories"],
+            serde_json::json!(config.libraries.repositories)
+        );
         assert_eq!(encoded["appearance"]["theme"], "light");
         assert_eq!(encoded["appearance"]["density"], "comfortable");
         assert_eq!(encoded["appearance"]["accent"], "indigo");

@@ -9,6 +9,7 @@ use super::{
 use slew_app::dialogs::{Event, Input, settings::Confirm};
 use slew_editor::{
     Settings,
+    settings::registry::REPOSITORIES,
     shortcuts::{Command, Conflict},
     tf,
     theme::ColorSlot,
@@ -973,22 +974,19 @@ fn shortcuts(s: &State, t: Theme, cards: &mut Vec<El>, query: &str) {
 fn repositories(s: &State, t: Theme, width: f32) -> El {
     let page = &s.panels.settings;
     let saved = &s.m.host.libraries.repositories;
-    let mut card = action_card(t, "libraries.repositories", "Plugin repositories")
+    let mut card = action_card(t, REPOSITORIES.key, REPOSITORIES.label)
         .child(label(t, tr("Manage Libraries only contacts a repository when you fetch or install a plugin.")).key("help").color(t.text_secondary).wrap())
         .child(panels::field(s, t, Edit::Panel(Input::NewRepository), &page.repository, "newRepository", width));
-    let mut actions = vec![
+    let actions = [
         button(t, tr("Add repository"), false)
             .key("addRepository")
             .on_press(|s: &mut State| s.setting(Op::AddRepository)),
+        button(t, tr("Reset"), false)
+            .key("resetRepositories")
+            .help(REPOSITORIES.default[0])
+            .unavailable(t, saved == REPOSITORIES.default)
+            .on_press(|s: &mut State| s.setting(Op::ResetRepositories)),
     ];
-    if !settings::has_official_repository(saved) {
-        actions.push(
-            button(t, tr("Add official repository"), false)
-                .key("addOfficialRepository")
-                .help(settings::OFFICIAL_REPOSITORY)
-                .on_press(|s: &mut State| s.setting(Op::AddOfficialRepository)),
-        );
-    }
     card = card.child(action_row(t, actions).key("actions"));
     if let Some(error) = page.repository_error {
         card = card.child(
@@ -1117,11 +1115,11 @@ fn host_cards(s: &State, t: Theme, cards: &mut Vec<El>, q: &str, card_width: f32
         Category::Libraries,
         &[
             "Libraries",
-            "libraries.repositories",
-            "Plugin repositories",
+            REPOSITORIES.key,
+            REPOSITORIES.label,
             "Add repository",
-            "Add official repository",
-            settings::OFFICIAL_REPOSITORY,
+            "Reset",
+            REPOSITORIES.default[0],
         ],
     ) {
         cards.push(repositories(s, t, card_width));

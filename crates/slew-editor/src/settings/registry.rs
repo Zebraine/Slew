@@ -43,6 +43,19 @@ impl Category {
         })
     }
 }
+/// Host-only cards stay outside the portable Settings bindings below.
+pub struct HostList {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub default: &'static [&'static str],
+}
+
+pub const REPOSITORIES: HostList = HostList {
+    key: "libraries.repositories",
+    label: "Plugin repositories",
+    default: &[slew_preferences::model::OFFICIAL_REPOSITORY],
+};
+
 pub enum Control {
     Language,
     Scale,

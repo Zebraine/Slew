@@ -67,6 +67,41 @@ fn settings_catalog_and_patch_preserve_unlimited_ticks_in_v23() {
 }
 
 #[test]
+fn settings_patch_preserves_the_catalog_repository_default_and_explicit_removal() {
+    let catalog = settings::catalog();
+    let entry = catalog["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["key"] == "libraries.repositories")
+        .unwrap();
+    assert_eq!(entry["default"], json!(["Zebraine/slew-plugins"]));
+    let temp = Temp::new();
+    let path = temp.0.join("prefs.json");
+    for (source, expected) in [
+        (
+            json!({"version":23,"libraries":{}}),
+            entry["default"].clone(),
+        ),
+        (
+            json!({"version":23,"libraries":{"repositories":[]}}),
+            json!([]),
+        ),
+    ] {
+        std::fs::write(&path, source.to_string()).unwrap();
+        let op = Operation {
+            key: "editor.show_grid".into(),
+            value: json!(false),
+        };
+        settings::patch(&path, None, vec![op], false).unwrap();
+        assert_eq!(
+            settings::get(&path).unwrap()["settings"]["libraries"]["repositories"],
+            expected
+        );
+    }
+}
+
+#[test]
 fn settings_patch_upgrades_library_paths_atomically_and_preserves_search_order() {
     let key = "libraries.directories";
     let catalog = settings::catalog();

@@ -1,13 +1,5 @@
 pub mod colors;
 
-pub use slew_registry::OFFICIAL_REPOSITORY;
-
-pub fn has_official_repository(repositories: &[String]) -> bool {
-    use slew_preferences::repository::remote_reference;
-    let official = remote_reference(OFFICIAL_REPOSITORY);
-    repositories.iter().any(|r| remote_reference(r) == official)
-}
-
 use super::{Input, PreferenceRequest, bindings::Bindings};
 use crate::{WorkspaceState, workspace::WorkspaceLayout};
 use slew_editor::{
@@ -17,6 +9,7 @@ use slew_editor::{
     shortcuts::Command,
     theme::ColorSlot,
 };
+use slew_preferences::model::Libraries;
 use std::cell::Cell;
 pub fn indexed(q: &str, keys: &[&str]) -> bool {
     Language::ALL.into_iter().any(|lang| {
@@ -193,7 +186,7 @@ pub enum Op {
     Apply(Confirm),
     Host(PreferenceRequest),
     AddRepository,
-    AddOfficialRepository,
+    ResetRepositories,
     RemoveRepository(usize),
     Copy(String),
 }
@@ -356,18 +349,17 @@ impl super::DialogState {
                 }
                 preferences.push(request)
             }
-            Op::AddRepository | Op::AddOfficialRepository => {
-                let reference = if matches!(op, Op::AddOfficialRepository) {
-                    OFFICIAL_REPOSITORY
-                } else {
-                    &page.repository
-                };
+            Op::ResetRepositories => {
+                m.host.libraries.repositories = Libraries::default_repositories();
+                page.repository_error = None;
+            }
+            Op::AddRepository => {
                 page.repository_error = crate::preferences::add_repository(
                     &mut m.host.libraries.repositories,
-                    reference,
+                    &page.repository,
                 )
                 .err();
-                if page.repository_error.is_none() && matches!(op, Op::AddRepository) {
+                if page.repository_error.is_none() {
                     page.repository.clear();
                 }
             }

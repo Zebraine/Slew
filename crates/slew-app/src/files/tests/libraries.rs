@@ -1901,13 +1901,22 @@ mod repositories {
     }
 
     #[test]
+    fn removing_every_saved_repository_leaves_the_manager_empty() {
+        let mut h = Harness::default();
+        h.ws.host.libraries.repositories.clear();
+        h.file(FileAction::ManageLibraries);
+        h.library_op(Op::Repositories);
+        assert!(h.manager().repositories.is_empty());
+    }
+
+    #[test]
     fn opening_and_resolution_stay_offline_until_explicit_fetch_and_verified_install() {
         let mut h = Harness::default();
         let server = Server::new(keyboard());
         let url = server.url("slew-plugins.json");
         h.files.allow_loopback_repositories();
         // Inject a saved loopback URL only in this isolated fixture.
-        h.ws.host.libraries.repositories.push(url.clone());
+        h.ws.host.libraries.repositories = vec![url.clone()];
         let path = h.config_dir.path("using.lrs");
         let mut project = Project::default();
         project.main_circuit_mut().circuit.agent_ids.circuit = Some(100);
