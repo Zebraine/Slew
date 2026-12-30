@@ -11,7 +11,53 @@ import build_g16
 import build_libraries
 import build_lumen_soc
 import verify_lumenos
-from common import golden_option, host, open_project
+from common import EXAMPLES, LIBRARY, golden_option, host, open_project, sdk
+
+
+def verify_corpus(client: sdk.Client) -> None:
+    """Count every saved definition, including repeated library snapshots on each board."""
+    boards = ["adder", "counter", "register-file", "game", "ping-pong", *build_course_single.BOARDS]
+    pipelines = {board.stem: board for board in build_course_pipeline.BOARDS}
+    files = [LIBRARY / f"{name}.lrs" for name in build_libraries.LIBRARIES]
+    files.extend(EXAMPLES / f"{name}.lrs" for name in [*boards, *pipelines])
+    files.append(build_lumen_soc.PROJECT)
+    crossings = tunnels = forward = detours = boundary = hits = definitions = mains = 0
+    for path in files:
+        with open_project(client, path) as project:
+            # Document mode has a separate baseline from the per-build static caption checks.
+            report = project.metrics(quality=True, labels="measured")
+            for sheet in report["circuits"]:
+                layout = sheet["layout"]
+                if layout["unrelated_wire_label_collisions"] or layout["label_overlaps"]:
+                    raise ValueError(f"Obstructed document labels in {path.name} {sheet['name']}")
+            if path.stem in pipelines:
+                board = pipelines[path.stem]
+                build_course_pipeline.check_routes(board, report["circuits"], project)
+                mains += next(c["wire_crossings"] for c in report["circuits"] if c["is_main"])
+            totals = report["totals"]
+            definitions += totals["circuits"]
+            crossings += totals["wire_crossings"]
+            tunnels += totals["tunnels"]
+            boundary += totals["boundary_hugging_wires"]
+            forward += totals["forward_backtracks"]
+            detours += totals["high_detour_pairs"]
+            hits += totals["wire_label_collisions"]
+    summary = (
+        f"{len(files)} files, {definitions} definitions, {crossings} crossings ({mains} on pipeline mains), "
+        f"{tunnels} tunnels, {boundary} boundary segments, {forward} forward backtracks, "
+        f"{detours} high-detour pairs, {hits} document hits"
+    )
+    if (
+        mains > 770
+        or crossings > 13548
+        or tunnels > 3343
+        or boundary > 274
+        or forward >= 268
+        or detours >= 79
+        or hits > 38
+    ):
+        raise ValueError(f"Routing regression in examples: {summary}")
+    print(summary)
 
 
 def main() -> None:
@@ -27,6 +73,7 @@ def main() -> None:
         output = build_lumen_soc.PROJECT
         build_lumen_soc.build(ctx.client, build_lumen_soc.FIRMWARE, output, verify=args.verify)
         if args.verify:
+            verify_corpus(ctx.client)
             if args.quick:
                 with open_project(ctx.client, output) as project:
                     verify_lumenos.inspect(project, output)

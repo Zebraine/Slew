@@ -17,12 +17,15 @@ from common import (
     LIBRARY,
     Trace,
     build_checked,
+    check_course_digits,
     golden_option,
     host,
-    load_hex,
+    import_library,
+    local_policy,
     open_project,
     plugin_source,
     sdk,
+    split_fields,
     verify_golden,
 )
 
@@ -58,6 +61,10 @@ class Logic:
     def __init__(self, circuit: sdk.CircuitBuilder, ids: dict[str, int]):
         self.c, self.ids = circuit, ids
         self.nets: dict[str, list[sdk.PortRef]] = defaultdict(list)
+        self.stages: dict[int, sdk.CircuitSnapshot] = {}
+        self.pins: dict[str, sdk.PortRef] = {}
+        self.moves: list[sdk.SheetRerouteMove] = []
+        self.clearance: list[sdk.KeepoutRect] = []
 
     def bind(self, component: sdk.ComponentRef, *nets: str, **named: str) -> None:
         for index, net in enumerate(nets):
@@ -78,10 +85,20 @@ class Logic:
         self, name: str, at: sdk.Point, controls: dict[int, str], *lanes: tuple[int, int, str, str]
     ) -> None:
         """Pair each input lane with its output. The two sides have duplicate labels."""
-        ports = controls.copy()
+        definition = self.stages[self.ids[name]]
+        cell = self.c.add_subcircuit(definition["id"], at)
+        ports = {
+            i: (signal, cell.bind_port(definition, index=i, direction="input", width=1))
+            for i, signal in controls.items()
+            if signal
+        }
         for d, q, source, dest in lanes:
-            ports[d], ports[q] = source, dest
-        self.unit(name, at, *(ports[i] for i in range(len(ports))))
+            width = definition["interface_ports"][d]["bits"]
+            ports[d] = source, cell.bind_port(definition, index=d, direction="input", width=width)
+            ports[q] = dest, cell.bind_port(definition, index=q, direction="output", width=width)
+        for net, port in (ports[i] for i in sorted(ports)):
+            if net:
+                self.nets[net].append(port)
 
     def const(self, value: int = 0, bits: int = 1, at: sdk.Point = (0, 0)) -> str:
         name = f"tie.{len(self.nets)}"
@@ -120,15 +137,16 @@ class Logic:
         clock: str = "CLK",
         clear: str = "RST",
         label: str = "",
-    ) -> None:
-        self.part(
+    ) -> tuple[sdk.ComponentRef, sdk.ComponentRef, sdk.ComponentRef]:
+        select, preset = self.const(1), self.const()
+        cell = self.part(
             "Register",
             q,
             data,
             clock,
             enable,
-            self.const(1),
-            self.const(),
+            select,
+            preset,
             clear,
             bits=bits,
             trigger="rising",
@@ -136,16 +154,11 @@ class Logic:
             label=label or q,
         )
         self.part("Pull Resistor", q, pull="0")
+        return cell, self.nets[select][0].component, self.nets[preset][0].component
 
     def split(self, bus: str, *fields: tuple[str, int], at: sdk.Point = (0, 0)) -> None:
         """Split or concatenate low field first. Empty fields discard bits."""
-        names = []
-        mapping: list[int | None] = []
-        for name, width in fields:
-            mapping.extend([len(names) if name else None] * width)
-            if name:
-                names.append(name)
-        self.part("Splitter", bus, *names, at=at, input_bits=len(mapping), fanout=len(names), mapping=mapping)
+        split_fields(self.c, self.nets, bus, fields, at)
 
     def slice(
         self, bus: str, name: str, start: int, width: int, bits: int = 32, *, at: sdk.Point = (0, 0)
@@ -172,6 +185,7 @@ class Logic:
                     facing="west" if output else "east",
                     three_state=False,
                 )
+                self.pins[name] = pin[0]
                 ports.append(sdk.AppearancePort(pin, "east" if output else "west", row * 40))
                 height = max(height, (row + 1) * 40)
         self.c.set_appearance(width=width, height=height, title=title, pin_labels=True, ports=ports)
@@ -181,7 +195,7 @@ class Logic:
         for net, ports in self.nets.items():
             if len(ports) < 2:
                 raise ValueError(f"Unbound signal {net}")
-            local = net.startswith("tie.") or net == "M.data" or not fixed
+            local = net.startswith("tie.") or net in ("M.data", "LedData") or not fixed
             # Keep the primary operand paths clear of writeback feedback
             # and the two forwarded selectors at the foot of ID/EX.
             if fixed and net in ("EX.sel1", "EX.sel2", "WB.IR"):
@@ -206,7 +220,12 @@ class Logic:
                     single_fanout="nearby_or_flow",
                 ),
             )
-        self.c.route_nets(requests, order="optimized", avoid_labels="estimated")
+        for move in self.moves:
+            target = move["target"]
+            if "facing" in move:
+                self.c.update(target, {"facing": move["facing"]})
+            self.c.move(target, move["position"])
+        self.c.route_nets(requests, order="optimized", avoid_labels="estimated", keepouts=self.clearance)
 
 
 def fields(s: Logic) -> None:
@@ -313,9 +332,10 @@ def hazards(s: Logic, board: Board) -> None:
 def forwarding(s: Logic) -> None:
     s.symbol("Forward", "A:32 B:32 SelA:2 SelB:2 MEM:32 WB:32", "R1:32 R2:32")
     for i, src in enumerate(("A", "B"), 1):
-        s.part(
+        mux = s.part(
             "Multiplexer", f"R{i}", "Sel" + src, src, "MEM", "WB", "MEM", bits=32, select_bits=2, enable=False
         )
+        s.moves.append({"target": mux, "position": (330, 170 if i == 1 else 700)})
 
 
 def execute(s: Logic) -> None:
@@ -359,20 +379,42 @@ def commit(s: Logic, board: Board) -> None:
         "RegWrite MemWrite LED:32 Paused Run Halt Live",
     )
     s.slice("Ctrl", "ecall", 4, 1, 10)
+    # Keep the ECALL branch from turning up through the bit-4 caption.
+    s.clearance.append(((320, 40), (330, 40)))
     s.eq("print", "A7", 34)
     s.gate("NOT", "Run", "Paused")
     s.gate("AND", "Halt", "ecall", "print", "Run", mask=2)
     display = s.gate("AND", "display", "ecall", "print", "Run")
-    s.reg("LED", "A0", display, 32, label="ECALL显示锁存")
+
+    def latch(
+        q: str, data: str, enable: str, bits: int, label: str = ""
+    ) -> tuple[sdk.ComponentRef, sdk.ComponentRef]:
+        # Approach PRE from the right, leaving room above each register for its label.
+        cell, select, preset = s.reg(q, data, enable, bits, label=label)
+        pre = cell["pre"]
+        s.moves.append(
+            {"target": preset, "position": sdk.place(x=pre.x + 60, y=pre.y - 10), "facing": "west"}
+        )
+        return cell, select
+
+    latch("LED", "A0", display, 32, "ECALL显示锁存")
     if board.irq or board.prediction:
-        s.reg("Go.Previous", "Go", s.const(1), 1)
+        latch("Go.Previous", "Go", s.const(1), 1)
         s.gate("AND", "resume", "Go", "Go.Previous", mask=2)
         keep = s.gate("AND", "keep", "Paused", "resume", mask=2)
         s.gate("OR", "pauseNext", keep, "Halt")
     else:
         keep = s.gate("OR", "keep", "Paused", "Halt")
         s.gate("AND", "pauseNext", keep, "Go", mask=2)
-    s.reg("Paused", "pauseNext", s.const(1), 1, label="ECALL暂停状态")
+    enabled = s.const(1)
+    paused, select = latch("Paused", "pauseNext", enabled, 1, "ECALL暂停状态")
+    # Keep the D lane open between the two High ties.
+    for tie, port, dy in ((s.nets[enabled][0].component, "en", 20), (select, "sel", -20)):
+        p = paused[port]
+        s.moves.append({"target": tie, "position": sdk.place(x=p.x - 50, y=p.y + dy), "facing": "east"})
+    s.moves.append(
+        {"target": s.nets["pauseNext"][0].component, "position": sdk.place(x=paused.x - 160, y=paused.y - 80)}
+    )
     s.gate("AND", "Live", "Run", "Halt", "Return" if board.irq else s.const(), mask=6)
     if board.ideal:
         s.nets["M.we"].extend(s.nets.pop("MemWrite"))
@@ -715,7 +757,7 @@ def fetch(s: Logic, board: Board) -> None:
         select_high=True,
     )
     s.part("Pull Resistor", "IF.IR", at=(690, 740), pull="0")
-    s.c.write_rom(rom, mode="replace", address=0, words=load_hex(ASSETS / "course" / f"{board.stem}.hex"))
+    s.c.write_rom(rom, mode="replace", address=0, hex_path=ASSETS / "course" / f"{board.stem}.hex")
     if board.ideal:
         s.part(
             "Adder",
@@ -1013,17 +1055,27 @@ def controls(s: Logic, batch: sdk.EditBatch, board: Board) -> None:
 
 def display(s: Logic, batch: sdk.EditBatch) -> None:
     frame(batch, 5720, 1560, 920, 740, "ECALL   /   a7 = 34")
-    s.split("LedData", *((f"D{i}", 4) for i in range(8)), at=(6050, 2100))
+    digits = [(6420 - 70 * i, 1790) for i in range(8)]
+    # Center the eight north-facing contacts (x - 10 through x - 80).
+    center = (digits[0][0] + digits[-1][0]) // 2
+    x, y = center + 45, digits[0][1] + 160
+    # The combined bus goes around both the leads and the external range key.
+    s.clearance.append(((digits[-1][0] - 20, y - 140), (digits[0][0] + 20, y - 40)))
+    s.clearance.append(((x + 10, y - 30), (x + 60, y + 70)))
+    split = s.c.split_bus((x, y), width=32, slices=[(4 * i, 4) for i in range(8)], facing="north")
+    s.nets["LedData"].append(split.combined)
     # Decimal points have no driver on the course display.
-    for i in range(8):
-        s.part(
+    for i, at in enumerate(digits):
+        digit = s.part(
             "Hex Digit Display",
-            f"D{i}",
-            at=(6420 - 70 * i, 1790),
+            at=at,
             background=[23, 39, 56, 255],
             on_color=[64, 240, 190, 255],
             off_color=[49, 73, 86, 255],
         )
+        # Nest the outermost pair of leads closest to the Splitter.
+        lane = at[1] + 110 - 20 * min(i, 7 - i)
+        s.c.connect(split.branches[i], digit["in"], style="wire", trunk=sdk.via_y(lane))
 
 
 def statistics(s: Logic, batch: sdk.EditBatch, board: Board) -> None:
@@ -1200,27 +1252,45 @@ def units(board: Board) -> dict[str, Callable[[Logic], None]]:
 
 
 def populate(project: sdk.Project, board: Board, output: Path) -> None:
-    # Claim the portable Wasm source before importing transitive dependencies.
-    with project.edit() as batch:
-        main = batch.circuit(1)
-        for x, width, _, _ in PANELS:
-            main.add_plugin(plugin_source("course", output), "riscv-probe", (x + width // 20 * 10 + 270, 190))
-    monitors = [part["id"] for part in project.snapshot(1)["circuits"][0]["components"]]
     ids = {}
     for name in LIBRARIES:
-        imported = project.add_library(LIBRARY / name)
-        ids.update({c["name"].split("::")[-1]: c["id"] for c in imported["circuits"] if not c["transitive"]})
+        ids.update(import_library(project, LIBRARY / name))
+    stages = {c["id"]: c for c in project.snapshot(fields=["interface_ports"])["circuits"]}
+    source = plugin_source(project.client, "course", output)
+    with project.edit() as batch:
+        main = batch.circuit(1)
+        probes = [
+            main.add_plugin(source, "riscv-probe", (x + width // 20 * 10 + 270, 190))
+            for x, width, _, _ in PANELS
+        ]
+    monitors = [batch.change(probe)["id"] for probe in probes]
     for name, build in units(board).items():
         change = project.patch(sdk.PatchBuilder().add_circuit(name))["changes"][0]
         if change["op"] != "add_circuit":
             raise ValueError(change)
         ids[name] = change["id"]
-        with project.edit(policy=sdk.RoutingPolicy(preset="low_crossing", forbid_dangling=True)) as edit:
+        with project.edit(policy=local_policy()) as edit:
             logic = Logic(edit.circuit(ids[name]), ids)
             build(logic)
             logic.route()
+            if board.irq and name == "Issue":
+                store = logic.pins["StoreEn"]
+                logic.c.update(store.component, {"label_facing": "west"})
+                logic.c.reroute_nets(
+                    endpoints=[store], order="optimized", quality="tidy", avoid_labels="estimated"
+                )
+            if board.prediction and name == "Fetch control":
+                # Keep the north label. Only its conservative estimate covers the escape.
+                logic.c.reroute_nets(
+                    endpoints=[logic.pins["Squash"]],
+                    order="optimized",
+                    quality="tidy",
+                    avoid_labels="estimated",
+                    label_policy="soft",
+                )
     policy = sdk.RoutingPolicy(
         preset="low_crossing",
+        avoid_labels="estimated",
         tunnel_policy="auto",
         max_wire_span=1150,
         max_fanout_direct=5,
@@ -1229,6 +1299,7 @@ def populate(project: sdk.Project, board: Board, output: Path) -> None:
     )
     with project.edit(policy=policy) as edit:
         s = Logic(edit.circuit(1), ids)
+        s.stages = stages
         readouts(s, edit, monitors)
         fetch(s, board)
         decode(s, board)
@@ -1239,6 +1310,12 @@ def populate(project: sdk.Project, board: Board, output: Path) -> None:
         supervisor(s, edit, board)
         controls(s, edit, board)
         display(s, edit)
+        # Reserve width-caption lanes immediately below the horizontal tunnel stubs.
+        # IF.PC by the PC register, ID.IR at IF/ID, MEM.IR at MEM/WB, and Cycles.hex.
+        s.clearance.append(((290, 670), (330, 690)))
+        if board.forwarding:
+            s.clearance.extend([((1130, 710), (1170, 730)), ((5220, 710), (5260, 730))])
+        s.clearance.append(((5180, 1760), (5210, 1780)))
         s.route(fixed=True)
 
 
@@ -1433,13 +1510,48 @@ def verify_fingerprint(project: sdk.Project, board: Board, targets: dict[Channel
     trace.check(board.stem, FINGERPRINTS[board.stem], ram)
 
 
-def verify(project: sdk.Project, board: Board, output: Path, golden: Path | None) -> None:
+def check_routes(board: Board, circuits: list[sdk.CircuitMetrics], project: sdk.Project) -> None:
+    """Check the specific nets as well as the worst pair on each Commit sheet."""
+    sheets = {c["name"]: c for c in circuits}
+
+    def signal(sheet: str, label: str) -> sdk.LongestNetMetric:
+        (net,) = (n for n in sheets[sheet]["nets"] if n["label"] == label)
+        return net
+
+    bus = signal(board.main, "LedData")
+    if bus["crossings"] or bus["fanout"] != 3:
+        raise ValueError(f"Display bus in {board.stem} {bus}")
+    worst = sheets["Commit"]["max_detour_ratio"]
+    if worst is None or worst > 1.5:
+        raise ValueError(f"Commit detour in {board.stem} {worst}")
+    if board.forwarding:
+        ratio = signal("Forward", "MEM")["length_over_span"]
+        if ratio is None or ratio > 1.5:
+            raise ValueError(f"Forward MEM fanout in {board.stem} {ratio}")
+    if board.irq:
+        store = signal("Issue", "StoreEn")
+        if store["wire_length"] > 1080 or store["bends"] > 4 or store["crossings"] > 5 or store["backtracks"]:
+            raise ValueError(f"StoreEn detour in {board.stem} {store}")
+    if board.prediction:
+        squash = signal("Fetch control", "Squash")
+        (control,) = project.snapshot("Fetch control", kinds=["Pin"], label_contains="Squash")["circuits"]
+        (pin,) = control["components"]
+        turns = [
+            s
+            for s in sheets["Fetch control"]["quality_samples"]
+            if s["kind"] == "backtrack" and s["net_id"] == squash["id"]
+        ]
+        if (
+            squash["wire_length"] > 1410
+            or squash["crossings"] > 8
+            or len(turns) != squash["backtracks"]
+            or any(t["component_id"] == pin["id"] for t in turns)
+        ):
+            raise ValueError(f"Squash detour in {board.stem} {squash}")
+
+
+def verify(project: sdk.Project, board: Board, golden: Path | None) -> None:
     snapshot = project.snapshot()
-    if snapshot["plugin_sources"] != [plugin_source("course", output)]:
-        raise ValueError(f"Unexpected plugin source in {output}")
-    libraries = project.snapshot(fields=["libraries"]).get("circuit_libraries", [])
-    if {lib["path"] for lib in libraries} != {f"library/{name}" for name in LIBRARIES}:
-        raise ValueError(f"Unexpected library sources in {output}")
     targets = trace_targets(snapshot, board)
     if golden is not None:
         path = golden / f"{board.stem}.json"
@@ -1448,6 +1560,7 @@ def verify(project: sdk.Project, board: Board, output: Path, golden: Path | None
         verify_golden(project, board.stem, targets=mapped, directory=golden)
     else:
         verify_fingerprint(project, board, targets)
+    check_course_digits(project)
 
 
 def build_all(ctx: sdk.Context, check: bool, golden: Path | None) -> None:
@@ -1459,11 +1572,14 @@ def build_all(ctx: sdk.Context, check: bool, golden: Path | None) -> None:
             board.main,
             partial(populate, board=board, output=output),
             verify=check,
+            modules=("course",),
+            libraries=LIBRARIES,
+            display=(2080, 16),
         )
         print(f"{output.name} {totals}", flush=True)
         if check:
             with open_project(ctx.client, output) as saved:
-                verify(saved, board, output, golden)
+                verify(saved, board, golden)
 
 
 def main() -> None:

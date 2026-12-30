@@ -15,7 +15,6 @@ from common import (
     MANAGED,
     build_checked,
     host,
-    load_hex,
     plugin_source,
     sdk,
 )
@@ -842,7 +841,7 @@ TITLES = {
 def board(
     c: Sheet,
     definitions: dict[str, sdk.CircuitSnapshot],
-    words: list[int],
+    firmware: Path,
     source: sdk.PluginSourceInfo,
 ) -> None:
     def device(tool: str, x: int, y: int, sides: str, nets: str) -> None:
@@ -875,15 +874,7 @@ def board(
             bits=32,
             select_high=True,
         )
-        # The protocol accepts up to 4096 words per write.
-        for offset in range(0, len(words), 4096):
-            c.patch.write_rom(
-                {"label": label},
-                owner=c.circuit,
-                address=offset,
-                mode="overlay" if offset else "replace",
-                words=words[offset : offset + 4096],
-            )
+        c.patch.write_rom({"label": label}, owner=c.circuit, address=0, mode="replace", hex_path=firmware)
 
     cpu = "#2B639F"
     bus = "#6951A6"
@@ -984,7 +975,7 @@ def board(
     c.part("LED", (2540, 1820), "L", ["Stopped"], label="HALT", label_facing="east")
 
 
-def construct(project: sdk.Project, words: list[int], source: sdk.PluginSourceInfo) -> None:
+def construct(project: sdk.Project, firmware: Path, source: sdk.PluginSourceInfo) -> None:
     sheets = {}
     with project.edit() as batch:
         for name, (builder, inputs, outputs) in BLOCKS.items():
@@ -999,17 +990,18 @@ def construct(project: sdk.Project, words: list[int], source: sdk.PluginSourceIn
             sheet.route(definitions[name], batch.patch)
     with project.edit() as batch:
         main = Sheet(batch.patch, definitions["LumenSoC"]["id"])
-        board(main, definitions, words, source)
+        board(main, definitions, firmware, source)
     top = next(c for c in project.snapshot()["circuits"] if c["main"])
     with project.edit() as batch:
         main.route(top, batch.patch)
 
 
 def build(client: sdk.Client, firmware: Path, output: Path, *, verify: bool = False) -> None:
-    words = load_hex(firmware, capacity=ROM_WORDS)
-    source = plugin_source("lumen-io", output)
-    populate = partial(construct, words=words, source=source)
-    totals = build_checked(client, output, "LumenSoC", populate, verify=verify)
+    source = plugin_source(client, "lumen-io", output)
+    populate = partial(construct, firmware=firmware, source=source)
+    totals = build_checked(
+        client, output, "LumenSoC", populate, verify=verify, modules=("lumen-io",), display=(2920, 8)
+    )
     print(
         f"{output.name}: {totals['circuits']} circuits, {totals['components']} components, "
         f"{totals['wires']} wires, {totals['wire_crossings']} crossings"

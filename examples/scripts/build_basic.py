@@ -74,7 +74,7 @@ def counter(project: sdk.Project) -> None:
 
 
 def register_file(project: sdk.Project) -> None:
-    source = plugin_source("course", EXAMPLES / "register-file.lrs")
+    source = plugin_source(project.client, "course", EXAMPLES / "register-file.lrs")
     with project.edit() as batch:
         c = batch.circuit(1)
         c.add_plugin(
@@ -222,7 +222,8 @@ def build_all(ctx: sdk.Context, check: bool, golden: Path | None) -> None:
     ]:
         output = EXAMPLES / f"{stem}.lrs"
         totals = build_checked(
-            ctx.client, output, name, populate, verify=check
+            ctx.client, output, name, populate, verify=check,
+            modules=("course",) if stem == "register-file" else (),
         )
         if totals["wire_crossings"]:
             raise ValueError(f"Wire crossings in {output}")
@@ -231,15 +232,6 @@ def build_all(ctx: sdk.Context, check: bool, golden: Path | None) -> None:
         )
         if check:
             with open_project(ctx.client, output) as saved:
-                expected = (
-                    [plugin_source("course", output)]
-                    if stem == "register-file"
-                    else []
-                )
-                if saved.snapshot()["plugin_sources"] != expected:
-                    raise ValueError(f"Unexpected dependencies in {output}")
-                if warnings := saved.check(scope="hierarchy")["diagnostics"]:
-                    raise ValueError(warnings)
                 test(saved)
 
 

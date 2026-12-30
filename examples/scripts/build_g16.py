@@ -15,6 +15,7 @@ from common import (
     build_checked,
     golden_option,
     host,
+    import_library,
     load_hex,
     open_project,
     plugin_source,
@@ -68,27 +69,25 @@ def tunnel(
     return net["io"]
 
 
-def peripherals(project: sdk.Project, output: Path) -> dict[str, int]:
-    # Register portable board-relative Wasm paths before importing the library's dependencies.
+def build_board(project: sdk.Project, *, output: Path, image: Path, title: str, controls: str) -> None:
+    ids = import_library(project, CORE, [CPU, IO])
+    # Separate the devices from the board batch to preserve seeded aliases.
     with project.edit() as devices:
         sheet = devices.circuit(1)
-        sheet.add_plugin(
-            plugin_source("input", output), "keyboard", (1620, 540), props={"trigger": "falling"}
+        keys = sheet.add_plugin(
+            plugin_source(project.client, "input", output),
+            "keyboard",
+            (1620, 540),
+            props={"trigger": "falling"},
         )
-        sheet.add_plugin(plugin_source("display", output), "framebuffer16", (1680, 190))
-    parts = project.snapshot(1)["circuits"][0]["components"]
-    return {c["plugin"]["tool"]: c["id"] for c in parts if "plugin" in c}
-
-
-def build_board(project: sdk.Project, *, output: Path, image: Path, title: str, controls: str) -> None:
-    devices = peripherals(project, output)
-    imported = project.add_library(CORE, circuits=[CPU, IO])
-    ids = {c["name"].split("::")[-1]: c["id"] for c in imported["circuits"] if not c["transitive"]}
+        screen = sheet.add_plugin(
+            plugin_source(project.client, "display", output), "framebuffer16", (1680, 190)
+        )
     with project.edit() as edit:
         sheet = edit.circuit(1)
+        keyboard = sheet.component(devices.change(keys)["id"])
+        display = sheet.component(devices.change(screen)["id"])
         annotate(edit.patch, title, controls)
-        keyboard = sheet.component(devices["keyboard"])
-        display = sheet.component(devices["framebuffer16"])
         cpu = sheet.add_subcircuit(ids[CPU], (470, 200), label=CPU)
         io = sheet.add_subcircuit(ids[IO], (990, 240), label=IO)
 
@@ -99,7 +98,7 @@ def build_board(project: sdk.Project, *, output: Path, image: Path, title: str, 
             bits=32,
             props={"address_bits": 16, "select_high": True},
         )
-        sheet.write_rom(rom, address=0, mode="replace", words=load_hex(image, capacity=1 << 16))
+        sheet.write_rom(rom, address=0, mode="replace", hex_path=image)
         sheet.connect(tunnel(sheet, "PC", (100, 240), "east", 16), rom["addr"])
         sheet.connect(sheet.add("Constant", (180, 320), facing="north", value=1)[0], rom["sel"])
         pull = sheet.add("Pull Resistor", (300, 210), props={"pull": "0"})
@@ -222,20 +221,10 @@ def verify_game(saved: sdk.Project, stem: str) -> None:
 
 
 def verify_board(saved: sdk.Project, output: Path, image: Path, golden: Path | None) -> None:
-    # build_checked already checks electrical errors and layout across all definitions.
-    check = saved.check(scope="hierarchy")
-    if check["diagnostics"]:
-        raise ValueError(check["diagnostics"])
     layout = saved.metrics("main", labels="measured")["circuits"][0]["layout"]
     for key in ("crossing_points", "label_overlaps", "unrelated_wire_label_collisions"):
         if issues := layout.get(key):
             raise ValueError(f"{output.name} {key} {issues}")
-    sources = saved.snapshot("main", fields=["plugin_sources", "libraries"])
-    if sources["plugin_sources"] != [plugin_source(name, output) for name in ("input", "display")]:
-        raise ValueError(sources["plugin_sources"])
-    libraries = sources.get("circuit_libraries", [])
-    if [lib["path"] for lib in libraries] != ["library/g16-core.lrs"]:
-        raise ValueError(libraries)
     if golden is not None:
         verify_golden(saved, output.stem, directory=golden)
     else:
@@ -266,7 +255,15 @@ def build_all(ctx: sdk.Context, check: bool, golden: Path | None) -> None:
     ):
         output = EXAMPLES / f"{stem}.lrs"
         populate = partial(build_board, output=output, image=image, title=title, controls=controls)
-        totals = build_checked(ctx.client, output, "main", populate, verify=check)
+        totals = build_checked(
+            ctx.client,
+            output,
+            "main",
+            populate,
+            verify=check,
+            modules=("input", "display"),
+            libraries=(CORE.name,),
+        )
         print(stem, totals, flush=True)
         if check:
             with open_project(ctx.client, output) as saved:

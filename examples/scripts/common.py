@@ -9,7 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import contextmanager
 from pathlib import Path
@@ -68,14 +68,59 @@ def plugin_path(name: str) -> Path:
     return path
 
 
-def plugin_source(name: str, output: Path) -> sdk.PluginSourceInfo:
+def plugin_source(client: sdk.Client, name: str, output: Path) -> sdk.PluginSourceInfo:
     """Record a portable module path relative to the destination project."""
-    path = Path(os.path.relpath(plugin_path(name), output.resolve().parent))
-    return {"plugin": f"org.slew.{name}", "version": "1.0.0", "path": path.as_posix(), "fallback": ""}
+    module = plugin_path(name)
+    meta = client.plugin_catalog(module)
+    path = Path(os.path.relpath(module, output.resolve().parent))
+    return {"plugin": meta["id"], "version": meta["version"], "path": path.as_posix(), "fallback": ""}
+
+
+def import_library(project: sdk.Project, path: Path, circuits: Sequence[str] = ()) -> dict[str, int]:
+    """Look up exports by upstream identity, independent of the local namespace."""
+    with open_project(project.client, path) as source:
+        exports = {
+            c["agent_id"]: c["name"]
+            for c in source.snapshot(fields=["libraries"])["circuits"]
+            if c.get("visibility") == "public"
+        }
+    added = project.add_library(path, circuits=circuits)
+    library = added["library"]
+    if library is None:
+        raise ValueError(f"Expected circuit library {path}")
+    ids = added["import_ids"][library["id"]]
+    return {name: ids[key] for key, name in exports.items() if not circuits or name in circuits}
+
+
+def split_fields(
+    sheet: sdk.CircuitBuilder,
+    nets: dict[str, list[sdk.PortRef]],
+    bus: str,
+    fields: Sequence[tuple[str | None, int]],
+    at: sdk.Point = (0, 0),
+) -> None:
+    """Wire low field first, skipping unnamed gaps and allowing repeated nets."""
+    names = []
+    mapping: list[int | None] = []
+    for name, width in fields:
+        mapping.extend([len(names) if name else None] * width)
+        if name:
+            names.append(name)
+    # Omit the default east facing to preserve the original seeded component IDs.
+    split = sheet.add(
+        "Splitter", at, props={"input_bits": len(mapping), "fanout": len(names), "mapping": mapping}
+    )
+    nets[bus].append(split["combined"])
+    for i, name in enumerate(names):
+        nets[name].append(split[f"split{i}"])
+
+
+def local_policy() -> sdk.RoutingPolicy:
+    return sdk.RoutingPolicy(preset="low_crossing", avoid_labels="estimated", forbid_dangling=True)
 
 
 def load_hex(path: Path, *, bits: int = 32, capacity: int = 1 << 20) -> list[int]:
-    """Expand v2.0 raw words, comments and decimal repeat*hex runs for write_rom."""
+    """Independently expand v2.0 raw words and decimal repeat*hex runs for verification."""
     if not 1 <= bits <= 32 or capacity <= 0:
         raise ValueError("Invalid ROM width or capacity")
     lines = path.read_text(encoding="ascii").splitlines()
@@ -100,6 +145,14 @@ def load_hex(path: Path, *, bits: int = 32, capacity: int = 1 << 20) -> list[int
     return words
 
 
+def rom_runs(path: Path, capacity: int) -> list[list[int]]:
+    """Snapshot boundaries include the return to zero after the last loaded word."""
+    words = load_hex(path, capacity=capacity)
+    if len(words) < capacity:
+        words.append(0)
+    return [[i, w] for i, w in enumerate(words) if w != (words[i - 1] if i else 0)]
+
+
 def host(wasm_cache: Path | None = None) -> sdk.Context:
     """Use as 'with host() as ctx' in standalone Python and 'slew-cli run'."""
     if MANAGED:
@@ -118,14 +171,133 @@ def open_project(client: sdk.Client, path: Path) -> Iterator[sdk.Project]:
         yield project
 
 
-def check_project(project: sdk.Project) -> sdk.MetricsTotals:
+def check_sources(
+    project: sdk.Project, output: Path, modules: Sequence[str], libraries: Sequence[str] = ()
+) -> None:
+    """Reject extra dependencies, absolute fallbacks and non-project resolution."""
+    sources = project.snapshot(fields=["libraries", "plugin_sources"])
+    expected = [plugin_source(project.client, name, output) for name in modules]
+    if sources["plugin_sources"] != expected:
+        raise ValueError(f"Unexpected Wasm sources in {output} {sources['plugin_sources']}")
+    hints = sources.get("circuit_libraries", [])
+    if sorted(lib["path"] for lib in hints) != sorted(f"library/{name}" for name in libraries) or any(
+        lib["fallback"] for lib in hints
+    ):
+        raise ValueError(f"Unexpected circuit libraries in {output} {hints}")
+    for item in project.check_library_updates()["libraries"]:
+        if item["status"] != "synced" or item.get("tier") != "project":
+            raise ValueError(f"Could not resolve {item['id']} relative to {output}")
+
+
+def check_display(project: sdk.Project, main: sdk.CircuitMetrics, budget: tuple[int, int]) -> None:
+    """Follow real digit inputs left to right, including mirrored branch order."""
+    (sheet,) = project.snapshot(main["id"], kinds=["Splitter", "Hex Digit Display"])["circuits"]
+    digits = sorted(
+        (c for c in sheet["components"] if c["kind"] == "Hex Digit Display"),
+        key=lambda c: c["position"][0],
+    )
+    (split,) = (c for c in sheet["components"] if c.get("fanout") == 8 and c["bits"] == 32)
+    layout = main["layout"]
+    for hit in layout["wire_label_collisions"]:
+        if hit["owner"]["id"] == split["id"]:
+            raise ValueError(f"Display caption hit {hit}")
+    for pair in layout["label_overlaps"]:
+        if split["id"] in (pair["a"]["id"], pair["b"]["id"]):
+            raise ValueError(f"Display caption overlap {pair}")
+    (board,) = project.netlist(main["id"], include_wires=True)["circuits"]
+    inputs = {
+        e["component_id"]: net
+        for net in board["nets"]
+        for e in net["endpoints"]
+        if e["kind"] == "Hex Digit Display" and e["port_index"] == 0
+    }
+    metrics = {n["id"]: n for n in main["nets"]}
+    length = bends = 0
+    for digit, nibble in zip(digits, reversed(range(8)), strict=True):
+        net = inputs[digit["id"]]
+        lane = metrics[net["net_id"]]
+        length += lane["wire_length"]
+        bends += lane["bends"]
+        (port,) = (e["port_index"] for e in net["endpoints"] if e["component_id"] == split["id"])
+        bits = [i for i, branch in enumerate(split["mapping"]) if branch == port - 1]
+        top = digit["bounds"][0][1]
+        if (
+            bits != list(range(4 * nibble, 4 * nibble + 4))
+            or net["tunnels"]
+            or lane["crossings"]
+            or any(min(w["from"][1], w["to"][1]) < top for w in net["wires"])
+        ):
+            raise ValueError(f"Invalid display lane {nibble} in {main['name']}")
+    if length > budget[0] or bends > budget[1]:
+        raise ValueError(f"Display leads in {main['name']} use {length} units and {bends} bends")
+
+
+def check_course_digits(project: sdk.Project) -> None:
+    """Compare the visible nibbles and undriven decimal points after either replay."""
+    main = next(c for c in project.snapshot(kinds=["Hex Digit Display"])["circuits"] if c["main"])
+    digits = sorted(main["components"], key=lambda c: c["position"][0])
+    watch: list[sdk.SignalTarget] = [{"kind": "Pin", "label": "LedData"}]
+    for port in (0, 1):
+        watch.extend({"id": c["id"], "port": port} for c in digits)
+    state = project.simulation.state(watch=watch)
+    word, *values = [item["binary"] for item in state["watch"]]
+    if state["fault"] or state["diagnostics"] or "".join(values) != word + "X" * 8:
+        raise ValueError(f"Display disagrees with LedData or decimal points changed in {main['name']}")
+
+
+def check_warnings(project: sdk.Project, result: sdk.CheckResult) -> None:
+    """Allow just the open course decimal points and the ideal pipeline's tri-state bus."""
+    if not result["diagnostics"]:
+        return
+    main = next(
+        c for c in project.snapshot(kinds=["Hex Digit Display", "Controlled Buffer"])["circuits"] if c["main"]
+    )
+    devices = {c["id"]: c["kind"] for c in main["components"]}
+    for issue in result["diagnostics"]:
+        if len(issue["components"]) != 1:
+            raise ValueError(issue)
+        part = issue["components"][0]
+        if issue["circuit_id"] == main["id"]:
+            if (
+                issue["code"] == "floating_input"
+                and devices.get(part) == "Hex Digit Display"
+                and issue.get("port") == 1
+            ):
+                continue
+            if (
+                issue["code"] == "unpulled_tri_state"
+                and main["name"] == "◇理想流水线"
+                and devices.get(part) == "Controlled Buffer"
+            ):
+                continue
+        raise ValueError(f"Unexpected circuit warning {issue}")
+
+
+def check_project(
+    project: sdk.Project, *, measured: bool = True, display: tuple[int, int] | None = None
+) -> sdk.MetricsTotals:
     """Check every definition and the hierarchy reachable from main."""
     for result in (project.check(), project.check(scope="hierarchy")):
         if not result["ok"]:
             raise ValueError([d for d in result["diagnostics"] if d["severity"] == "error"])
-    totals = project.metrics()["totals"]
+        check_warnings(project, result)
+    options = sdk.MetricsOptions()
+    if measured:
+        options = sdk.MetricsOptions(quality=True, labels="measured", text_scope="static")
+    report = project.metrics(**options)
+    totals = report["totals"]
     if totals["dangling_wire_ends"] or totals["overlapping_components"] or totals["wire_body_collisions"]:
         raise ValueError(f"Layout defects {totals}")
+    if measured:
+        for sheet in report["circuits"]:
+            if display and sheet["is_main"]:
+                check_display(project, sheet, display)
+            layout = sheet["layout"]
+            if missing := layout["labels"].get("incomplete_kinds"):
+                raise ValueError(f"Incomplete labels in {sheet['name']} {missing}")
+            for hit in layout["wire_label_collisions"]:
+                if hit["relation"] == "unrelated" and hit["owner"]["object_kind"] == "width_caption":
+                    raise ValueError(f"Obstructed width in {sheet['name']} {hit}")
     return totals
 
 
@@ -137,36 +309,38 @@ def build_checked(
     *,
     verify: bool = False,
     seed: str | None = None,
+    modules: Sequence[str] = (),
+    libraries: Sequence[str] = (),
+    display: tuple[int, int] | None = None,
 ) -> sdk.MetricsTotals:
-    """Populate a fresh project, save with a guard, reopen and optionally rebuild."""
+    """Check fresh candidates before publishing once under the original destination guard."""
     output = output.resolve()
     if output.suffix != ".lrs":
         raise ValueError(f"Expected an .lrs destination, got {output}")
-    previous = hashlib.sha256(output.read_bytes()).hexdigest() if output.exists() else None
-    first: bytes | None = None
-    for _ in range(2 if verify else 1):
-        with client.create(output, main=main, id_seed=seed or f"slew/examples/{output.stem}/v1") as project:
-            build(project)
-            guard: sdk.Guard | None = {"destination_sha256": previous} if previous else None
-            previous = project.save(guard=guard, backup=False)["source_sha256"]
-        data = output.read_bytes()
-        if first is not None and data != first:
-            raise ValueError(f"Non-deterministic rebuild of {output}")
-        first = data
+    guard: sdk.Guard = {}
+    if output.exists():
+        guard["destination_sha256"] = hashlib.sha256(output.read_bytes()).hexdigest()
+    with TemporaryDirectory(dir=output.parent) as temp:
+        first = None
+        for attempt in range(2 if verify else 1):
+            with client.create(
+                output, main=main, id_seed=seed or f"slew/examples/{output.stem}/v1"
+            ) as project:
+                build(project)
+                check_sources(project, output, modules, libraries)
+                check_project(project, measured=verify, display=display)
+                if verify:
+                    copy = Path(temp) / f"{attempt}.lrs"
+                    project.convert(copy, backup=False)
+                    if first is None:
+                        first = copy.read_bytes()
+                        continue
+                    if copy.read_bytes() != first:
+                        raise ValueError(f"Non-deterministic rebuild of {output}")
+                project.save(guard=guard, backup=False)
     with open_project(client, output) as saved:
-        if verify:
-            sources = saved.snapshot(fields=["libraries", "plugin_sources"])
-            for plugin in sources["plugin_sources"]:
-                name = plugin["plugin"].removeprefix("org.slew.")
-                if plugin != plugin_source(name, output):
-                    raise ValueError(f"Unexpected module hint in {output} {plugin}")
-            for library in sources.get("circuit_libraries", []):
-                if library["fallback"] or library["path"] != f"library/{library['id']}.lrs":
-                    raise ValueError(f"Non-portable circuit library in {output} {library}")
-            for item in saved.check_library_updates()["libraries"]:
-                if item["status"] != "synced" or item.get("tier") != "project":
-                    raise ValueError(f"Could not resolve {item['id']} relative to {output}")
-        return check_project(saved)
+        check_sources(saved, output, modules, libraries)
+        return check_project(saved, measured=verify, display=display)
 
 
 def _resolve(
@@ -210,6 +384,31 @@ def _resolve(
             resolved[key] = target
         watch.append({"port": signal["port"], **target})
     return watch
+
+
+def samples(sim: sdk.Simulation, watch: list[sdk.SignalTarget], ticks: int) -> Iterator[sdk.TraceSample]:
+    """Bound each trace request and reject missing or unsettled ticks in either replay mode."""
+    while ticks:
+        count = min(ticks, 256)
+        run = sim.run(count, watch=watch, sample_every=1)
+        rows = run.get("trace", [])
+        if run["fault"] or run["diagnostics"] or run["ticks_advanced"] != count or len(rows) != count:
+            raise ValueError(f"Incomplete simulation trace at tick {run['ticks']}")
+        for row in rows:
+            if not row["settled"]:
+                raise ValueError(f"Unsettled simulation at tick {row['tick']}")
+            yield row
+        ticks -= count
+
+
+def ram_words(
+    sim: sdk.Simulation, ram: int, path: Sequence[sdk.Selector] | None, start: int, size: int
+) -> list[int]:
+    words = []
+    for offset in range(0, size, 4096):
+        page = sim.memory_read(start + offset, min(4096, size - offset), id=ram, path=path)
+        words.extend(page["words"])
+    return words
 
 
 def verify_golden(
@@ -260,24 +459,16 @@ def verify_golden(
                 control = sim.set_input(step["value"], id=key)
             if control["fault"] or not control["settled"] or control["state"]["diagnostics"]:
                 raise ValueError(f"Failed stimulus at tick {elapsed} {step}")
-        left = step["ticks"]
-        while left:
-            count = min(left, 256)
-            run = sim.run(count, watch=watch, sample_every=1)
-            rows = run.get("trace", [])
-            if run["fault"] or run["diagnostics"] or run["ticks_advanced"] != count or len(rows) != count:
-                raise ValueError(f"Failed simulation at tick {elapsed} in {stem}")
-            for row in rows:
-                if row["tick"] != elapsed + 1 or not row["settled"]:
-                    raise ValueError(f"Invalid sample after tick {elapsed}")
-                for i, actual in zip(columns, row["values"], strict=True):
-                    expected = trace["rows"][elapsed][i]
-                    if expected != actual:
-                        raise ValueError(
-                            f"{stem} tick {elapsed + 1} {signals[i]} expected {expected}, got {actual}"
-                        )
-                elapsed += 1
-            left -= count
+        for row in samples(sim, watch, step["ticks"]):
+            if row["tick"] != elapsed + 1:
+                raise ValueError(f"Invalid sample after tick {elapsed}")
+            for i, actual in zip(columns, row["values"], strict=True):
+                expected = trace["rows"][elapsed][i]
+                if expected != actual:
+                    raise ValueError(
+                        f"{stem} tick {elapsed + 1} {signals[i]} expected {expected}, got {actual}"
+                    )
+            elapsed += 1
     if elapsed != len(trace["rows"]):
         raise ValueError(f"Incomplete replay of {stem}")
     for ram in trace["ram"]:
@@ -290,7 +481,7 @@ def verify_golden(
         if sim.memory_read(id=key, path=path)["nonzero"] != ram["nonzero"]:
             raise ValueError(f"Changed RAM extent in {stem}")
         for address, words in ram["blocks"]:
-            if sim.memory_read(address, len(words), id=key, path=path)["words"] != words:
+            if ram_words(sim, key, path, address, len(words)) != words:
                 raise ValueError(f"Changed RAM at {address} in {stem}")
     print(f"{stem} matched {elapsed} ticks × {len(columns)} signals")
 
@@ -307,17 +498,8 @@ class Trace:
             raise ValueError("Initial simulation failed")
 
     def advance(self, ticks: int) -> None:
-        while ticks:
-            count = min(ticks, 256)
-            result = self.sim.run(count, watch=self.watch, sample_every=1)
-            rows = result.get("trace", [])
-            if result["fault"] or result["diagnostics"] or len(rows) != count:
-                raise ValueError("Incomplete simulation trace")
-            for row in rows:
-                if not row["settled"]:
-                    raise ValueError("Unsettled simulation")
-                self.digest.update("".join(row["values"]).encode("ascii"))
-            ticks -= count
+        for row in samples(self.sim, self.watch, ticks):
+            self.digest.update("".join(row["values"]).encode("ascii"))
 
     def pulse(self, label: str, ticks: int = 4) -> None:
         for value in (1, 0):
@@ -331,7 +513,7 @@ class Trace:
         blocks = []
         first, end = extent["start"], extent["end_exclusive"]
         if first is not None and end is not None:
-            blocks.append([first, self.sim.memory_read(first, end - first, id=ram, path=path)["words"]])
+            blocks.append([first, ram_words(self.sim, ram, path, first, end - first)])
         self.digest.update(json.dumps([extent, blocks], sort_keys=True).encode("ascii"))
         if self.digest.hexdigest() != expected:
             raise ValueError(f"Changed trace or RAM in {stem}")

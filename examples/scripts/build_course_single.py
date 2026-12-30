@@ -104,16 +104,15 @@ class Logic:
         )
 
     def pack(self, out: str, *fields: tuple[str, int]) -> None:
-        mapping = [i for i, (_, width) in enumerate(fields) for _ in range(width)]
-        signals = {f"split{i}": name for i, (name, _) in enumerate(fields)}
-        self.part(
-            "Splitter",
-            {"combined": out, **signals},
-            facing="west",
-            input_bits=len(mapping),
-            fanout=len(fields),
-            mapping=mapping,
-        )
+        slices = []
+        offset = 0
+        for name, width in fields:
+            slices.append(sdk.BusSlice(offset, width, name))
+            offset += width
+        split = self.c.pack_bus((0, 0), width=offset, slices=slices)
+        self.nets[out].append(split.combined)
+        for name, _ in fields:
+            self.nets[name].append(split.branches[name])
 
     def sign(self, out: str, src: str, bits: int) -> None:
         self.part("Bit Extender", {"out": out, "in": src}, in_width=bits, out_width=32, type="sign")
@@ -570,17 +569,17 @@ def interrupt_control(edit: sdk.EditBatch, ids: dict[str, int], nested: bool) ->
     return b
 
 
-def fetch(b: Board, rom_path: Path, probe: int) -> None:
+def fetch(b: Board, rom_path: Path, probe: sdk.ComponentRef) -> None:
     b.frame(40, 60, 420, 980, "01   Fetch", "#2865AF")
     pc = b.register(250, 190, "PC", "Run", b.bus("Next", 150, 190))
     b.send(pc["q"], "PC", 340, 190, b.pull(290, 240))
     rom = b.c.add(
         "ROM", (380, 420), bits=32, label="Program", props={"address_bits": 10, "select_high": True}
     )
-    b.c.write_rom(rom, address=0, words=common.load_hex(rom_path, capacity=1024), mode="replace")
+    b.c.write_rom(rom, address=0, hex_path=rom_path, mode="replace")
     b.wire(b.address(170, 420, "PC"), rom["addr"])
     b.wire(b.const(290, 510, 1, facing="north"), rom["sel"])
-    b.send(rom["data"], "IR", 370, 520, b.pull(370, 570), b.c.component(probe)["instruction"])
+    b.send(rom["data"], "IR", 370, 520, b.pull(370, 570), probe["instruction"])
     b.note(250, 730, "Clock and run controls")
     for y, label, name in ((800, "", "CLK"), (890, "复位", "Reset"), (980, "继续运行", "Go")):
         control = b.c.add(
@@ -589,14 +588,14 @@ def fetch(b: Board, rom_path: Path, probe: int) -> None:
         b.send(control[0], name, 300, y)
 
 
-def decode(b: Board, interrupts: bool) -> None:
+def decode(b: Board, interrupts: bool, controller: sdk.CircuitSnapshot) -> None:
     b.frame(500, 60, 860, 980, "02   Decode and registers", "#097C75")
     fields = b.unit("Instruction fields", 600, 120)
     b.wire(b.bus("IR", 570, 160), fields["IR"])
     ctrl = b.unit("◆单周期硬布线控制器", 960, 120)
     # Port 6 on the course package is the unlabeled IR[21] input.
-    for source, port in (("Bit21", 6), ("OP", 8), ("Funct", 11)):
-        b.wire(fields[source], ctrl[port])
+    for source, port, width in (("Bit21", 6, 1), ("OP", 8, 5), ("Funct", 11, 5)):
+        b.wire(fields[source], ctrl.bind_port(controller, index=port, direction="input", width=width))
     for i, name in enumerate(("rs1", "rs2", "rd", "LUI", "BGE", "LH")):
         b.send(fields[name], name, 860, 280 + i * 40)
     for i, (port, name) in enumerate(
@@ -763,22 +762,13 @@ def display(b: Board, interrupts: bool) -> None:
 
     reg = b.register(2690, 1240, "LED锁存", "Show", b.bus("MDin", 2590, 1240))
     b.send(reg["q"], "LedData", 2790, 1240, b.pull(2730, 1290))
-    split = b.c.add(
-        "Splitter",
-        (2740, 1560),
-        facing="north",
-        props={
-            "input_bits": 32,
-            "fanout": 8,
-            "mapping": [bit // 4 for bit in range(32)],
-        },
-    )
-    b.wire(b.bus("LedData", 2670, 1590), split[0])
+    split = b.c.split_bus((2740, 1560), width=32, slices=[(4 * i, 4) for i in range(8)], facing="north")
+    b.wire(b.bus("LedData", 2670, 1590), split.combined)
     # Keep the unused decimal points open to preserve their four-state X.
     for digit in range(8):
         x = 2860 - digit * 50
         part = b.c.add("Hex Digit Display", (x, 1460))
-        b.wire(split[f"split{digit}"], part["in"])
+        b.wire(split.branches[digit], part["in"])
 
 
 def requests(b: Board, interrupts: bool) -> None:
@@ -841,15 +831,9 @@ def requests(b: Board, interrupts: bool) -> None:
 def populate(project: sdk.Project, output: Path) -> None:
     stem = output.stem
     interrupts = stem.endswith("-interrupt")
-    # Register the course Wasm hint before importing its transitive dependency.
-    with project.edit() as edit:
-        probe = edit.circuit(1).add_plugin(common.plugin_source("course", output), "riscv-probe", (250, 630))
-    created = edit.change(probe)
-    if created["op"] != "add_plugin":
-        raise ValueError(created)
-    imported = project.add_library(CORE)
-    ids = {c["name"].split("::")[-1]: c["id"] for c in imported["circuits"] if not c["transitive"]}
-    policy = sdk.RoutingPolicy(preset="low_crossing", forbid_dangling=True)
+    ids = common.import_library(project, CORE)
+    (controller,) = project.snapshot(ids["◆单周期硬布线控制器"], fields=["interface_ports"])["circuits"]
+    policy = common.local_policy()
     blocks: list[Callable[[sdk.EditBatch], Logic | Board]] = [fields, immediate, branch, load_unit]
     if interrupts:
         nested = stem == "nested-interrupt"
@@ -866,10 +850,18 @@ def populate(project: sdk.Project, output: Path) -> None:
             raise ValueError(added)
         ids[added["name"]] = added["id"]
 
+    # Keep devices in a separate batch to preserve existing seeded component IDs.
+    with project.edit() as devices:
+        probe = devices.circuit(1).add_plugin(
+            common.plugin_source(project.client, "course", output), "riscv-probe", (250, 630)
+        )
+    created = devices.change(probe)
+    if created["op"] != "add_plugin":
+        raise ValueError(created)
     with project.edit(policy=policy) as edit:
         b = Board(edit, ids)
-        fetch(b, common.ASSETS / f"course/{stem}.hex", created["id"])
-        decode(b, interrupts)
+        fetch(b, common.ASSETS / f"course/{stem}.hex", b.c.component(created["id"]))
+        decode(b, interrupts, controller)
         execute(b, interrupts)
         memory(b)
         outputs(b)
@@ -1001,15 +993,11 @@ def verify_fingerprint(project: sdk.Project, stem: str) -> None:
 
 def verify(client: sdk.Client, output: Path, golden: Path | None) -> None:
     with common.open_project(client, output) as project:
-        sources = project.snapshot(fields=["libraries", "plugin_sources"])
-        if sources["plugin_sources"] != [common.plugin_source("course", output)]:
-            raise ValueError(f"Unexpected course module path in {output}")
-        if [s["path"] for s in sources.get("circuit_libraries", [])] != ["library/course-core.lrs"]:
-            raise ValueError(f"Unexpected circuit library in {output}")
         if golden is not None:
             common.verify_golden(project, output.stem, targets=targets(project, output.stem), directory=golden)
         else:
             verify_fingerprint(project, output.stem)
+        common.check_course_digits(project)
     if output.stem == "single-cycle":
         with common.open_project(client, output) as project:
             benchmark(project)
@@ -1019,7 +1007,14 @@ def build_all(ctx: sdk.Context, check: bool, golden: Path | None) -> None:
     for stem, title in BOARDS.items():
         output = common.EXAMPLES / f"{stem}.lrs"
         totals = common.build_checked(
-            ctx.client, output, title, partial(populate, output=output), verify=check
+            ctx.client,
+            output,
+            title,
+            partial(populate, output=output),
+            verify=check,
+            modules=("course",),
+            libraries=(CORE.name,),
+            display=(1280, 16),
         )
         print(f"{output.name}  {totals['circuits']} circuits, {totals['components']} components")
         if check:

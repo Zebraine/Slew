@@ -19,10 +19,13 @@ from common import (
     LIBRARY,
     build_checked,
     host,
+    import_library,
     load_hex,
+    local_policy,
     open_project,
     plugin_source,
     sdk,
+    split_fields,
 )
 
 REGS = "◆Regifile"
@@ -195,14 +198,7 @@ class Sheet:
 
     def split(self, bus: str, *fields: tuple[str | None, int]) -> None:
         """Low field first. Splitters also pack small signals into one bus."""
-        ports = {"combined": bus}
-        mapping: list[int | None] = []
-        for net, width in fields:
-            index = len(ports) - 1
-            if net is not None:
-                ports[f"split{index}"] = net
-            mapping.extend([index if net is not None else None] * width)
-        self.part("Splitter", ports, input_bits=len(mapping), fanout=len(ports) - 1, mapping=mapping)
+        split_fields(self.c, self.nets, bus, fields)
 
     def register(self, q: str, data: str, enable: str, bits: int, label: str = "") -> None:
         self.nets[q].append(self.c.add("Pull Resistor", (0, 0), props={"pull": "0"})[0])
@@ -260,9 +256,9 @@ class Sheet:
         self.c.route_nets(requests, order="optimized", avoid_labels="estimated")
 
 
-def register_file(s: Sheet) -> None:
+def register_file(s: Sheet, client: sdk.Client) -> None:
     device = s.c.add_plugin(
-        plugin_source("course", LIBRARY / "course-core.lrs"),
+        plugin_source(client, "course", LIBRARY / "course-core.lrs"),
         "register-file",
         (0, 0),
         props={"trigger": "rising"},
@@ -671,13 +667,13 @@ def g16_io(s: Sheet) -> None:
     s.mux("RDATA", "ram", [data, "word"], 16)
 
 
-def g16_panel(s: Sheet, ids: dict[str, int]) -> None:
+def g16_panel(s: Sheet, ids: dict[str, int], client: sdk.Client) -> None:
     """Private interactive bus fixture. The board owns the actual plugin instances."""
     output = LIBRARY / "g16-core.lrs"
     keyboard = s.c.add_plugin(
-        plugin_source("input", output), "keyboard", (0, 0), props={"trigger": "falling"}
+        plugin_source(client, "input", output), "keyboard", (0, 0), props={"trigger": "falling"}
     )
-    screen = s.c.add_plugin(plugin_source("display", output), "framebuffer16", (0, 0))
+    screen = s.c.add_plugin(plugin_source(client, "display", output), "framebuffer16", (0, 0))
     ports = "CLK RESET ADDR WDATA WR KEY_HELD KEY KEY_DOWN KEY_VALID RDATA X Y COLOR DEBUG KEY_ACK KEY_CLEAR WRITE CLEAR PRESENT"
     s.instance(ids[IO], **{n: n for n in ports.split()})
     s.connect(
@@ -729,7 +725,7 @@ def construct(project: sdk.Project, names: Sequence[str]) -> None:
                 forbid_dangling=True,
             )
             if name in (CPU, IO)
-            else sdk.RoutingPolicy(preset="low_crossing", forbid_dangling=True)
+            else local_policy()
         )
         with project.edit(policy=policy) as batch:
             sheet = Sheet(batch.circuit(ids[name]), name)
@@ -739,7 +735,7 @@ def construct(project: sdk.Project, names: Sequence[str]) -> None:
             elif name == DECODE:
                 controller(sheet, ids)
             elif name == REGS:
-                register_file(sheet)
+                register_file(sheet, project.client)
             elif name == ALU:
                 course_alu(sheet)
             elif name in STAGES:
@@ -757,7 +753,7 @@ def construct(project: sdk.Project, names: Sequence[str]) -> None:
                 g16_io(sheet)
             elif name == PANEL:
                 sheet.c.set_visibility("private")
-                g16_panel(sheet, ids)
+                g16_panel(sheet, ids, project.client)
             sheet.route()
 
 
@@ -974,8 +970,7 @@ def verify_library(client: sdk.Client, path: Path, names: Sequence[str]) -> None
     # The public names must also resolve through Unified Libraries, including
     # private transitive dependencies and the correct Wasm versions.
     with client.create(EXAMPLES / "consumer.lrs", main="Consumer", id_seed="library-check") as consumer:
-        added = consumer.add_library(path)
-        exports = {c["name"].split("::")[-1] for c in added["circuits"] if not c["transitive"]}
+        exports = set(import_library(consumer, path))
         if exports != set(names) - {CONTROL, OPERATIONS, VALIDATOR, PANEL}:
             raise ValueError(f"Unexpected exports from {path} {exports}")
         if any(dep["status"] != "loaded" for dep in consumer.dependencies()):
@@ -988,7 +983,12 @@ def build_all(ctx: sdk.Context, check: bool) -> None:
         output = LIBRARY / f"{stem}.lrs"
         print(stem, flush=True)
         totals = build_checked(
-            ctx.client, output, names[0], partial(construct, names=names), verify=check
+            ctx.client,
+            output,
+            names[0],
+            partial(construct, names=names),
+            verify=check,
+            modules={"course-core": ("course",), "g16-core": ("input", "display")}.get(stem, ()),
         )
         print(totals, flush=True)
         if check:

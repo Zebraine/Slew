@@ -14,10 +14,10 @@ from common import (
     EXAMPLES,
     MANAGED,
     check_project,
+    check_sources,
     host,
-    load_hex,
     open_project,
-    plugin_source,
+    rom_runs,
     sdk,
 )
 
@@ -101,9 +101,7 @@ def check_panel(project: sdk.Project, word: int, leds: int) -> None:
 
 def inspect(project: sdk.Project, path: Path) -> int:
     totals = check_project(project)
-    for report in (project.check(), project.check(scope="hierarchy")):
-        if report["diagnostics"]:
-            raise ValueError(report["diagnostics"])
+    check_sources(project, path, ("lumen-io",))
     if totals["wire_crossings"]:
         raise ValueError("Unexpected wire crossings")
     nets = project.netlist()["circuits"]
@@ -119,18 +117,11 @@ def inspect(project: sdk.Project, path: Path) -> int:
         f"{sum(len(c['nets']) for c in nets)} nets, {len(main['clocks'])} board clock"
     )
     snapshot = project.snapshot()
-    if snapshot["plugin_sources"] != [plugin_source("lumen-io", path)]:
-        raise ValueError("Expected the portable Lumen I/O dependency")
     (top,) = [c for c in snapshot["circuits"] if c["main"]]
     if top["name"] != "LumenSoC":
         raise ValueError("Expected LumenSoC as main")
     roms = [c for c in top["components"] if c["kind"] == "ROM"]
-    # Snapshots use run boundaries, including the transition back to zero
-    # after the last program word. The image loader returns dense words.
-    words = load_hex(FIRMWARE, capacity=ROM_WORDS)
-    if len(words) < ROM_WORDS:
-        words.append(0)
-    expected = [[i, w] for i, w in enumerate(words) if w != (words[i - 1] if i else 0)]
+    expected = rom_runs(FIRMWARE, ROM_WORDS)
     if sorted(c.get("label", "") for c in roms) != ["Data", "Instruction"] or any(
         (c.get("address_bits"), c["bits"], c.get("contents")) != (16, 32, expected) for c in roms
     ):
