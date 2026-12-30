@@ -87,6 +87,17 @@ with managed() as ctx:
         print(project.check_library_updates()["libraries"])
 ```
 
+`LibraryAddResult.import_ids` is a `dict[str, dict[str, int]]`. Use the source ID and upstream identity to select a local definition even when names collide.
+
+```python
+source_info = imported["library"]
+assert source_info is not None
+local = imported["import_ids"][source_info["id"]][block["source_circuit_agent_id"]]
+assert local == block["id"]
+```
+
+Only reachable helpers bring in Wasm modules. Add the library before or after placing a device with the same verified source. Relative module hints remain portable during updates and `project.convert(output)`. A module at `../../plugins/input/input.wasm` relative to `examples/library/` becomes `../plugins/input/input.wasm` on a board in `examples/` with an empty fallback.
+
 Run `slew-cli python api-index` to find these methods in `slew.pyi`. The [Protocol 2 examples](cli.md#reuse-and-update-libraries) show the underlying requests.
 
 | Task | SDK methods |
@@ -235,6 +246,18 @@ with Client() as client, client.create("frames.lrs") as project:
 
 For `color`, pass RGB or RGBA bytes, `#RRGGBB` or `#RRGGBBAA`. The default is `#1758CB`. The `fill_alpha` byte multiplies color opacity for the interior only. It defaults to 41, with 0 for an outline and 255 for full color opacity. The same properties work with `sheet.add("Frame", (40, 60), props=...)` and `patch.update_component(...)`. A Frame has no ports and selects [native v3](formats.md#native-projects) on save.
 
+`CircuitBuilder.add_frame(position, ...)` returns a `ComponentRef` for an explicit Frame. Both builders also offer `frame_around(project, components, *, wires=(), padding=20, label=None, color=None, fill_alpha=None, font=None, alias=None, labels="measured", guard=None) -> ComponentRef`. The patch form accepts `owner=`. Choose component and optional wire refs from one sheet in this patch. The helper previews the prefix, includes body bounds, static labels and surviving wire segments, allows room for the title pill above the top edge and rounds the enclosure outward on the 10-unit grid. Use `labels="estimated"` for host-independent construction. Call it after placement and routing since later moves leave the Frame fixed.
+
+```python
+with project.edit() as batch:
+    sheet = batch.circuit(1)
+    left = sheet.add("Pin", (40, 200), label="Input")
+    right = sheet.add("Pin", (300, 200), label="Copy", output=True, facing="west")
+    sheet.connect(left[0], right[0])
+    frame = sheet.frame_around(project, [left, right], padding=30, label="Data")
+print(batch.final(frame))
+```
+
 ### Split and recombine an instruction
 
 In the [standalone script](#run-the-standalone-recipes) `fields.py`, `mapping[i]` assigns bit *i* of `combined` to a branch, starting at the least significant bit. Each branch packs its bits in increasing order. Both Splitters number branches top to bottom, even when the second faces west. Connect branches with matching names.
@@ -278,6 +301,34 @@ with slew.Client() as client, client.create("fields.lrs") as p:
     assert "watch" in state
     expected = [0x5D, 3, 2, 1, 0xA, 0x29B5D]  # K, B, A, D, OP, Copy
     assert [v["number"] for v in state["watch"]] == expected
+```
+
+Both builders expose `split_bus(position, *, width, slices, facing="east", appearance=None, bit_order="ascending", alias=None) -> BusHandle` and `pack_bus(...)` with west as its default. Accept a `BusSlice(lsb, width, name=None)`, an `(lsb, width)` pair or a `BusGroup` for each field. `gather_bus(position, *, width, groups, ...)` takes only groups. Patch methods also accept `owner=`. The optional `SplitAppearance` is `"left"`, `"right"`, `"center"` or `"legacy"`. Descending reverses the physical branch assignments together with their names. Each branch still packs its bits in ascending source order. Missing and discarded bits stay disconnected. Overlapping ranges, duplicate names and out-of-bus bits fail before submission.
+
+```python
+from slew import BusGroup
+
+groups = [BusGroup([(0, 2), (6, 2)], "outer"),
+          BusGroup([(2, 1)], discard=True), BusGroup([(3, 3)], "middle")]
+bus = sheet.gather_bus((200, 100), width=8, groups=groups,
+                       facing="north", appearance="center", bit_order="descending")
+assert bus.branches["outer"] == bus.branches[1]
+```
+
+For direct component creation or updates, use `props={"input_bits": 8, "fanout": 2, "bit_order": "descending"}` or specify a custom `mapping`. A redistribution request replaces the mapping and cannot share an edit with an explicit mapping. Facing and appearance edits preserve the current groups. See [geometry and distribution](cli.md#compare-orientations-before-routing).
+
+### Bind duplicate or blank interface labels
+
+Use a full child snapshot with `instance.bind_port(definition, *, pin=None, index=None, direction, width) -> PortRef`. Select one local Pin ID, local or upstream Pin agent ID or explicit zero-based interface index. Direction is `"input"` or `"output"` as seen by the parent. This example selects a 32-bit output by its persistent identity, independent of the label. Use the definition that the instance targets.
+
+```python
+child = project.snapshot(circuit="IF_ID")["circuits"][0]
+pin = child["interface_ports"][3]
+stable = next(p["agent_id"] for p in child["appearance"]["ports"] if p["pin"] == pin["pin"])
+with project.edit() as batch:
+    instance = batch.circuit(1).add_subcircuit(child["id"], (400, 200))
+    ir = instance.bind_port(child, pin=stable, direction="output", width=32)
+    assert ir == instance.bind_port(child, index=3, direction="output", width=32)
 ```
 
 ### Build a 32-bit data path
@@ -344,7 +395,7 @@ with s.Client() as client, client.create("ergonomics.lrs") as p:
 
 **Bus order.** `BusSlice(lsb, width, name=None)` and plain `(lsb, width)` pairs select contiguous fields in a 1–32 bit bus. Input list order sets the branch indices. Both helpers reject overlaps, duplicate names and out-of-range bits. Gaps produce unconnected mapping entries. `split_bus` faces east and `pack_bus` faces west by default. Both accept `alias`, `facing` and `owner`. Use the returned `BusHandle.component` with `batch.final`, and its `combined` and `branches` port references with `sheet.connect` or `patch.connect_ports`.
 
-**Named nets.** `NetDomain(patch, owner)` and `patch.net_domain(owner)` share registrations for that sheet and patch. Omit `owner` for the default sheet. Register one driver with optional `sinks=[...]` or call `sink` before `emit()`. A second driver or a conflicting declared sink width raises `ValueError` immediately. Each net accepts 1–63 sinks. Emission requests exact labels and explicit tunnel stubs in one `route_nets` operation. `summary()` reports declared width, sink fanout and requested tunnel count by name. The host resolves physical widths and existing labels. Check the route result for actual counts when terminals already share wires. The registry only tracks nets declared through this helper.
+**Named nets.** `NetDomain(patch, owner)` and `patch.net_domain(owner)` share registrations for that sheet and patch. Omit `owner` for the default sheet. Register one driver with optional `sinks=[...]` or call `sink` before `emit()`. A second driver or a conflicting declared sink width raises `ValueError` immediately. Each net accepts 1–63 sinks. By default emission requests exact labels and explicit tunnel stubs in one `route_nets` operation. Use `sheet.net_domain()` for the same registry. `register(name, width, driver, *, sinks=(), style="tunnel", tunnel_name=None)` uses the first argument as a logical key. For example, `nets.register("decode / IR", 32, src[0], sinks=[dst[0]], style="wire")` emits a wire request without a CLI name. For a tunnel, `tunnel_name="IR"` overrides the default label derived from the key. `summary()` reports declared width, sink fanout and requested tunnel count by name. The host resolves physical widths and existing labels. Check the route result for actual counts when terminals already share wires. The registry only tracks nets declared through this helper.
 
 **Byte addresses.** Lane 0 holds bits 7–0 and lane 3 holds bits 31–24. Pass four labels, numeric IDs or explicit `{"agent_id": ...}`, `{"id": ...}` or `{"label": ...}` selectors. Use `ByteLaneRam(labels, path=["CPU", "Memory"])` to scope reads and assertion steps to one instance. Supply that same path when writing. All four lanes use the same **word index**. `write_u32_words` returns four byte lists without editing RAM. `read_u32` checks for 8-bit RAM on each live read. `assert_u32_steps` returns four `step.assert_memory` operations. An isolated batch needs its own writes or a checkpoint.
 
@@ -886,6 +937,47 @@ assert result["changes"][-1] == plan["proposal"]
 `sheet.route_nets` accepts ordinary nets, `SheetRouteBundle` entries with port lists or `NetSpec` members, or both. For low-level `patch.route_nets(1, bundles=[...])`, use `RouteBundle` entries whose `nets` contain `BundleNet` dictionaries with `endpoints`. Each bundle takes 1–64 wire nets. `"vertical"` selects X and `"horizontal"` selects Y. The default `pitch` is 10. The default `mode="manhattan"` permits detours. Set `mode="direct"` and optionally `corner="hv"` or `"vh"` on the bundle to constrain all its lanes. Use member waypoints for the root approach and taps for exact junctions. Inspect `bundle_index`, `lane_index` and `lane_coordinate` on routed results or via `error.route_details()`.
 
 Pass `keepouts` as a sequence of `KeepoutRect` corner pairs to layout, connections, batch routing or rerouting. Choose `avoid_labels="estimated"` for portable estimates or `"measured"` for host font geometry. Both options also work in `RoutingPolicy`. Explicit keywords override the corresponding policy fields. Defaults are no rectangles and `"none"`. A hard box touching a requested terminal is exempt for that net. Review [rectangle and lane rules](cli.md#reserve-space-and-avoid-labels) and check `project.metrics(labels="measured")` after routing.
+
+### Compare routed orientations
+
+`client.geometry_variants(kind=None, *, properties=None, facing=None, wasm=None, tool=None, labels="estimated", peers=(), locks=()) -> GeometryVariants` is read-only. The project form also accepts `circuit=` for a child symbol. Each `GeometryPeer` supplies a port index and a target offset from the proposed component anchor. Lock supported `OrientationField` values to keep them fixed. The first entry represents the input configuration. Remaining variants include applicable Splitter appearances, Pin label sides and mux `top_right` choices. Check `label_opposite_escape` on Pins. The [CLI geometry reference](cli.md#compare-orientations-before-routing) describes the limits and estimates.
+
+```python
+choices = project.geometry_variants(
+    "Splitter", properties={"input_bits": 32, "fanout": 8}, locks=["appearance"],
+    peers=[{"port": 0, "target": (0, 120)}, {"port": 1, "target": (-10, -120)}],
+    labels="measured",
+)["variants"]
+for v in choices:
+    print(v["facing"], v.get("peer_distance"), v.get("ordering_inversions"),
+          v["ports"][1].get("source_bits"), v.get("captions"))
+```
+
+`project.compare_plans(candidates, *, metrics_options=None, guard=None) -> PlanComparison` accepts up to 32 pairs of a unique name and a `PatchBuilder`, `PatchOp`, sequence of patch operations or `None`. A single empty candidate names the saved baseline. Omitting it adds `current`. The helper uses one guarded revision. It calls `plan` for plannable final operations with the preceding edits as the prefix, and dry-runs other patches and the baseline. Each trial requests check and quality metrics for static and document text. Measured labels are the default. Estimates are supported. Omit pagination cursors.
+
+```python
+from slew import PatchBuilder
+
+# Use IDs and coordinates from the open board.
+trials = []
+for variant in choices:
+    patch = PatchBuilder()
+    patch.reroute_nets(24, moves=[{"target": {"id": 125}, "position": (6220, 1950),
+                                   "facing": variant["facing"]}],
+                       order="optimized", explain=True, avoid_labels="estimated",
+                       policy={"preset": "low_crossing"}, forbid_dangling=True)
+    trials.append((variant["facing"], patch))
+result = project.compare_plans(trials, metrics_options={"circuit": 24})
+for trial in result["ranked"]:
+    print(trial["name"], trial.get("failure"), trial.get("delta"))
+winner = result["winner"]
+if winner and winner["operations"]:
+    preview = project.patch(winner["operations"], guard=result["guard"], dry_run=True)
+```
+
+`ranked` uses whole selected sheets, including frozen wires. Passing checks come first, then body violations, dangling ends, tunnels, static and document text conflicts, crossings, forward and total backtracks, bends, maximum detour, boundary contacts, wire length and summed sheet area. Input order resolves ties with the baseline first. Each successful trial includes `check`, static `metrics` and `totals`, document totals in `document`, `footprint`, `elapsed_ms` and numeric `delta` from the baseline. The time covers both previews and does not affect ranking. Inspect `proposal` when present. A rejected trial retains `failure` with code, message and details. A revision conflict aborts the comparison. No passing candidate gives `winner=None`. Publication requires a separate guarded patch.
+
+Each move accepts the applicable `facing`, `appearance`, `label_facing` and `top_right` fields along with its target and position. A Splitter move with `branch_permutation=[1, 0]` exchanges two bit groups together with their net bindings. Omit it to preserve port indices. Mux inputs always keep their logical order. Nearby single-load ties use the consumer port’s outward side, including at corners.
 
 ### Preview tidy routing and soft labels
 

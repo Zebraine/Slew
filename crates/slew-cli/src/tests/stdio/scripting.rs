@@ -341,7 +341,7 @@ with sdk.Client(sys.argv[1], root=Path.cwd(), wasm_cache=Path.cwd() / "cache", m
     assert preview["settings"]["simulation"]["tick_hz"] == 0
     assert settings("settings_get", config=config) == saved
     assert set(sys.argv[3:]) == tools, set(sys.argv[3:]) ^ tools
-    assert len(tools) == 49
+    assert len(tools) == 50
     names = {kind["name"] for kind in client.call("component_catalog")["kinds"]}
     assert set(typing.get_args(sdk.BuiltinKind)) == names
     raw = client.call("component_geometry", wasm="input.wasm", tool="keyboard")
@@ -3953,11 +3953,15 @@ with s.managed() as ctx,ctx.client.create("Board.lrs",main="Main") as p:
     assert len(dep["registered_plugins"]) == 1
     root, helper = dep["circuits"]
     assert not root["transitive"] and helper["transitive"]
+    for block in (root, helper):
+        assert dep["import_ids"][dep["library"]["id"]][block["source_circuit_agent_id"]] == block["id"]
+    definition = p.snapshot(circuit=root["id"])["circuits"][0]
+    upstream_pin = next(iter(definition["library_origin"]["pin_map"].values()))
     with p.edit() as edit:
         board = edit.circuit(1)
         item = board.add_subcircuit(root["id"],(100,100))
         pin = board.add("Pin",(350,100),bits=8,output=True,facing="west",label="Result")
-        board.connect(item["Code"],pin[0])
+        board.connect(item.bind_port(definition,pin=upstream_pin,direction="output",width=8),pin[0])
     p.save()
     with p.edit() as edit: edit.add_circuit("Unsaved")
     before = p.snapshot()
@@ -4071,4 +4075,198 @@ with s.managed() as ctx:
                     assert sim.state(["Held"])["watch"][0]["number"]==expected
 "#,
     );
+}
+
+#[test]
+fn orientation_trials_frames_sparse_groups_and_pin_bindings_share_a_guard() {
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("orient.py"),r#"
+import itertools
+import slew as s
+
+
+def reject(fn, *args, **kw):
+    try:
+        fn(*args, **kw)
+    except ValueError:
+        return
+    raise AssertionError((args, kw))
+
+
+with s.managed() as ctx:
+    with ctx.client.create("orient.lrs") as p:
+        opts = dict(
+            properties={"fanout": 8, "input_bits": 32},
+            facing="north",
+            peers=[{"port": i, "target": [-10 * i, -100]} for i in range(1, 9)],
+        )
+        variants = p.geometry_variants("Splitter", **opts)
+        assert variants == ctx.client.geometry_variants("Splitter", **opts)
+        current = variants["variants"][0]
+        assert current["current"] and current["peer_distance"] == 640
+        assert len(current["captions"]) == 16 and current["ordering_inversions"] == 0
+        assert current["ports"][8]["source_bits"] == [28, 29, 30, 31]
+        with p.edit() as edit:
+            main = edit.circuit(1)
+            data = main.add("Pin", (0, 200), bits=32, label="Input")
+            split = main.split_bus(
+                (240, 200), width=32, slices=[(4 * i, 4) for i in range(8)], facing="north"
+            )
+            nets = main.net_domain()
+            key = "diagnostic path / " * 6
+            nets.register(key, 32, data[0], style="wire")
+            reject(nets.sink, key, split.combined, width=8)
+            nets.sink(key, split.combined, width=32)
+            nets.emit()
+            assert "name" not in edit.patch.ops[-1]["nets"][0] and not nets.summary()[key]["tunnels"]
+            frame = main.frame_around(
+                p, [data, split.component], label="Hex row • 32 bits", padding=11, font={"size": 18}
+            )
+            child = edit.add_circuit("IR")
+            for i in range(3):
+                child.add("Pin", (100 * i, 0), label="IR" if i else "", bits=i + 1, output=bool(i))
+        split_id = edit.final(split.component)["id"]
+        frame_box = edit.final(frame)["bounds"]
+        assert all(v % 10 == 0 for pnt in frame_box for v in pnt)
+        layout = p.metrics(circuit=1, labels="measured", text_scope="static")["circuits"][0]["layout"]
+        for item in layout["labels"]["items"]:
+            box = item["bounds"]
+            if item["object_kind"] == "frame_badge":
+                assert box[1][1] < frame_box[0][1] and box[1][0] <= frame_box[1][0]
+            else:
+                assert all(
+                    frame_box[0][j] + 11 <= box[0][j] <= box[1][j] <= frame_box[1][j] - 11
+                    for j in (0, 1)
+                )
+        sim = p.simulation
+        sim.open()
+        sim.set_input(0x76543210, label="Input")
+        watch = [{"id": split_id, "port": i} for i in range(1, 9)]
+        assert [v["number"] for v in sim.state(watch=watch)["watch"]] == list(range(8))
+        snapshot = p.snapshot()
+        child = snapshot["circuits"][1]
+        with p.edit(dry_run=True) as trial:
+            sheet = trial.circuit(1)
+            instance = sheet.add_subcircuit(child["id"], (500, 300))
+            for i, pin in enumerate(child["interface_ports"]):
+                kw = dict(direction="output" if pin["output"] else "input", width=pin["bits"])
+                stable = next(
+                    v["agent_id"] for v in child["appearance"]["ports"] if v["pin"] == pin["pin"]
+                )
+                assert instance.bind_port(child, pin=stable, **kw) == instance[i]
+                assert instance.bind_port(child, index=i, **kw) == instance.bind_port(
+                    child, pin=pin["pin"], **kw
+                )
+                reject(instance.bind_port, child, index=i, width=32, direction=kw["direction"])
+                reject(
+                    instance.bind_port,
+                    child,
+                    index=i,
+                    width=pin["bits"],
+                    direction="input" if pin["output"] else "output",
+                )
+            reject(instance.bind_port, child, pin="IR", direction="output", width=2)
+            groups = [
+                s.BusGroup([(0, 2), (6, 2)], "outer"),
+                s.BusGroup([(2, 1)], discard=True),
+                s.BusGroup([(3, 3)], "mid"),
+            ]
+            bus = sheet.gather_bus(
+                (500, 500), width=8, groups=groups, appearance="right", bit_order="descending"
+            )
+            assert bus.branches["outer"] == bus.branches[1]
+            reject(sheet.pack_bus, (0, 0), width=8, slices=[*groups, (2, 1)])
+            wire = snapshot["circuits"][0]["wires"][0]
+            sheet.frame_around(p, [sheet.component(split_id)], wires=[sheet.wire(id=wire["id"])])
+        assert trial.final(bus.component)["ports"][2]["source_bits"] == [0, 1, 6, 7]
+        assert trial.final(bus.component)["ports"][1]["source_bits"] == [3, 4, 5]
+        rotate = s.PatchBuilder()
+        rotate.reroute_nets(
+            1,
+            moves=[
+                {
+                    "target": {"id": split_id},
+                    "position": [240, 200],
+                    "appearance": "center",
+                    "facing": "south",
+                }
+            ],
+        )
+        bad = dict(
+            op="update_component",
+            circuit=1,
+            id=split_id,
+            properties={"mapping": [0], "bit_order": "descending"},
+        )
+        compare = p.compare_plans(
+            [("baseline", None), ("rotate", rotate), ("bad", bad)], metrics_options={"circuit": 1}
+        )
+        by_name = {trial["name"]: trial for trial in compare["ranked"]}
+        assert by_name["bad"]["failure"]["code"] == "invalid_property"
+        assert by_name["rotate"]["check"]["ok"]
+        for field in (
+            "bends",
+            "forward_backtracks",
+            "total_wire_length",
+            "document_label_overlaps",
+            "wire_label_collisions",
+        ):
+            assert field in by_name["rotate"]["delta"]
+        assert p.snapshot() == snapshot
+        assert [v["number"] for v in sim.state(watch=watch)["watch"]] == list(range(8))
+        try:
+            p.compare_plans([], guard={"revision": 0})
+        except s.CliError as e:
+            assert e.code == "conflict"
+        else:
+            raise AssertionError("stale baseline")
+        replay = p.patch(
+            by_name["rotate"]["operations"],
+            guard=compare["guard"],
+            dry_run=True,
+            inspect=["check", "metrics"],
+            metrics_options=dict(circuit=1, quality=True, labels="measured", text_scope="static"),
+        )
+        assert replay["metrics"]["totals"] == by_name["rotate"]["totals"]
+
+    with ctx.client.create("mux.lrs") as p:
+        with p.edit() as e:
+            main = e.circuit(1)
+            a = main.add("Pin", (0, 80), label="A")
+            b = main.add("Pin", (0, 220), label="B")
+            sel = main.add("Pin", (200, 350), label="S", facing="north")
+            m = main.add("Multiplexer", (230, 150))
+            out = main.add("Pin", (450, 150), label="Y", facing="west", output=True)
+            main.route_nets([[a[0], m[2]], [b[0], m[3]], [sel[0], m[1]], [m[0], out[0]]])
+        mid = e.final(m)["id"]
+        for f, tr in itertools.product(["east", "north", "west", "south"], [False, True]):
+            r = p.patch(
+                [
+                    {
+                        "op": "reroute_nets",
+                        "circuit": 1,
+                        "moves": [
+                            {
+                                "target": {"id": mid},
+                                "position": [230, 150],
+                                "facing": f,
+                                "top_right": tr,
+                            }
+                        ],
+                    }
+                ],
+                inspect=["check"],
+            )
+            assert r["check"]["ok"]
+            sim = p.simulation
+            sim.open()
+            for aa, bb, ss in itertools.product(range(2), repeat=3):
+                sim.set_input(aa, label="A")
+                sim.set_input(bb, label="B")
+                sim.set_input(ss, label="S")
+                y = sim.state(watch=["Y"])["watch"][0]["number"]
+                assert y == [aa, bb][ss], (f, tr, aa, bb, ss, y)
+"#).unwrap();
+    let result = fixture.run(&["run", "orient.py"]);
+    assert_eq!(result["ok"], true, "{result}");
 }

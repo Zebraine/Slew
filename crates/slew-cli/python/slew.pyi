@@ -112,6 +112,20 @@ class Client(AbstractContextManager[Client]):
     def plugin_catalog(self, path: File) -> PluginCatalogResult:
         """Read a Wasm manifest, including local tool bounds and sizes."""
 
+    def geometry_variants(
+        self,
+        kind: BuiltinKind | str | None = None,
+        *,
+        properties: Mapping[str, object] | None = None,
+        facing: Facing | None = None,
+        wasm: File | None = None,
+        tool: str | None = None,
+        labels: LabelMode = "estimated",
+        peers: Sequence[GeometryPeer] = (),
+        locks: Sequence[OrientationField] = (),
+    ) -> GeometryVariants:
+        """Enumerate bounded alternatives without editing. Peer targets are relative offsets."""
+
     def component_geometry(
         self,
         kind: BuiltinKind | str | None = None,
@@ -192,6 +206,21 @@ class Project(AbstractContextManager[Project]):
         self, kind: None = None, *, wasm: File, compact: Literal[False] = False
     ) -> PluginCatalogResult:
         """Read tool protocols and validators from a Wasm module."""
+
+    def geometry_variants(
+        self,
+        kind: BuiltinKind | str | None = None,
+        *,
+        circuit: Selector | None = None,
+        properties: Mapping[str, object] | None = None,
+        facing: Facing | None = None,
+        wasm: File | None = None,
+        tool: str | None = None,
+        labels: LabelMode = "estimated",
+        peers: Sequence[GeometryPeer] = (),
+        locks: Sequence[OrientationField] = (),
+    ) -> GeometryVariants:
+        """Enumerate bounded alternatives without editing. Peer targets are relative offsets."""
 
     def component_geometry(
         self,
@@ -391,6 +420,21 @@ class Project(AbstractContextManager[Project]):
         """Collect one atomic patch. Use 'with project.edit() as batch' and inspect batch.result afterward.
 
         Exceptions discard pending operations. dry_run previews without changing the session.
+        """
+
+    def compare_plans(
+        self,
+        candidates: Sequence[
+            tuple[str, PatchBuilder | PatchOp | Sequence[PatchOp] | None]
+        ],
+        *,
+        metrics_options: MetricsOptions | None = None,
+        guard: Guard | None = None,
+    ) -> PlanComparison:
+        """Rank up to 32 named proposals against one guarded, unchanged document.
+
+        Supply None or an empty sequence to name the baseline. Otherwise the
+        baseline is called current. A revision conflict aborts the comparison.
         """
 
     def plan(
@@ -1128,29 +1172,47 @@ class PatchBuilder:
     def net_domain(self, owner: Owner | None = None) -> NetDomain:
         """Share the named tunnel registrations for one sheet in this patch."""
 
+    def gather_bus(
+        self,
+        position: Point,
+        *,
+        width: int,
+        groups: Sequence[BusGroup],
+        facing: Facing = "east",
+        appearance: SplitAppearance | None = None,
+        bit_order: BitOrder = "ascending",
+        alias: str | None = None,
+        owner: Owner | None = None,
+    ) -> BusHandle:
+        """Gather named, sparse bit fields. Descending reverses branch order with the names."""
+
     def split_bus(
         self,
         position: Point,
         *,
         width: int,
-        slices: Sequence[BusSlice | tuple[int, int]],
+        slices: Sequence[BusSlice | BusGroup | tuple[int, int]],
         facing: Facing = "east",
+        appearance: SplitAppearance | None = None,
+        bit_order: BitOrder = "ascending",
         alias: str | None = None,
         owner: Owner | None = None,
     ) -> BusHandle:
-        """Map combined bits to branches in slice order. Gaps stay unconnected."""
+        """Map combined bits to named fields, leaving gaps disconnected."""
 
     def pack_bus(
         self,
         position: Point,
         *,
         width: int,
-        slices: Sequence[BusSlice | tuple[int, int]],
+        slices: Sequence[BusSlice | BusGroup | tuple[int, int]],
         facing: Facing = "west",
+        appearance: SplitAppearance | None = None,
+        bit_order: BitOrder = "ascending",
         alias: str | None = None,
         owner: Owner | None = None,
     ) -> BusHandle:
-        """Place a reverse-facing Splitter using the same LSB-first field order."""
+        """Place a reverse-facing Splitter using the same validated fields."""
 
     def add_text(
         self,
@@ -1163,6 +1225,24 @@ class PatchBuilder:
         owner: Owner | None = None,
     ) -> PatchBuilder:
         """Place a Text annotation. RGB colors default to full opacity."""
+
+    def frame_around(
+        self,
+        project: Project,
+        components: Sequence[ComponentRef],
+        *,
+        wires: Sequence[WireRef] = (),
+        padding: int = 20,
+        label: str | None = None,
+        color: Color | str | None = None,
+        fill_alpha: int | None = None,
+        font: FontFields | None = None,
+        alias: str | None = None,
+        owner: Owner | None = None,
+        labels: LabelMode = "measured",
+        guard: Guard | None = None,
+    ) -> ComponentRef:
+        """Preview this prefix, then enclose selected ink, bodies and wire survivors on the grid."""
 
     def add_frame(
         self,
@@ -1669,6 +1749,79 @@ class CircuitBuilder:
     ) -> None:
         """Rebuild this sheet, retaining compatible Pin identities."""
 
+    def net_domain(self) -> NetDomain:
+        """Share logical wire groups and named tunnels on this sheet."""
+
+    def split_bus(
+        self,
+        position: Point,
+        *,
+        width: int,
+        slices: Sequence[BusSlice | BusGroup | tuple[int, int]],
+        facing: Facing = "east",
+        appearance: SplitAppearance | None = None,
+        bit_order: BitOrder = "ascending",
+        alias: str | None = None,
+    ) -> BusHandle:
+        """Map combined bits to named fields, leaving gaps disconnected."""
+
+    def pack_bus(
+        self,
+        position: Point,
+        *,
+        width: int,
+        slices: Sequence[BusSlice | BusGroup | tuple[int, int]],
+        facing: Facing = "west",
+        appearance: SplitAppearance | None = None,
+        bit_order: BitOrder = "ascending",
+        alias: str | None = None,
+    ) -> BusHandle:
+        """Place a reverse-facing Splitter using the same validated fields."""
+
+    def gather_bus(
+        self,
+        position: Point,
+        *,
+        width: int,
+        groups: Sequence[BusGroup],
+        facing: Facing = "east",
+        appearance: SplitAppearance | None = None,
+        bit_order: BitOrder = "ascending",
+        alias: str | None = None,
+    ) -> BusHandle:
+        """Gather named, sparse bit fields. Descending reverses branch order with the names."""
+
+    def frame_around(
+        self,
+        project: Project,
+        components: Sequence[ComponentRef],
+        *,
+        wires: Sequence[WireRef] = (),
+        padding: int = 20,
+        label: str | None = None,
+        color: Color | str | None = None,
+        fill_alpha: int | None = None,
+        font: FontFields | None = None,
+        alias: str | None = None,
+        labels: LabelMode = "measured",
+        guard: Guard | None = None,
+    ) -> ComponentRef:
+        """Preview this prefix, then enclose selected ink, bodies and wire survivors on the grid."""
+
+    def add_frame(
+        self,
+        position: Position,
+        *,
+        width: int = 200,
+        height: int = 140,
+        label: str | None = None,
+        color: Color | str | None = None,
+        fill_alpha: int | None = None,
+        font: FontFields | None = None,
+        alias: str | None = None,
+    ) -> ComponentRef:
+        """Place a Frame at its top left. Use RGB or RGBA bytes or hex and a fill_alpha byte."""
+
     def component(self, selector: Selector) -> ComponentRef:
         """Reference an existing numeric ID or batch alias, e.g. circuit.component(3)[0]."""
 
@@ -2111,7 +2264,7 @@ class CircuitBuilder:
         """
 
 class NetDomain:
-    """Collect single-driver tunnel nets for one patch and sheet before routing."""
+    """Collect single-driver nets for one patch and sheet before routing."""
 
     def __init__(self, patch: PatchBuilder, owner: Owner | None = None) -> None:
         """Use the patch's default owner unless another sheet is selected."""
@@ -2123,17 +2276,19 @@ class NetDomain:
         driver: PortRef | Endpoint,
         *,
         sinks: Sequence[PortRef | Endpoint] = (),
+        style: Literal["wire", "tunnel"] = "tunnel",
+        tunnel_name: str | None = None,
     ) -> None:
-        """Reserve a fresh name for one driver and optional initial sinks."""
+        """Register a logical key. Only tunnel requests send a label to the host."""
 
     def sink(self, name: str, port: PortRef | Endpoint, *, width: int | None = None) -> None:
         """Add a sink before emission, optionally checking its declared width."""
 
     def summary(self) -> dict[str, NetSummary]:
-        """Return counts by exact tunnel label, including previously emitted nets."""
+        """Return counts by logical key, including previously emitted nets."""
 
     def emit(self) -> None:
-        """Append a single exact-name tunnel routing request for pending nets."""
+        """Append a single routing request for pending nets."""
 
 # --- Handles, Geometry & Helper Functions ---
 
@@ -2159,6 +2314,17 @@ class ComponentRef:
     @property
     def y(self) -> Axis:
         """Select the world y coordinate of this anchor."""
+
+    def bind_port(
+        self,
+        definition: CircuitSnapshot,
+        *,
+        pin: Selector | None = None,
+        index: int | None = None,
+        direction: Literal["input", "output"],
+        width: int,
+    ) -> PortRef:
+        """Select a child Pin by local ID, local or upstream agent ID, or interface index."""
 
     def __getitem__(self, port: Selector) -> PortRef:
         """Select a zero-based port or a snapshot name (exact match first) without an RPC."""
@@ -2188,6 +2354,14 @@ class BusSlice:
 
     def __post_init__(self) -> None:
         """Reject fields outside a 32-bit word."""
+
+@dataclass(frozen=True)
+class BusGroup:
+    """Gather non-overlapping (lsb, width) ranges in source-bit order or mark them discarded."""
+
+    ranges: Sequence[tuple[int, int]]
+    name: str | None = None
+    discard: bool = False
 
 @dataclass(frozen=True)
 class BusHandle:
@@ -2431,6 +2605,7 @@ class _NamedNet:
 
     width: int
     endpoints: list[Endpoint]
+    tunnel_name: str | None = None
     emitted: bool = False
 
 class _IdentityIndex:
@@ -2481,6 +2656,9 @@ Selector: TypeAlias = int | str
 
 Facing: TypeAlias = Literal["east", "west", "north", "south"]
 
+SplitAppearance: TypeAlias = Literal["left", "right", "center", "legacy"]
+BitOrder: TypeAlias = Literal["ascending", "descending"]
+OrientationField: TypeAlias = Literal["facing", "label_facing", "appearance", "top_right"]
 LabelPolicy: TypeAlias = Literal["hard", "soft"]
 RouteQuality: TypeAlias = Literal["legacy", "tidy"]
 LabelAvoidance: TypeAlias = Literal["none", "estimated", "measured"]
@@ -2501,7 +2679,7 @@ LabelSource: TypeAlias = Literal["core_estimate", "renderer_measured"]
 
 LabelKind: TypeAlias = Literal[
     "label", "text", "internal", "pla_internal", "width_caption",
-    "frame_badge", "branch_caption", "interface_text", "plugin_text",
+    "frame_badge", "branch_caption", "branch_index", "interface_text", "plugin_text",
 ]
 TextScope: TypeAlias = Literal["document", "static"]
 MetricsLabels: TypeAlias = Literal["none", "estimated", "measured"]
@@ -2640,7 +2818,13 @@ class BoundsDict(TypedDict):
     min: PointDict
     max: PointDict
 
-class _Port(TypedDict):
+class _PortIdentity(TypedDict, total=False):
+    """Splitter source bits or a subcircuit's local definition Pin ID."""
+
+    source_bits: list[int]
+    pin: int
+
+class _Port(_PortIdentity):
     """Stable routing name, world exit side and role on the containing net."""
 
     index: int
@@ -2701,9 +2885,21 @@ class _AnnotationFields(TypedDict, total=False):
     rotatable: bool
     opaque: bool
 
-class _GeometrySource(_AnnotationFields, total=False):
+class _Orientation(TypedDict, total=False):
+    """Configured fields that depend on the component family."""
+
+    input_bits: int
+    fanout: int
+    appearance: SplitAppearance
+    bit_order: BitOrder
+    mapping: list[int | None]
+    label_facing: Facing | Literal["center"]
+    top_right: bool
+
+class _GeometrySource(_AnnotationFields, _Orientation, total=False):
     """Additional identity for a Wasm tool or a circuit definition."""
 
+    captions: list[LabelItem]
     plugin: PluginIdentity
     circuit_id: int
     circuit_name: str
@@ -2969,6 +3165,8 @@ class PluginCatalogResult(TypedDict):
 class _ComponentFields(_AnnotationFields, total=False):
     """Kind-specific fields. Consult property_schema for writable keys and constraints."""
 
+    appearance: SplitAppearance
+    bit_order: BitOrder
     active_high: bool
     address_bits: int
     background: list[int]
@@ -3122,6 +3320,25 @@ class AppearancePortSnapshot(InterfacePort):
     editable_drawing: list[int]
     requires_replacement: bool
     geometric_side: Facing
+
+class GeometryPeer(TypedDict):
+    """A terminal and its target in coordinates relative to the component anchor."""
+
+    port: int
+    target: Point
+
+class GeometryVariant(ComponentGeometry, total=False):
+    """One valid configuration with optional Manhattan distance and order estimates."""
+
+    current: bool
+    peer_distance: int
+    ordering_inversions: int
+    label_opposite_escape: bool
+
+class GeometryVariants(TypedDict):
+    """The requested configuration comes first, followed by unlocked alternatives."""
+
+    variants: list[GeometryVariant]
 
 class SymbolGeometry(TypedDict):
     """Local bounds use east-facing offsets. Drawing bounds use the actual facing."""
@@ -4962,7 +5179,7 @@ class AffectedEndpoints(TypedDict):
     endpoints: list[ByIdEndpoint]
     retained_abutments: list[RetainedAbutment]
 
-class ReroutePlacement(_Placement, _PlacementOptions):
+class ReroutePlacement(_Placement, _PlacementOptions, _Orientation):
     """A component moved in place, with its previous anchor and facing."""
 
     previous_position: list[int]
@@ -5755,6 +5972,33 @@ class PlanResult(_Baseline, _Replay, _CandidateInspections):
     base_revision: int
     proposal: Proposal
 
+class _TrialEvidence(TypedDict, total=False):
+    """Host findings or the exact diagnostic for a rejected candidate."""
+
+    check: CheckResult
+    metrics: MetricsResult
+    totals: MetricsTotals
+    document: MetricsTotals
+    footprint: int
+    delta: dict[str, float | None]
+    proposal: Proposal
+    failure: ErrorInfo
+
+class PlanTrial(_TrialEvidence):
+    """One measured attempt. Totals cover entire sheets, including frozen wires."""
+
+    name: str
+    operations: tuple[PatchOp, ...]
+    elapsed_ms: float
+
+class PlanComparison(TypedDict):
+    """Use guard with winner operations for explicit replay on this session."""
+
+    guard: Guard
+    baseline: PlanTrial
+    ranked: list[PlanTrial]
+    winner: PlanTrial | None
+
 class _PreviewState(TypedDict, total=False):
     """Candidate state reported by a dry run."""
 
@@ -5775,6 +6019,7 @@ class LibraryAddResult(_LibraryEdit):
     kind: LibraryKind
     library: CircuitLibrarySource | None
     circuits: list[ImportedCircuit]
+    import_ids: dict[str, dict[str, int]]
     registered_plugins: list[PluginSourceInfo]
 
 
@@ -7178,6 +7423,8 @@ AndValue: TypeAlias = Literal["disconnected", "direct", "inverted"]
 class DocumentProperties(TypedDict, total=False):
     """Sparse built-in document fields. The component catalog determines which keys apply."""
 
+    appearance: SplitAppearance
+    bit_order: BitOrder
     active_high: bool
     address_bits: int
     background: Sequence[int]
@@ -7947,6 +8194,10 @@ class _DisconnectNet(_DisconnectOptions):
 class _MoveFacing(TypedDict, total=False):
     """Optional new orientation before resolving self attachments."""
 
+    appearance: SplitAppearance
+    label_facing: Facing
+    top_right: bool
+    branch_permutation: Sequence[int]
     facing: Facing
 
 class RerouteMove(_MoveFacing):

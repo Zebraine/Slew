@@ -20,6 +20,7 @@ from heapq import heapify, heappop, heappush
 from io import BufferedRWPair
 from itertools import pairwise
 from pathlib import Path
+from time import perf_counter
 from types import MappingProxyType
 from typing import IO, Any, Literal, TypeAlias, TypedDict, cast, get_args, overload
 
@@ -36,6 +37,9 @@ RGBA: TypeAlias = tuple[int, int, int, int] | list[int]
 Color: TypeAlias = RGB | RGBA
 Selector: TypeAlias = int | str
 Facing: TypeAlias = Literal["east", "west", "north", "south"]
+SplitAppearance: TypeAlias = Literal["left", "right", "center", "legacy"]
+BitOrder: TypeAlias = Literal["ascending", "descending"]
+OrientationField: TypeAlias = Literal["facing", "label_facing", "appearance", "top_right"]
 LabelPolicy: TypeAlias = Literal["hard", "soft"]
 RouteQuality: TypeAlias = Literal["legacy", "tidy"]
 LabelAvoidance: TypeAlias = Literal["none", "estimated", "measured"]
@@ -48,7 +52,7 @@ LabelMode: TypeAlias = Literal["estimated", "measured"]
 LabelSource: TypeAlias = Literal["core_estimate", "renderer_measured"]
 LabelKind: TypeAlias = Literal[
     "label", "text", "internal", "pla_internal", "width_caption",
-    "frame_badge", "branch_caption", "interface_text", "plugin_text",
+    "frame_badge", "branch_caption", "branch_index", "interface_text", "plugin_text",
 ]
 TextScope: TypeAlias = Literal["document", "static"]
 MetricsLabels: TypeAlias = Literal["none", "estimated", "measured"]
@@ -213,7 +217,14 @@ def bounds_dict(bounds: Sequence[Point]) -> BoundsDict:
     return {"min": point_dict(low), "max": point_dict(high)}
 
 
-class _Port(TypedDict):
+class _PortIdentity(TypedDict, total=False):
+    """Splitter source bits or a subcircuit's local definition Pin ID."""
+
+    source_bits: list[int]
+    pin: int
+
+
+class _Port(_PortIdentity):
     """Stable routing name, world exit side and role on the containing net."""
 
     index: int
@@ -283,9 +294,22 @@ class _AnnotationFields(TypedDict, total=False):
     opaque: bool
 
 
-class _GeometrySource(_AnnotationFields, total=False):
+class _Orientation(TypedDict, total=False):
+    """Configured fields that depend on the component family."""
+
+    input_bits: int
+    fanout: int
+    appearance: SplitAppearance
+    bit_order: BitOrder
+    mapping: list[int | None]
+    label_facing: Facing | Literal["center"]
+    top_right: bool
+
+
+class _GeometrySource(_AnnotationFields, _Orientation, total=False):
     """Additional identity for a Wasm tool or a circuit definition."""
 
+    captions: list[LabelItem]
     plugin: PluginIdentity
     circuit_id: int
     circuit_name: str
@@ -304,6 +328,28 @@ class ComponentGeometry(_GeometrySource):
     size: list[int]
     anchor_offset: list[int]
     ports: list[ComponentGeometryPort]
+
+
+class GeometryPeer(TypedDict):
+    """A terminal and its target in coordinates relative to the component anchor."""
+
+    port: int
+    target: Point
+
+
+class GeometryVariant(ComponentGeometry, total=False):
+    """One valid configuration with optional Manhattan distance and order estimates."""
+
+    current: bool
+    peer_distance: int
+    ordering_inversions: int
+    label_opposite_escape: bool
+
+
+class GeometryVariants(TypedDict):
+    """The requested configuration comes first, followed by unlocked alternatives."""
+
+    variants: list[GeometryVariant]
 
 
 _PropertyConstraints = TypedDict(
@@ -632,6 +678,8 @@ class PluginCatalogResult(TypedDict):
 class _ComponentFields(_AnnotationFields, total=False):
     """Kind-specific fields. Consult property_schema for writable keys and constraints."""
 
+    appearance: SplitAppearance
+    bit_order: BitOrder
     active_high: bool
     address_bits: int
     background: list[int]
@@ -2844,7 +2892,7 @@ def affected_net_endpoints(change: DisconnectNetChange) -> list[AffectedEndpoint
     return groups
 
 
-class ReroutePlacement(_Placement, _PlacementOptions):
+class ReroutePlacement(_Placement, _PlacementOptions, _Orientation):
     """A component moved in place, with its previous anchor and facing."""
 
     previous_position: list[int]
@@ -3712,6 +3760,36 @@ class PlanResult(_Baseline, _Replay, _CandidateInspections):
     proposal: Proposal
 
 
+class _TrialEvidence(TypedDict, total=False):
+    """Host findings or the exact diagnostic for a rejected candidate."""
+
+    check: CheckResult
+    metrics: MetricsResult
+    totals: MetricsTotals
+    document: MetricsTotals
+    footprint: int
+    delta: dict[str, float | None]
+    proposal: Proposal
+    failure: ErrorInfo
+
+
+class PlanTrial(_TrialEvidence):
+    """One measured attempt. Totals cover entire sheets, including frozen wires."""
+
+    name: str
+    operations: tuple[PatchOp, ...]
+    elapsed_ms: float
+
+
+class PlanComparison(TypedDict):
+    """Use guard with winner operations for explicit replay on this session."""
+
+    guard: Guard
+    baseline: PlanTrial
+    ranked: list[PlanTrial]
+    winner: PlanTrial | None
+
+
 class _PreviewState(TypedDict, total=False):
     """Candidate state reported by a dry run."""
 
@@ -3733,6 +3811,7 @@ class LibraryAddResult(_LibraryEdit):
     kind: LibraryKind
     library: CircuitLibrarySource | None
     circuits: list[ImportedCircuit]
+    import_ids: dict[str, dict[str, int]]
     registered_plugins: list[PluginSourceInfo]
 
 
@@ -5624,6 +5703,31 @@ class Client(AbstractContextManager["Client"]):
         """Read a Wasm manifest, including local tool bounds and sizes."""
         return cast(PluginCatalogResult, self.call("plugin_catalog", path=path))
 
+    def geometry_variants(
+        self,
+        kind: BuiltinKind | str | None = None,
+        *,
+        properties: Mapping[str, object] | None = None,
+        facing: Facing | None = None,
+        wasm: File | None = None,
+        tool: str | None = None,
+        labels: LabelMode = "estimated",
+        peers: Sequence[GeometryPeer] = (),
+        locks: Sequence[OrientationField] = (),
+    ) -> GeometryVariants:
+        """Enumerate bounded alternatives without editing. Peer targets are relative offsets."""
+        args = _supplied(
+            kind=kind,
+            properties=properties,
+            facing=facing,
+            wasm=wasm,
+            tool=tool,
+            labels=labels,
+            peers=peers,
+            locks=locks,
+        )
+        return cast(GeometryVariants, self.call("geometry_variants", **args))
+
     def component_geometry(
         self,
         kind: BuiltinKind | str | None = None,
@@ -5776,6 +5880,34 @@ class Project(AbstractContextManager["Project"]):
                 raise ValueError("Use wasm without kind or compact.")
             return self.client.catalog(wasm=wasm)
         return self.client.catalog(kind=kind, compact=compact)
+
+    def geometry_variants(
+        self,
+        kind: BuiltinKind | str | None = None,
+        *,
+        circuit: Selector | None = None,
+        properties: Mapping[str, object] | None = None,
+        facing: Facing | None = None,
+        wasm: File | None = None,
+        tool: str | None = None,
+        labels: LabelMode = "estimated",
+        peers: Sequence[GeometryPeer] = (),
+        locks: Sequence[OrientationField] = (),
+    ) -> GeometryVariants:
+        """Enumerate bounded alternatives without editing. Peer targets are relative offsets."""
+        args = _supplied(
+            session=self.session_id if circuit is not None else None,
+            circuit=circuit,
+            kind=kind,
+            properties=properties,
+            facing=facing,
+            wasm=wasm,
+            tool=tool,
+            labels=labels,
+            peers=peers,
+            locks=locks,
+        )
+        return cast(GeometryVariants, self.client.call("geometry_variants", **args))
 
     def component_geometry(
         self,
@@ -6142,6 +6274,137 @@ class Project(AbstractContextManager["Project"]):
             metrics_options=metrics_options,
         )
 
+    def compare_plans(
+        self,
+        candidates: Sequence[
+            tuple[str, PatchBuilder | PatchOp | Sequence[PatchOp] | None]
+        ],
+        *,
+        metrics_options: MetricsOptions | None = None,
+        guard: Guard | None = None,
+    ) -> PlanComparison:
+        """Rank up to 32 named proposals against one guarded, unchanged document.
+
+        Supply None or an empty sequence to name the baseline. Otherwise the
+        baseline is called current. A revision conflict aborts the comparison.
+        """
+        if len(candidates) > 32:
+            raise ValueError("Compare at most 32 candidates.")
+        options: MetricsOptions = {**(metrics_options or {})}
+        if options.get("labels") == "none" or "net_cursor" in options:
+            raise ValueError(
+                "Comparison needs label evidence and a fresh metrics query."
+            )
+        options.setdefault("labels", "measured")
+        options["quality"] = True
+        options["text_scope"] = "static"
+        queries: Guard = {**(guard or {})}
+        if "revision" not in queries:
+            queries["revision"] = self.snapshot(fields=["name"], detail="summary")[
+                "revision"
+            ]
+        trials: list[PlanTrial] = []
+        names: set[str] = set()
+        baseline: PlanTrial | None = None
+        for name, spec in candidates:
+            if not name.strip() or name in names:
+                raise ValueError("Each candidate needs a unique, nonblank name.")
+            names.add(name)
+            operations: tuple[PatchOp, ...]
+            if isinstance(spec, PatchBuilder):
+                operations = spec.ops
+            elif isinstance(spec, Mapping):
+                operations = (cast(PatchOp, spec),)
+            else:
+                operations = tuple(spec or ())
+            trial: PlanTrial = {
+                "name": name,
+                "operations": operations,
+                "elapsed_ms": 0.0,
+            }
+            if operations:
+                trials.append(trial)
+            elif baseline is None:
+                baseline = trial
+            else:
+                raise ValueError("Supply only one baseline.")
+        if baseline is None:
+            if "current" in names:
+                raise ValueError(
+                    "Reserve current for the baseline or supply a named baseline."
+                )
+            baseline = {"name": "current", "operations": (), "elapsed_ms": 0.0}
+        trials.insert(0, baseline)
+        for trial in trials:
+            start = perf_counter()
+            operations = trial["operations"]
+            try:
+                for scope in ("static", "document"):
+                    opts: MetricsOptions = {
+                        **options,
+                        "text_scope": cast(TextScope, scope),
+                    }
+                    reply: PlanResult | PatchResult
+                    if operations and operations[-1]["op"] in _PLANNABLE:
+                        planned = self.plan(
+                            cast(PlanOp, operations[-1]),
+                            after=operations[:-1],
+                            guard=queries,
+                            inspect=["check", "metrics"],
+                            metrics_options=opts,
+                        )
+                        if scope == "static":
+                            trial["proposal"] = planned["proposal"]
+                        reply = planned
+                    else:
+                        reply = self.patch(
+                            operations,
+                            dry_run=True,
+                            guard=queries,
+                            inspect=["check", "metrics"],
+                            metrics_options=opts,
+                        )
+                    assert "metrics" in reply and "check" in reply
+                    metrics = reply["metrics"]
+                    if scope == "document":
+                        trial["document"] = metrics["totals"]
+                    else:
+                        trial["metrics"] = metrics
+                        trial["totals"] = metrics["totals"]
+                        trial["check"] = reply["check"]
+                        trial["footprint"] = sum(
+                            (box[1][0] - box[0][0]) * (box[1][1] - box[0][1])
+                            for sheet in metrics["circuits"]
+                            if (box := sheet["bounds"])
+                        )
+            except CliError as error:
+                if trial is baseline or error.code == "conflict":
+                    raise
+                trial["failure"] = {
+                    "code": error.code,
+                    "message": error.message,
+                    "details": error.details,
+                }
+            trial["elapsed_ms"] = (perf_counter() - start) * 1000
+            if "failure" not in trial:
+                original = _trial_values(baseline)
+                trial["delta"] = {
+                    key: value - before
+                    if value is not None and (before := original.get(key)) is not None
+                    else None
+                    for key, value in _trial_values(trial).items()
+                }
+        trials.sort(key=_rank_trial)
+        best = trials[0]
+        return {
+            "guard": queries,
+            "baseline": baseline,
+            "ranked": trials,
+            "winner": best
+            if "failure" not in best and "check" in best and best["check"]["ok"]
+            else None,
+        }
+
     def plan(
         self,
         op: PlanOp,
@@ -6386,6 +6649,8 @@ AndValue: TypeAlias = Literal["disconnected", "direct", "inverted"]
 class DocumentProperties(TypedDict, total=False):
     """Sparse built-in document fields. The component catalog determines which keys apply."""
 
+    appearance: SplitAppearance
+    bit_order: BitOrder
     active_high: bool
     address_bits: int
     background: Sequence[int]
@@ -7293,6 +7558,10 @@ class _DisconnectNet(_DisconnectOptions):
 class _MoveFacing(TypedDict, total=False):
     """Optional new orientation before resolving self attachments."""
 
+    appearance: SplitAppearance
+    label_facing: Facing
+    top_right: bool
+    branch_permutation: Sequence[int]
     facing: Facing
 
 
@@ -8063,6 +8332,65 @@ def _target_fields(target: Target | Owner) -> Target:
     return _selector(target)
 
 
+_PLANNABLE: tuple[str, ...] = (
+    "layout_circuit",
+    "route_nets",
+    "connect_nets",
+    "connect_ports",
+    "connect_net",
+    "synthesize_circuit",
+    "disconnect_net",
+    "reroute_nets",
+    "auto_partition",
+    "extract_subcircuit",
+    "set_appearance",
+    "update_appearance",
+    "reset_appearance",
+)
+
+
+def _trial_values(trial: PlanTrial) -> dict[str, float | None]:
+    assert "totals" in trial and "document" in trial and "footprint" in trial
+    values: dict[str, float | None] = {
+        k: v
+        for k, v in trial["totals"].items()
+        if isinstance(v, (int, float)) or v is None
+    }
+    for key in ("wire_label_collisions", "label_overlaps"):
+        values["document_" + key] = cast(int, trial["document"].get(key))
+    values.update(footprint=trial["footprint"], elapsed_ms=trial["elapsed_ms"])
+    return values
+
+
+def _rank_trial(trial: PlanTrial) -> tuple[float, ...]:
+    if "failure" in trial:
+        return (2,)
+    assert (
+        "check" in trial
+        and "totals" in trial
+        and "document" in trial
+        and "footprint" in trial
+    )
+    totals = trial["totals"]
+    return (
+        0 if trial["check"]["ok"] else 1,
+        totals["overlapping_components"] + totals["wire_body_collisions"],
+        totals["dangling_wire_ends"],
+        totals["tunnels"],
+        totals.get("wire_label_collisions", 0) + totals.get("label_overlaps", 0),
+        trial["document"].get("wire_label_collisions", 0)
+        + trial["document"].get("label_overlaps", 0),
+        totals["wire_crossings"],
+        totals.get("forward_backtracks", 0),
+        totals.get("backtracks", 0),
+        totals.get("bends", 0),
+        totals.get("max_detour_ratio") or 0,
+        totals["boundary_hugging_wires"],
+        totals["total_wire_length"],
+        trial["footprint"],
+    )
+
+
 class PatchBuilder:
     """Build a single atomic batch. A string owner is a batch-local alias.
 
@@ -8107,21 +8435,7 @@ class PatchBuilder:
 
     def pop_plan(self) -> PlanOp:
         """Remove the last operation for planning, retaining the prefix."""
-        if not self._ops or self._ops[-1]["op"] not in (
-            "layout_circuit",
-            "route_nets",
-            "connect_nets",
-            "connect_ports",
-            "connect_net",
-            "synthesize_circuit",
-            "disconnect_net",
-            "reroute_nets",
-            "auto_partition",
-            "extract_subcircuit",
-            "set_appearance",
-            "update_appearance",
-            "reset_appearance",
-        ):
+        if not self._ops or self._ops[-1]["op"] not in _PLANNABLE:
             raise ValueError("Expected a plannable operation.")
         return cast(PlanOp, self._ops.pop())
 
@@ -8359,64 +8673,135 @@ class PatchBuilder:
         """Share the named tunnel registrations for one sheet in this patch."""
         return NetDomain(self, owner)
 
+    def gather_bus(
+        self,
+        position: Point,
+        *,
+        width: int,
+        groups: Sequence[BusGroup],
+        facing: Facing = "east",
+        appearance: SplitAppearance | None = None,
+        bit_order: BitOrder = "ascending",
+        alias: str | None = None,
+        owner: Owner | None = None,
+    ) -> BusHandle:
+        """Gather named, sparse bit fields. Descending reverses branch order with the names."""
+        _bus_width(width)
+        if (
+            bit_order not in ("ascending", "descending")
+            or not 1 <= len(groups) <= width
+        ):
+            raise ValueError("Choose a valid bit order and one to width groups.")
+        if appearance is not None and appearance not in get_args(SplitAppearance):
+            raise ValueError("Unknown Splitter appearance.")
+        mapping: list[int | None] = [None] * width
+        used: set[int] = set()
+        names: dict[str, int] = {}
+        count = 0
+        for group in groups if bit_order == "ascending" else reversed(groups):
+            if not group.ranges or type(group.discard) is not bool:
+                raise ValueError(
+                    "Each field needs at least one range and a boolean discard flag."
+                )
+            if group.name is not None:
+                if (
+                    group.discard
+                    or not isinstance(group.name, str)
+                    or not group.name.strip()
+                    or group.name in names
+                ):
+                    raise ValueError("Use unique nonblank names on connected fields.")
+                names[group.name] = count
+            for lsb, size in group.ranges:
+                BusSlice(lsb, size)
+                if lsb + size > width:
+                    raise ValueError(f"Slice exceeds the {width}-bit bus.")
+                for bit in range(lsb, lsb + size):
+                    if bit in used:
+                        raise ValueError(f"Overlapping slices at bit {bit}.")
+                    used.add(bit)
+                    if not group.discard:
+                        mapping[bit] = count
+            if not group.discard:
+                count += 1
+        if not count:
+            raise ValueError("At least one field must be connected.")
+        sheet = CircuitBuilder(self, self._owner if owner is None else owner)
+        props: DocumentProperties = {"input_bits": width, "fanout": count}
+        if appearance is not None:
+            props["appearance"] = appearance
+        if bit_order == "descending":
+            # Set the saved redistribution preference separately. Explicit
+            # mapping and redistribution are mutually exclusive on one edit.
+            props["bit_order"] = bit_order
+        else:
+            props["mapping"] = mapping
+        component = sheet.add(
+            "Splitter", position, facing=facing, alias=alias, props=props
+        )
+        if bit_order == "descending":
+            sheet.update(component, {"mapping": mapping})
+        branches: dict[Selector, PortRef] = {
+            i: component[f"split{i}"] for i in range(count)
+        }
+        for name, index in names.items():
+            branches[name] = branches[index]
+        return BusHandle(component, component["combined"], MappingProxyType(branches))
+
     def split_bus(
         self,
         position: Point,
         *,
         width: int,
-        slices: Sequence[BusSlice | tuple[int, int]],
+        slices: Sequence[BusSlice | BusGroup | tuple[int, int]],
         facing: Facing = "east",
+        appearance: SplitAppearance | None = None,
+        bit_order: BitOrder = "ascending",
         alias: str | None = None,
         owner: Owner | None = None,
     ) -> BusHandle:
-        """Map combined bits to branches in slice order. Gaps stay unconnected."""
-        _bus_width(width)
-        if not 1 <= len(slices) <= width:
-            raise ValueError(f"Supply between 1 and {width} non-overlapping slices.")
-        mapping: list[int | None] = [None] * width
-        names: dict[str, int] = {}
-        for index, spec in enumerate(slices):
-            if isinstance(spec, BusSlice):
-                part = spec
-            else:
-                lsb, size = spec
-                part = BusSlice(lsb, size)
-            end = part.lsb + part.width
-            if end > width:
-                raise ValueError(f"Slice {index} exceeds the {width}-bit bus.")
-            for bit in range(part.lsb, end):
-                if mapping[bit] is not None:
-                    raise ValueError(f"Overlapping slices at bit {bit}.")
-                mapping[bit] = index
-            if part.name is not None:
-                if part.name in names:
-                    raise ValueError(f"Duplicate slice name {part.name!r}.")
-                names[part.name] = index
-        sheet = CircuitBuilder(self, self._owner if owner is None else owner)
-        component = sheet.add(
-            "Splitter", position, facing=facing, alias=alias,
-            props={"input_bits": width, "fanout": len(slices), "mapping": mapping},
+        """Map combined bits to named fields, leaving gaps disconnected."""
+        groups = [
+            item
+            if isinstance(item, BusGroup)
+            else BusGroup([(item.lsb, item.width)], item.name)
+            if isinstance(item, BusSlice)
+            else BusGroup([item])
+            for item in slices
+        ]
+        return self.gather_bus(
+            position,
+            width=width,
+            groups=groups,
+            facing=facing,
+            appearance=appearance,
+            bit_order=bit_order,
+            alias=alias,
+            owner=owner,
         )
-        branches: dict[Selector, PortRef] = {
-            i: component[f"split{i}"] for i in range(len(slices))
-        }
-        for name, index in names.items():
-            branches[name] = branches[index]
-        return BusHandle(component, component["combined"], MappingProxyType(branches))
 
     def pack_bus(
         self,
         position: Point,
         *,
         width: int,
-        slices: Sequence[BusSlice | tuple[int, int]],
+        slices: Sequence[BusSlice | BusGroup | tuple[int, int]],
         facing: Facing = "west",
+        appearance: SplitAppearance | None = None,
+        bit_order: BitOrder = "ascending",
         alias: str | None = None,
         owner: Owner | None = None,
     ) -> BusHandle:
-        """Place a reverse-facing Splitter using the same LSB-first field order."""
+        """Place a reverse-facing Splitter using the same validated fields."""
         return self.split_bus(
-            position, width=width, slices=slices, facing=facing, alias=alias, owner=owner
+            position,
+            width=width,
+            slices=slices,
+            facing=facing,
+            alias=alias,
+            owner=owner,
+            appearance=appearance,
+            bit_order=bit_order,
         )
 
     def add_text(
@@ -8438,6 +8823,98 @@ class PatchBuilder:
         return self.add_component(
             "Text", position, alias=alias, owner=owner, properties=props
         )
+
+    def frame_around(
+        self,
+        project: Project,
+        components: Sequence[ComponentRef],
+        *,
+        wires: Sequence[WireRef] = (),
+        padding: int = 20,
+        label: str | None = None,
+        color: Color | str | None = None,
+        fill_alpha: int | None = None,
+        font: FontFields | None = None,
+        alias: str | None = None,
+        owner: Owner | None = None,
+        labels: LabelMode = "measured",
+        guard: Guard | None = None,
+    ) -> ComponentRef:
+        """Preview this prefix, then enclose selected ink, bodies and wire survivors on the grid."""
+        if not components or type(padding) is not int or padding < 0:
+            raise ValueError("Select components and use nonnegative integer padding.")
+        owner = self._owner if owner is None else owner
+        for ref in (*components, *wires):
+            self._encode(owner, ref)
+        preview = project.patch(
+            self,
+            dry_run=True,
+            guard=guard,
+            inspect=["final", "metrics"],
+            metrics_options={"labels": labels, "text_scope": "static", "net_limit": 1},
+        )
+        index = _IdentityIndex(preview)
+
+        def resolve(ref: ComponentRef | WireRef) -> FinalComponent:
+            kind = "component" if isinstance(ref, ComponentRef) else "wire"
+            key, status = index.resolve(owner, kind, ref.selector)
+            if key is None:
+                raise ValueError(f"Cannot frame {kind}: {status}.")
+            result = index.final(key)
+            if result["status"] not in ("present", "split", "merged"):
+                raise ValueError(f"Cannot frame {kind}: {result['status']}.")
+            return result
+
+        points: list[list[int]] = []
+        ids: set[int] = set()
+        for component in components:
+            part = resolve(component)
+            assert "bounds" in part and "id" in part
+            ids.add(part["id"])
+            points.extend(part["bounds"])
+        for wire in wires:
+            for segment in resolve(wire).get("survivors", []):
+                points.extend((segment["from"], segment["to"]))
+        assert "metrics" in preview
+        sheet_key, _ = index.resolve(owner, "circuit", owner)
+        if sheet_key is None:
+            raise ValueError("Cannot resolve the enclosing sheet.")
+        tag = index.objects[sheet_key]["agent_id"]
+        sheet = next(c for c in preview["metrics"]["circuits"] if c["agent_id"] == tag)
+        layout = sheet["layout"]
+        assert "labels" in layout
+        for item in layout["labels"]["items"]:
+            if item["id"] in ids:
+                points.extend(item["bounds"])
+        badge_width = clearance = 0
+        if label:
+            title = project.geometry(
+                "Frame", properties=_supplied(label=label, font=font), labels=labels
+            )
+            for badge in title.get("captions", []):
+                badge_width = max(badge_width, badge["bounds"][1][0])
+                clearance = max(clearance, -badge["bounds"][0][1])
+        xs, ys = zip(*points)
+        left = (min(xs) - padding) // 10 * 10
+        top = (min(ys) - padding - clearance) // 10 * 10
+        width = max(20, max(xs) + padding - left, badge_width + padding)
+        height = max(20, max(ys) + padding - top)
+        if max(width, height) > 10000:
+            raise ValueError("Frame exceeds the 10000-unit document limit.")
+        if alias is None:
+            alias = self._alias()
+        self.add_frame(
+            (left, top),
+            width=(width + 9) // 10 * 10,
+            height=(height + 9) // 10 * 10,
+            label=label,
+            color=color,
+            fill_alpha=fill_alpha,
+            font=font,
+            alias=alias,
+            owner=owner,
+        )
+        return ComponentRef(CircuitBuilder(self, owner), alias)
 
     def add_frame(
         self,
@@ -9342,6 +9819,45 @@ class ComponentRef:
         """Select the world y coordinate of this anchor."""
         return Axis(self, "y", feature="anchor")
 
+    def bind_port(
+        self,
+        definition: CircuitSnapshot,
+        *,
+        pin: Selector | None = None,
+        index: int | None = None,
+        direction: Literal["input", "output"],
+        width: int,
+    ) -> PortRef:
+        """Select a child Pin by local ID, local or upstream agent ID, or interface index."""
+        _bus_width(width)
+        if (pin is None) == (index is None) or type(pin) not in (int, str, type(None)):
+            raise ValueError("Specify exactly one Pin ID or port index.")
+        ports = definition["interface_ports"]
+        if isinstance(pin, str):
+            origin = definition.get("library_origin")
+            matches = [
+                p["pin"]
+                for p in definition["appearance"]["ports"]
+                if p["agent_id"] == pin
+                or (origin and origin["pin_map"].get(str(p["pin"])) == pin)
+            ]
+            if len(matches) != 1:
+                raise ValueError("Expected one persistent Pin ID.")
+            pin = matches[0]
+        if pin is not None:
+            indices = [i for i, p in enumerate(ports) if p["pin"] == pin]
+            if len(indices) != 1:
+                raise ValueError("Expected one local Pin ID.")
+            index = indices[0]
+        if type(index) is not int or not 0 <= index < len(ports):
+            raise ValueError("Invalid interface port index.")
+        port = ports[index]
+        if port["bits"] != width or direction != (
+            "output" if port["output"] else "input"
+        ):
+            raise ValueError("Interface width or direction mismatch.")
+        return self[index]
+
     def __getitem__(self, port: Selector) -> PortRef:
         """Select a zero-based port or a snapshot name (exact match first) without an RPC."""
         return PortRef(self, port)
@@ -9388,6 +9904,15 @@ class BusSlice:
 
 
 @dataclass(frozen=True)
+class BusGroup:
+    """Gather non-overlapping (lsb, width) ranges in source-bit order or mark them discarded."""
+
+    ranges: Sequence[tuple[int, int]]
+    name: str | None = None
+    discard: bool = False
+
+
+@dataclass(frozen=True)
 class BusHandle:
     """Splitter ports keyed by zero-based branch index and optional field name."""
 
@@ -9410,11 +9935,12 @@ class _NamedNet:
 
     width: int
     endpoints: list[Endpoint]
+    tunnel_name: str | None = None
     emitted: bool = False
 
 
 class NetDomain:
-    """Collect single-driver tunnel nets for one patch and sheet before routing."""
+    """Collect single-driver nets for one patch and sheet before routing."""
 
     def __init__(self, patch: PatchBuilder, owner: Owner | None = None) -> None:
         """Use the patch's default owner unless another sheet is selected."""
@@ -9433,14 +9959,30 @@ class NetDomain:
         driver: PortRef | Endpoint,
         *,
         sinks: Sequence[PortRef | Endpoint] = (),
+        style: Literal["wire", "tunnel"] = "tunnel",
+        tunnel_name: str | None = None,
     ) -> None:
-        """Reserve a fresh name for one driver and optional initial sinks."""
+        """Register a logical key. Only tunnel requests send a label to the host."""
         _bus_width(width)
-        if not 1 <= len(name) <= 64 or name != name.strip() or not name.isprintable():
-            raise ValueError("Expected a trimmed, printable tunnel name of 1 to 64 characters.")
-        if name in self._nets:
-            raise ValueError(f"{name!r} already has a {self._nets[name].width}-bit driver.")
-        net = _NamedNet(width, [self._endpoint(driver)])
+        if not name.strip() or name in self._nets or style not in ("wire", "tunnel"):
+            raise ValueError(
+                f"Expected a fresh nonblank logical key and valid style for {name!r}."
+            )
+        if style == "tunnel":
+            if tunnel_name is None:
+                tunnel_name = name
+            if (
+                not 1 <= len(tunnel_name) <= 64
+                or tunnel_name != tunnel_name.strip()
+                or not tunnel_name.isprintable()
+                or any(n.tunnel_name == tunnel_name for n in self._nets.values())
+            ):
+                raise ValueError(
+                    "Expected a distinct printable tunnel name of 1 to 64 characters."
+                )
+        elif tunnel_name is not None:
+            raise ValueError("Wire groups do not take tunnel names.")
+        net = _NamedNet(width, [self._endpoint(driver)], tunnel_name)
         for port in sinks:
             self._append_sink(net, port)
         self._nets[name] = net
@@ -9451,7 +9993,9 @@ class NetDomain:
             raise ValueError("Each net accepts up to 64 distinct endpoints.")
         net.endpoints.append(endpoint)
 
-    def sink(self, name: str, port: PortRef | Endpoint, *, width: int | None = None) -> None:
+    def sink(
+        self, name: str, port: PortRef | Endpoint, *, width: int | None = None
+    ) -> None:
         """Add a sink before emission, optionally checking its declared width."""
         net = self._nets.get(name)
         if net is None or net.emitted:
@@ -9463,18 +10007,18 @@ class NetDomain:
         self._append_sink(net, port)
 
     def summary(self) -> dict[str, NetSummary]:
-        """Return counts by exact tunnel label, including previously emitted nets."""
+        """Return counts by logical key, including previously emitted nets."""
         return {
             name: {
                 "width": net.width,
                 "fanout": len(net.endpoints) - 1,
-                "tunnels": len(net.endpoints),
+                "tunnels": len(net.endpoints) if net.tunnel_name is not None else 0,
             }
             for name, net in self._nets.items()
         }
 
     def emit(self) -> None:
-        """Append a single exact-name tunnel routing request for pending nets."""
+        """Append a single routing request for pending nets."""
         pending = {k: v for k, v in self._nets.items() if not v.emitted}
         if not pending:
             return
@@ -9482,14 +10026,11 @@ class NetDomain:
         for name, net in pending.items():
             if len(net.endpoints) < 2:
                 raise ValueError(f"{name!r} needs at least one sink.")
-            requests.append(
-                {
-                    "name": name,
-                    "name_mode": "exact",
-                    "style": "tunnel",
-                    "endpoints": net.endpoints,
-                }
-            )
+            if net.tunnel_name is None:
+                requests.append({"style":"wire", "endpoints":net.endpoints})
+            else:
+                requests.append({"style":"tunnel", "name":net.tunnel_name,
+                                 "name_mode":"exact", "endpoints":net.endpoints})
         self._patch.route_nets(self._owner, requests, policy={"tunnel_policy": "explicit"})
         for net in pending.values():
             net.emitted = True
@@ -9933,6 +10474,138 @@ class CircuitBuilder:
         self._patch = patch
         _selector(selector)
         self.selector = selector
+
+    def net_domain(self) -> NetDomain:
+        """Share logical wire groups and named tunnels on this sheet."""
+        return self._patch.net_domain(self.selector)
+
+    def split_bus(
+        self,
+        position: Point,
+        *,
+        width: int,
+        slices: Sequence[BusSlice | BusGroup | tuple[int, int]],
+        facing: Facing = "east",
+        appearance: SplitAppearance | None = None,
+        bit_order: BitOrder = "ascending",
+        alias: str | None = None,
+    ) -> BusHandle:
+        """Map combined bits to named fields, leaving gaps disconnected."""
+        return self._patch.split_bus(
+            position,
+            width=width,
+            slices=slices,
+            facing=facing,
+            appearance=appearance,
+            bit_order=bit_order,
+            alias=alias,
+            owner=self.selector,
+        )
+
+    def pack_bus(
+        self,
+        position: Point,
+        *,
+        width: int,
+        slices: Sequence[BusSlice | BusGroup | tuple[int, int]],
+        facing: Facing = "west",
+        appearance: SplitAppearance | None = None,
+        bit_order: BitOrder = "ascending",
+        alias: str | None = None,
+    ) -> BusHandle:
+        """Place a reverse-facing Splitter using the same validated fields."""
+        return self._patch.pack_bus(
+            position,
+            width=width,
+            slices=slices,
+            facing=facing,
+            appearance=appearance,
+            bit_order=bit_order,
+            alias=alias,
+            owner=self.selector,
+        )
+
+    def gather_bus(
+        self,
+        position: Point,
+        *,
+        width: int,
+        groups: Sequence[BusGroup],
+        facing: Facing = "east",
+        appearance: SplitAppearance | None = None,
+        bit_order: BitOrder = "ascending",
+        alias: str | None = None,
+    ) -> BusHandle:
+        """Gather named, sparse bit fields. Descending reverses branch order with the names."""
+        return self._patch.gather_bus(
+            position,
+            width=width,
+            groups=groups,
+            facing=facing,
+            appearance=appearance,
+            bit_order=bit_order,
+            alias=alias,
+            owner=self.selector,
+        )
+
+    def frame_around(
+        self,
+        project: Project,
+        components: Sequence[ComponentRef],
+        *,
+        wires: Sequence[WireRef] = (),
+        padding: int = 20,
+        label: str | None = None,
+        color: Color | str | None = None,
+        fill_alpha: int | None = None,
+        font: FontFields | None = None,
+        alias: str | None = None,
+        labels: LabelMode = "measured",
+        guard: Guard | None = None,
+    ) -> ComponentRef:
+        """Preview this prefix, then enclose selected ink, bodies and wire survivors on the grid."""
+        return self._patch.frame_around(
+            project,
+            components,
+            wires=wires,
+            padding=padding,
+            label=label,
+            color=color,
+            fill_alpha=fill_alpha,
+            font=font,
+            alias=alias,
+            owner=self.selector,
+            labels=labels,
+            guard=guard,
+        )
+
+    def add_frame(
+        self,
+        position: Position,
+        *,
+        width: int = 200,
+        height: int = 140,
+        label: str | None = None,
+        color: Color | str | None = None,
+        fill_alpha: int | None = None,
+        font: FontFields | None = None,
+        alias: str | None = None,
+    ) -> ComponentRef:
+        """Place a Frame at its top left. Use RGB or RGBA bytes or hex and a fill_alpha byte."""
+        if alias is None:
+            alias = self._patch._alias()
+        self._patch.add_frame(
+            position,
+            width=width,
+            height=height,
+            label=label,
+            color=color,
+            fill_alpha=fill_alpha,
+            font=font,
+            alias=alias,
+            owner=self.selector,
+        )
+        return ComponentRef(self, alias)
 
     @overload
     def synthesize(
