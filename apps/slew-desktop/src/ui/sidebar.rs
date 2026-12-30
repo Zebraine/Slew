@@ -94,9 +94,19 @@ pub(super) fn workspace(s: &State, t: Theme, width: f32, height: f32) -> El {
         v.issues.len(),
         s.shell.issues.then_some(s.revision),
     );
-    // Wires as well as components can report live values. Invalidate the
-    // whole selected form on every delivery, including plugin action state.
-    let live = !s.m.editor.session.selection.is_empty();
+    // Selected single wires and plugin components still report runtime values
+    // or plugin errors/actions in the inspector.
+    let selection = &s.m.editor.session.selection;
+    let live = selection.len() == 1
+        && (s
+            .m
+            .editor
+            .session
+            .circuit
+            .wires
+            .iter()
+            .any(|w| selection.contains(&w.id))
+            || Form::target(&s.m).is_some_and(|c| c.plugin.is_some()));
     let inspector_key = (
         s.m.version,
         s.generation,
@@ -594,30 +604,6 @@ pub(super) fn extra(s: &State, t: Theme, r: Row) -> El {
                 &format!("argument-{id}-{index}"),
                 215.,
             ))
-        }
-        Row::Input(id, bits, v) => col()
-            .child(label(t, tr("Input (hex)")))
-            .child(panels::field(
-                s,
-                t,
-                Edit::Input(id, bits),
-                &v,
-                &format!("input{id}"),
-                170.,
-            )),
-        Row::Hold(id) => {
-            row()
-                .min_h(29.)
-                .child(button(t, tr("Hold to press"), false).key("hold").on_drag(
-                    move |s: &mut State, d, _| {
-                        if d.cancelled() || matches!(d.phase, Phase::Up) {
-                            s.m.editor.simulation.release_momentary()
-                        } else if matches!(d.phase, Phase::Down) {
-                            s.m.editor.simulation.press_button(id)
-                        }
-                        s.sync(slew_app::Trigger::Workspace)
-                    },
-                ))
         }
         _ => unreachable!(),
     }

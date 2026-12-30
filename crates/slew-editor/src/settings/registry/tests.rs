@@ -7,7 +7,7 @@ fn registry_restores_each_field_without_changing_other_preferences() {
     let alternative = Settings {
         shortcuts: Default::default(),
         files: FileSettings {
-            file_dialog: FileDialogMode::System,
+            file_dialog: FileDialogMode::BuiltIn,
             autosave: false,
             autosave_minutes: 30,
             backup_before_save: true,
@@ -36,7 +36,6 @@ fn registry_restores_each_field_without_changing_other_preferences() {
         accent: crate::Accent::Teal,
         ui_scale: UiScale::P150,
         reduce_motion: true,
-        show_telemetry: false,
         max_frame_rate: MaxFrameRate::Hz60,
         signal_palette: SignalPalette::ColorblindSafe,
         show_wire_values: false,

@@ -215,17 +215,20 @@ fn unlimited_menu_updates_the_toolbar_and_running_telemetry() {
     w.click("sim3");
     w.until(|s| s.m.editor.simulation.view.ticks > 0);
     let labels = w.rt.elements();
-    for text in ["Unlimited ▾", "Target: Unlimited"] {
-        assert!(
-            labels.iter().any(|e| e.text.as_deref() == Some(text)),
-            "missing {text}"
-        );
-    }
+    assert!(
+        labels
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Unlimited ▾")),
+        "missing Unlimited ▾"
+    );
     assert!(
         !labels
             .iter()
             .any(|e| matches!(e.text.as_deref(), Some("0 Hz ▾" | "Target: 0 Hz")))
     );
+    assert!(w.rt.presented("rates").is_none() && w.rt.presented("rate0").is_none());
+    w.rest_on("simulationMenu");
+    assert!(w.tip_text().contains("Target: Unlimited"));
     w.click("performanceToggle");
     assert!(w.rt.elements().iter().any(|e| {
         e.path.contains("performance/clock/")
@@ -906,16 +909,16 @@ fn measured_multiline_hints_flip_and_refresh() {
     );
     assert_eq!(w.tip_text(), message);
     w.frame(Some("edge-tooltip"));
-    w.rt.state.m.settings.show_telemetry = true;
     bench::run(&mut w.rt.state);
     w.until(|s| s.m.editor.simulation.view.ticks > 1);
+    assert!(w.rt.presented("rates").is_none());
     w.rest_on("status");
     let first = w.tip_text();
     let tick = w.rt.state.m.editor.simulation.view.ticks;
     w.until(|s| s.m.editor.simulation.view.ticks > tick);
     assert_ne!(w.tip_text(), first);
     assert!(w.tip_text().contains("Target:") && w.tip_text().contains("Actual:"));
-    w.rest_on("rate1");
+    w.rest_on("simulationMenu");
     assert!(w.tip_text().contains("Successful clock ticks"));
     w.frame(Some("telemetry-tooltip"));
     w.close()
@@ -1022,7 +1025,6 @@ fn ticking_reuses_chrome_and_refreshes_selected_signals() {
     use slew_app::workspace::Action;
     let mut w = TestWindow::new(0);
     w.rt.verify_memos(rune::memo::MemoVerifyMode::STRICT);
-    w.rt.state.m.settings.show_telemetry = true;
     bench::run(&mut w.rt.state);
     w.until(|s| s.m.editor.simulation.view.ticks > 1);
     let counts = |w: &TestWindow| w.rt.core().commit.memo_counts();
@@ -1089,11 +1091,39 @@ fn ticking_reuses_chrome_and_refreshes_selected_signals() {
             .id;
     w.act(Action::Issue([id].into()));
     assert!(counts(&w).1 > rebuilt);
+    assert!(!w.rt.elements().iter().any(|el| {
+        el.path.contains("/inspector/")
+            && (el.path.contains("section-0")
+                || el
+                    .text
+                    .as_deref()
+                    .is_some_and(|s| s.starts_with("Signal: ")))
+    }));
+    let wire_id =
+        w.rt.state
+            .m
+            .editor
+            .session
+            .circuit
+            .wires
+            .iter()
+            .find(|wire| {
+                w.rt.state
+                    .m
+                    .editor
+                    .simulation
+                    .view
+                    .wires
+                    .contains_key(&wire.id)
+            })
+            .unwrap()
+            .id;
+    w.act(Action::Issue([wire_id].into()));
     let snapshot = w.rt.state.revision;
     let misses = counts(&w).1;
     w.until(|s| s.revision > snapshot);
     assert!(counts(&w).1 > misses);
-    let signal = &w.rt.state.m.editor.simulation.view.ports[&(id, 0)];
+    let signal = &w.rt.state.m.editor.simulation.view.wires[&wire_id];
     let expected = format!("Signal: {} · {}", signal.text, signal.binary);
     assert!(
         w.rt.elements()

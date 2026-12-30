@@ -75,8 +75,6 @@ pub enum Row {
     Button(String, Action, bool),
     Field(usize, String, Control),
     Argument(Id, String, String, String),
-    Input(Id, u8, String),
-    Hold(Id),
 }
 #[derive(Default)]
 pub struct Form {
@@ -263,15 +261,11 @@ impl Form {
                 f.button(tr("Duplicate"), Action::Command(Command::Duplicate), true);
                 f.button(tr("Delete"), Action::Delete, true);
             }
-            if !placing {
-                let start = f.rows.len();
-                f.runtime(m, c);
-                if f.rows.len() > start {
-                    f.rows.insert(start, Row::Section(0, tr("Live").into()));
-                }
-            }
             f.rows.push(Row::Section(1, tr("Properties").into()));
             f.component(&mut c.clone(), placing, &m.libraries);
+            if !placing {
+                f.plugin_runtime(m, c);
+            }
         } else if s.selection.is_empty() {
             f.header(name.clone());
             f.note(tf!(
@@ -378,7 +372,6 @@ impl Row {
                 c.len() * 2,
                 false,
             ),
-            Row::Input(id, b, v) => (Field::Input(*id, *b), v.clone(), 10, false),
             Row::Argument(id, k, _, v) => (Field::Argument(*id, k.clone()), v.clone(), 1024, false),
             _ => return None,
         })

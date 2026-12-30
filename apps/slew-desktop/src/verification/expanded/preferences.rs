@@ -715,6 +715,7 @@ fn plugin_repositories_are_host_only_searchable_and_validated() {
 fn settings_transfer() {
     let profile = Profile::new("settings");
     let mut w = profile.window();
+    w.use_builtin_picker();
     w.click("settings");
     w.click("category2");
     w.pref("dark");
@@ -1157,18 +1158,6 @@ fn native_picker_setting_persists_and_unavailable_portal_resumes_builtin() {
     use slew_editor::FileDialogMode;
     let profile = Profile::new("native-setting");
     let mut w = profile.window();
-    w.click("settings");
-    w.click("category7");
-    w.pref("system");
-    assert_eq!(
-        w.rt.state.m.settings.files.file_dialog,
-        FileDialogMode::System
-    );
-    w.click("dismiss");
-    w.close();
-    drop(w);
-
-    let mut w = profile.window();
     assert_eq!(
         w.rt.state.m.settings.files.file_dialog,
         FileDialogMode::System
@@ -1184,7 +1173,15 @@ fn native_picker_setting_persists_and_unavailable_portal_resumes_builtin() {
     w.click("settings");
     w.click("category7");
     w.pref("builtIn");
+    assert_eq!(
+        w.rt.state.m.settings.files.file_dialog,
+        FileDialogMode::BuiltIn
+    );
     w.click("dismiss");
+    w.close();
+    drop(w);
+
+    let mut w = profile.window();
     assert_eq!(
         w.rt.state.m.settings.files.file_dialog,
         FileDialogMode::BuiltIn
@@ -1193,6 +1190,18 @@ fn native_picker_setting_persists_and_unavailable_portal_resumes_builtin() {
     w.picker_ready();
     assert!(w.rt.file_dialog().is_none());
     w.click("cancel");
+    w.click("settings");
+    w.click("category7");
+    w.pref("system");
+    w.click("dismiss");
+    assert_eq!(
+        w.rt.state.m.settings.files.file_dialog,
+        FileDialogMode::System
+    );
+    w.act(A::File(F::Open));
+    assert!(w.rt.file_dialog().is_some());
+    w.rt.resolve_file_dialog(None).unwrap();
+    w.until(|s| !s.native_dialog_active());
     w.close();
 }
 

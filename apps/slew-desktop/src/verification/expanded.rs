@@ -70,6 +70,9 @@ impl TestWindow {
         );
         self.key(Key::Text(text.into()), Mods::NONE)
     }
+    fn use_builtin_picker(&mut self) {
+        self.rt.state.m.settings.files.file_dialog = slew_editor::FileDialogMode::BuiltIn;
+    }
     fn picker_ready(&mut self) {
         self.until(|s| s.panels.picker().is_some_and(|p| p.scanned && !p.pending))
     }
@@ -368,6 +371,7 @@ fn analysis_and_build() {
 #[test]
 fn picker_preview_and_export() {
     let mut w = TestWindow::new(0);
+    w.use_builtin_picker();
     w.act(A::File(F::Open));
     w.picker_ready();
     w.key(Key::Down, Mods::NONE);
@@ -557,6 +561,7 @@ fn base_visibility_checkboxes_refresh_retained_canvas_without_selecting_tools() 
 #[test]
 fn catalogue_and_prompts() {
     let mut w = TestWindow::new(0);
+    w.use_builtin_picker();
     let clipboard = rune::clipboard::memory();
     w.rt.use_clipboard(&clipboard);
     w.click("components");
@@ -861,36 +866,22 @@ fn runtime_inspector_and_ram() {
     let parts = &w.rt.state.m.editor.session.circuit.components;
     let (pin, button, ram) = (parts[0].id, parts[1].id, parts[2].id);
     w.act(A::Issue([pin].into()));
-    w.assert_view("bits", &["bit0", "bit7", "msb", "lsb"]);
-    let bits = (0..8)
-        .map(|i| w.rt.presented(&format!("bit{i}")).unwrap().0)
-        .collect::<Vec<_>>();
-    assert!(
-        bits.windows(2)
-            .all(|p| p[0][1] == p[1][1] && p[0][0] < p[1][0])
-    );
-    assert!(bits[4][0] - bits[3][0] > bits[1][0] - bits[0][0] + 3.);
-    w.replace(&format!("input{pin}"), "55");
-    w.key(Key::Enter, Mods::NONE);
-    w.until(|s| {
-        s.m.editor
-            .simulation
-            .view
-            .inputs
-            .get(&pin)
-            .is_some_and(|v| v.value == 0x55)
-    });
-    w.click("bit0");
-    w.until(|s| s.m.editor.simulation.view.inputs[&pin].value == 0xd5);
-    w.act(A::Section(0));
     assert!(w.rt.presented("bit0").is_none());
-    w.act(A::Section(0));
+    assert!(w.rt.presented(&format!("input{pin}")).is_none());
+    assert!(
+        !w.rt
+            .elements()
+            .iter()
+            .any(|el| el.path.contains("/inspector/") && el.path.contains("section-0"))
+    );
     w.act(A::Issue([button].into()));
-    let (x, y) = w.rt.find("hold").unwrap();
-    w.rt.pointer_down(x, y);
-    w.until(|s| s.m.editor.simulation.view.buttons.get(&button) == Some(&true));
-    w.rt.pointer_up(x, y);
-    w.until(|s| s.m.editor.simulation.view.buttons.get(&button) != Some(&true));
+    assert!(w.rt.presented("hold").is_none());
+    assert!(
+        !w.rt
+            .elements()
+            .iter()
+            .any(|el| el.path.contains("/inspector/") && el.path.contains("section-0"))
+    );
     w.act(A::Dialog(D::Memory {
         placing: false,
         id: ram,
@@ -954,6 +945,7 @@ fn register_project(dir: &slew_plugin_fixtures::ModuleDir, location: &str) -> Ve
 #[test]
 fn relink_native_plugin() {
     let mut w = TestWindow::new(0);
+    w.use_builtin_picker();
     let dir = slew_plugin_fixtures::ModuleDir::create();
     let bytes = register_project(&dir, "missing-course.wasm");
     let module = dir.path("registers.wasm");
@@ -1070,6 +1062,7 @@ fn virtual_tables_and_picker() {
     }
     let id = circuit.add_component(pla);
     let mut w = fixture("virtual", &Project::single("Virtual", circuit));
+    w.use_builtin_picker();
     w.act(A::Dialog(D::Pla { placing: false, id }));
     w.rt.update(|_, tx| tx.scroll_to_instant("matrix", 0., 512.));
     w.visible_in("matrix", "cell17-0");
@@ -1210,6 +1203,7 @@ fn import_memory_images() {
             &format!("import-{kind:?}"),
             &Project::single("Import", circuit),
         );
+        w.use_builtin_picker();
         let path = w.rt.state.doc.path.clone().unwrap().with_extension("hex");
         fs::write(&path, "v2.0 raw\nAB 12 34\n").unwrap();
         w.act(A::Dialog(D::Memory { placing: false, id }));
@@ -1311,6 +1305,7 @@ mod preferences;
 fn project_options_and_focus() {
     use slew_editor::libraries::LibraryGroup;
     let mut w = TestWindow::new(0);
+    w.use_builtin_picker();
     let m = &mut w.rt.state.m;
     let a = m.editor.session.project.add("ModuleA".into()).unwrap();
     let b = m.editor.session.project.add("ModuleB".into()).unwrap();
@@ -1378,6 +1373,7 @@ fn guarded_dialog_keys() {
     let rom = c.add_component(Component::new(Kind::Rom, Point::new(120, 120)));
     let pla = c.add_component(Component::new(Kind::PlaRom, Point::new(350, 120)));
     let mut w = fixture("ring", &Project::single("Ring", c));
+    w.use_builtin_picker();
     let shift = Mods {
         shift: true,
         ..Mods::NONE

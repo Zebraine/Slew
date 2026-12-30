@@ -127,6 +127,8 @@ pub struct Appearance {
     pub accent: AccentCode,
     pub ui_scale: f64,
     pub reduce_motion: bool,
+    // Accepted for backward compatibility with older preferences files; omitted when saving.
+    #[serde(skip_serializing)]
     pub show_telemetry: bool,
     pub max_frame_rate: MaxFrameRate,
     pub signal_palette: SignalPaletteCode,

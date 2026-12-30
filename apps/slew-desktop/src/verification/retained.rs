@@ -269,7 +269,7 @@ fn retained_live_footer_and_hover_controls() {
         let v = &s.m.editor.simulation.view;
         v.clock_running() && v.frames_per_second.is_some() && v.actual_tick_hz > 0.
     });
-    assert!(w.rt.presented("rate2").is_some());
+    assert!(w.rt.presented("rates").is_none());
     w.compare_cold("cold/cold telemetry");
     let size = (w.off.width, w.off.height);
     let s = &mut w.rt.state;

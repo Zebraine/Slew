@@ -218,7 +218,7 @@ fn competing_settings_writers_cannot_both_commit_the_same_revision() {
     let hash = digest::sha256(bytes);
     let barrier = Barrier::new(2);
     thread::scope(|scope| {
-        let writers: Vec<_> = ["files.autosave", "appearance.show_telemetry"]
+        let writers: Vec<_> = ["files.autosave", "appearance.show_wire_values"]
             .map(|key| {
                 scope.spawn({
                     let (barrier, path, hash) = (&barrier, &path, &hash);

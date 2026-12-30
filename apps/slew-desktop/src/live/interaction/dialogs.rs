@@ -152,6 +152,7 @@ impl Live {
             }
             37 => {
                 assert!(rt.state.panels.host.is_none());
+                rt.state.m.settings.files.file_dialog = slew_editor::FileDialogMode::BuiltIn;
                 act(rt, Action::File(FileAction::Open));
             }
             38 => {

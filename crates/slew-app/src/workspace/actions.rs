@@ -92,7 +92,6 @@ pub enum Field {
     Number(usize, Number),
     Color(usize, usize),
     Argument(Id, String),
-    Input(Id, u8),
     ColorHex(usize),
     Channel(usize),
     Ports,
@@ -104,11 +103,7 @@ impl Field {
     pub fn grid(&self) -> bool {
         matches!(
             self,
-            Self::Property(_)
-                | Self::Number(..)
-                | Self::Color(..)
-                | Self::Argument(..)
-                | Self::Input(..)
+            Self::Property(_) | Self::Number(..) | Self::Color(..) | Self::Argument(..)
         )
     }
     pub fn same_slot(&self, other: &Self) -> bool {

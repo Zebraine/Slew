@@ -114,7 +114,6 @@ impl Live {
             }
             14 => {
                 assert!(!rt.state.doc.dirty);
-                rt.state.m.settings.show_telemetry = true;
                 bench::run(&mut rt.state);
             }
             15 => {

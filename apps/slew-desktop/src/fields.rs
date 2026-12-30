@@ -49,7 +49,6 @@ impl Fields {
             | Edit::Color(..)
             | Edit::Number(..)
             | Edit::Argument(..)
-            | Edit::Input(..)
             | Edit::Ports => pane == "inspector",
             _ => false,
         };
@@ -79,11 +78,7 @@ impl Fields {
             self.mounted.borrow_mut().retain(|f| {
                 !matches!(
                     f.edit,
-                    Edit::Text(..)
-                        | Edit::Color(..)
-                        | Edit::Number(..)
-                        | Edit::Argument(..)
-                        | Edit::Input(..)
+                    Edit::Text(..) | Edit::Color(..) | Edit::Number(..) | Edit::Argument(..)
                 )
             });
             *current = target.to_owned();
@@ -160,9 +155,7 @@ pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32)
         Edit::Panel(Input::Location(_) | Input::Directory) => "Path",
         Edit::Panel(Input::Name) => "Circuit name",
         Edit::Panel(Input::Address) => "Address",
-        Edit::Panel(Input::Word | Input::Last | Input::ThemeColor(_))
-        | Edit::Color(..)
-        | Edit::Input(..) => "Hex",
+        Edit::Panel(Input::Word | Input::Last | Input::ThemeColor(_)) | Edit::Color(..) => "Hex",
         Edit::Panel(Input::Expression) => "Expression",
         Edit::Modal => match s.shell.modal {
             Some(Modal::Name(_)) => "Circuit name",
@@ -254,9 +247,6 @@ pub fn field(s: &State, t: Theme, edit: Edit, value: &str, id: &str, width: f32)
         let message = match edit {
             Edit::Color(_, channels) => slew_editor::tf!("Enter {} hex digits", channels * 2),
             Edit::Panel(Input::ThemeColor(_)) => slew_editor::tf!("Enter {} hex digits", 6),
-            Edit::Input(_, bits) => {
-                slew_editor::tf!("Enter a hexadecimal value within {} bits.", bits)
-            }
             Edit::Modal => match &s.shell.modal {
                 Some(Modal::Color(_, _, bytes)) => {
                     slew_editor::tf!("Enter {} hex digits", bytes.len() * 2)
@@ -635,14 +625,6 @@ impl State {
                 );
                 self.setting(settings::Op::Set(i, Box::new(prefs)));
                 return Some(());
-            }
-            Edit::Input(id, bits) => {
-                let value = slew_editor::simulation::parse_input(text, bits)?;
-                self.m
-                    .editor
-                    .simulation
-                    .actions
-                    .push(slew_editor::SimulationAction::SetInput { id, value });
             }
             Edit::Argument(id, index) => {
                 let target = Form::target(&self.m).filter(|c| c.id == id)?;

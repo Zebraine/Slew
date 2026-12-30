@@ -53,6 +53,7 @@ fn picker_double_click_history_raw_guard_and_save_filter() {
     fs::write(root.join("native.lrs"), "").unwrap();
     fs::write(root.join("legacy.circ"), "").unwrap();
     let mut w = TestWindow::new(0);
+    w.use_builtin_picker();
     w.act(A::File(F::SaveAs));
     w.picker_ready();
     w.act(A::Panel(Event::Picker(Op::Visit(root.clone()))));
@@ -161,6 +162,7 @@ fn catalogue_rename_and_safe_remove_preserve_the_parent_view() {
 fn appearance_export_uses_an_independent_camera_and_matches_the_artwork() {
     use slew_editor::{Camera, Vec2F};
     let mut w = TestWindow::new(0);
+    w.use_builtin_picker();
     w.reveal_and_click("appearance");
     assert!(w.rt.state.art());
     let initial = Camera {
@@ -264,11 +266,12 @@ fn export_size_guards_and_localized_compact_picker() {
         .zip([ThemeMode::Light, ThemeMode::Dark])
     {
         let m = &mut w.rt.state.m;
-        let settings = slew_editor::Settings {
+        let mut settings = slew_editor::Settings {
             language,
             theme,
             ..Default::default()
         };
+        settings.files.file_dialog = slew_editor::FileDialogMode::BuiltIn;
         m.apply_settings(settings);
         w.act(A::File(F::ExportImage));
         for key in ["preview", "optionsTab", "fit", "capture"] {
@@ -407,6 +410,7 @@ fn export_gpu_preview_updates_on_the_next_frame_and_keeps_grid_and_labels_visibl
         show_origin_marker: false,
         ..Default::default()
     };
+    settings.files.file_dialog = slew_editor::FileDialogMode::BuiltIn;
     settings
         .colors_mut()
         .set(ColorSlot::Grid, Some([255, 0, 0]));
@@ -518,6 +522,7 @@ fn framed_png_freezes_grid_camera_scale_and_palette_before_path_selection() {
         show_connection_markers: false,
         ..Default::default()
     };
+    settings.files.file_dialog = slew_editor::FileDialogMode::BuiltIn;
     settings
         .colors_mut()
         .set(ColorSlot::Canvas, Some([12, 34, 56]));
@@ -666,6 +671,7 @@ fn plugin_import_picker_uses_the_shared_chooser() {
     let dir = slew_plugin_fixtures::ModuleDir::create();
     let project = register_project(&dir, "registers.wasm");
     let mut w = TestWindow::open(dir.write("register-file.lrs", &project));
+    w.use_builtin_picker();
     let component =
         w.rt.state
             .m

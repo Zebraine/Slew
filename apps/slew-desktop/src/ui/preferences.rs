@@ -435,8 +435,8 @@ pub(super) fn spec(s: &State, t: Theme, viewport: [f32; 2]) -> DialogSpec {
             Setting::FileDialog => {
                 use slew_editor::FileDialogMode::*;
                 for (key, name, mode) in [
-                    ("builtIn", "Built-in", BuiltIn),
                     ("system", "System", System),
+                    ("builtIn", "Built-in", BuiltIn),
                 ] {
                     let mut next = current.clone();
                     next.files.file_dialog = mode;

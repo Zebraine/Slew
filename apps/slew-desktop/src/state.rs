@@ -35,7 +35,6 @@ pub enum Edit {
     Color(usize, usize),
     Channel(usize),
     Argument(slew_core::Id, usize),
-    Input(slew_core::Id, u8),
     Text(usize, usize, bool),
     Number(usize, Number),
 }
@@ -330,6 +329,9 @@ impl State {
     }
     pub fn answer(&mut self, r: Response) {
         if self.panels.respond(r) {
+            if self.panels.picker().is_none() {
+                self.shell.clear_native_dialog();
+            }
             self.edit = None;
             self.sync(Trigger::Workspace);
         }

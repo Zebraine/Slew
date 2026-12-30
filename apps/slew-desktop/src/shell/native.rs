@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 //! Keep the session's picker and its continuation alive until Rune answers.
-//! A failed native request resumes that very picker without another host request.
+//! A failed system or built-in picker falls back once to the other mode.
 use super::{HostDialog, Response, State, picker};
 use picker::{Format, Mode, Picker};
 use rune::{FileDialogOptions, FileDialogResult, Tx};
@@ -20,7 +20,7 @@ fn options(picker: &Picker) -> FileDialogOptions {
     let (title, description) = mode.text();
     let options = FileDialogOptions {
         title: tr(title).into(),
-        directory: Some(picker.directory.clone()),
+        directory: picker.directory.is_dir().then(|| picker.directory.clone()),
         file_name: mode.saving().then(|| picker.filename.clone()),
         ..Default::default()
     };
@@ -51,7 +51,7 @@ fn options(picker: &Picker) -> FileDialogOptions {
 
 impl State {
     pub fn native_dialog_active(&self) -> bool {
-        self.shell.native != Dialog::Idle
+        self.shell.native != Dialog::Idle && self.panels.picker().is_some()
     }
 
     pub fn launch_native_dialog(&mut self, tx: &mut Tx) {
@@ -109,7 +109,10 @@ impl State {
             }
             Err(_) => {
                 self.shell.native = Dialog::Idle;
-                self.pick(picker::Op::Refresh);
+                if !self.shell.picker_fallback_used {
+                    self.shell.picker_fallback_used = true;
+                    self.pick(picker::Op::Refresh);
+                }
             }
         }
     }

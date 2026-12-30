@@ -16,21 +16,17 @@ pub struct ToolbarLayout {
     pub wrapped: bool,
     pub overflow: bool,
     pub zoom: bool,
-    pub fps: bool,
-    pub rates: bool,
 }
 impl ToolbarLayout {
     pub fn compute(width: f32, art: bool) -> ToolbarLayout {
         // At comfortable density the two compact groups need 370 and
-        // 460 logical pixels respectively (including rates and status).
+        // 460 logical pixels respectively (including status).
         let wrapped = width < if art { 1096. } else { 860. };
         let overflow = width < if art { 580. } else { 1140. };
         ToolbarLayout {
             wrapped,
             overflow,
             zoom: width >= 390.,
-            fps: width >= 1250.,
-            rates: width >= 500.,
         }
     }
 }
@@ -200,7 +196,6 @@ pub struct SimButton {
 pub struct SimToolbar {
     pub buttons: Vec<SimButton>,
     pub menu: Item,
-    pub rates: Vec<(f32, String)>,
     pub tone: Tone,
     pub status: Item,
 }
@@ -249,16 +244,6 @@ pub fn sim_toolbar(m: &WorkspaceState, mac: bool, plan: &ToolbarLayout) -> SimTo
         )
     }
     .enabled(!v.awaiting_snapshot);
-    let rates = if m.settings.show_telemetry && v.clock_running() && plan.rates {
-        v.telemetry()
-            .into_iter()
-            .enumerate()
-            .skip(usize::from(!plan.fps))
-            .map(|(i, (text, _))| (if i == 0 { 86. } else { 108. }, text))
-            .collect()
-    } else {
-        Vec::new()
-    };
     let error = v.limited || v.plugin_error_count > 0 || !v.issues.is_empty();
     let tone = if error {
         Tone::Danger
@@ -278,7 +263,6 @@ pub fn sim_toolbar(m: &WorkspaceState, mac: bool, plan: &ToolbarLayout) -> SimTo
     SimToolbar {
         buttons,
         menu,
-        rates,
         tone,
         status: Item::new(status, action),
     }
@@ -307,8 +291,6 @@ mod tests {
             assert!(plan.zoom);
             assert_eq!(plan.wrapped, width <= 850.);
             assert_eq!(plan.overflow, width <= 1096.);
-            assert_eq!(plan.rates, width >= 580.);
-            assert_eq!(plan.fps, width >= 1280.);
             let art = ToolbarLayout::compute(width, true);
             assert_eq!(art.overflow, width < 580.);
             assert_eq!(art.wrapped, width < 1096.);
@@ -347,24 +329,23 @@ mod tests {
         assert!(
             matches!(&art.tools.last().unwrap().action,Action::Menu(Trigger::Tools,items) if items.len()==4)
         );
-        m.settings.show_telemetry = true;
         let v = &mut m.editor.simulation.view;
         v.has_clocks = true;
         v.automatic_ticks = true;
         v.enabled = true;
         v.awaiting_snapshot = false;
         let sim = sim_toolbar(&m, false, &compact);
-        assert_eq!((sim.buttons.len(), sim.rates.len()), (2, 2));
+        assert_eq!(sim.buttons.len(), 2);
         assert!(matches!(
             sim.menu.action,
             Action::Menu(Trigger::Simulation, _)
         ));
         let wide = sim_toolbar(&m, false, &ToolbarLayout::compute(1280., false));
-        assert_eq!((wide.buttons.len(), wide.rates.len()), (4, 3));
+        assert_eq!(wide.buttons.len(), 4);
         assert!(matches!(wide.menu.action, Action::Menu(Trigger::Rate, _)));
         m.editor.simulation.view.awaiting_snapshot = true;
         let pending = sim_toolbar(&m, false, &compact);
-        assert!(pending.rates.is_empty() && !pending.menu.enabled);
+        assert!(!pending.menu.enabled);
         assert!(pending.buttons.iter().all(|b| !b.item.enabled));
     }
 }

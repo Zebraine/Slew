@@ -221,13 +221,13 @@ impl DesktopSession {
             if delivery.changed {
                 self.snapshot_revision += 1;
             }
-            let telemetry = self
+            let _telemetry = self
                 .rates
                 .update(now, frames, delivery.ticks, m.simulation_mut());
             Refresh {
                 snapshot_applied: delivery.changed,
                 snapshot_revision: self.snapshot_revision,
-                redraw: changed || delivery.changed || (m.settings.show_telemetry && telemetry),
+                redraw: changed || delivery.changed,
                 // A focus change can queue ReleaseAll. Route it through the normal command boundary.
                 notify: delivery.changed && !m.editor.simulation.actions.is_empty(),
                 request_frame: delivery.changed,

@@ -22,6 +22,7 @@ type Scan = std::thread::JoinHandle<(u64, picker::Op, Result<picker::Outcome, St
 pub struct Shell {
     scans: Vec<Scan>,
     native: native::Dialog,
+    picker_fallback_used: bool,
     show_entry: Option<usize>,
     pub nav: Navigation,
     pub layout: Option<slew_app::workspace::WorkspaceLayout>,
@@ -59,6 +60,9 @@ impl Shell {
         for scan in self.scans.drain(..) {
             let _ = scan.join();
         }
+    }
+    pub fn clear_native_dialog(&mut self) {
+        self.native = native::Dialog::Idle;
     }
     pub fn flush(&mut self, tx: &mut rune::Tx) {
         if let Some(i) = self.show_entry.take() {
@@ -150,6 +154,8 @@ impl State {
         }
         .map(str::to_owned);
         self.restore_library_view();
+        self.shell.native = native::Dialog::Idle;
+        self.shell.picker_fallback_used = false;
         if self.panels.picker().is_some_and(|p| !p.scanned) {
             if self.m.settings.files.file_dialog == slew_editor::FileDialogMode::System {
                 self.shell.native = native::Dialog::Queued;
@@ -269,11 +275,20 @@ impl State {
                         }
                         picker::Update::Error if matches!(op, picker::Op::Choose(_)) => {
                             // Keep the validation message visible while loading the fallback list.
+                            self.shell.picker_fallback_used = true;
                             let error = self.panels.picker_mut().and_then(|p| p.error.take());
                             self.pick(picker::Op::Refresh);
                             if let Some(p) = self.panels.picker_mut() {
                                 p.error = error;
                             }
+                        }
+                        picker::Update::Error
+                            if matches!(op, picker::Op::Refresh)
+                                && !self.shell.picker_fallback_used
+                                && self.panels.picker().is_some_and(|p| !p.scanned) =>
+                        {
+                            self.shell.picker_fallback_used = true;
+                            self.shell.native = native::Dialog::Queued;
                         }
                         picker::Update::Error => {}
                     }

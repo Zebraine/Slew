@@ -29,7 +29,10 @@ fn native_picker_open_save_folder_and_cancel() {
     let temp = Temp::new();
     let root = temp.0.canonicalize().unwrap();
     let mut w = TestWindow::with_state(State::new(None, None));
-    w.rt.state.m.settings.files.file_dialog = FileDialogMode::System;
+    assert_eq!(
+        w.rt.state.m.settings.files.file_dialog,
+        FileDialogMode::System
+    );
     for (action, kind) in [
         (F::Open, Open),
         (F::Save, Save),
@@ -1198,4 +1201,76 @@ fn switch_a_local_plugin_instance_to_verified_repository_bytes_and_undo() {
         assert!(installed.exists());
         w.close();
     }
+}
+
+#[test]
+fn picker_fallback_works_in_both_directions_without_looping() {
+    use slew_app::dialogs::{Mode, Picker, picker::Op};
+    let temp = Temp::new();
+    let missing = temp.path("does-not-exist");
+
+    // 1. Built-in initial open failure falls back to System, and picking succeeds.
+    let mut w = TestWindow::with_state(State::new(None, None));
+    w.use_builtin_picker();
+    w.rt.update(|s, _| {
+        s.present_host(H::Picker(Picker::new(Mode::Open, missing.clone(), "")));
+    });
+    w.until(|s| s.native_dialog_active());
+    let (kind, options) = w.rt.file_dialog().unwrap();
+    assert_eq!(kind, Open);
+    assert!(options.directory.is_none());
+    answer(&mut w, Some(example(0)));
+    assert!(w.rt.state.panels.host.is_none());
+
+    // 2. Built-in initial open failure -> System fallback -> System also fails:
+    // stop cleanly on the built-in picker with the error, without re-queuing System.
+    w.rt.update(|s, _| {
+        s.present_host(H::Picker(Picker::new(Mode::Open, missing.clone(), "")));
+    });
+    w.until(|s| s.native_dialog_active());
+    w.rt.refuse_file_dialog("No session portal");
+    w.frame(None);
+    assert!(!w.rt.state.native_dialog_active());
+    assert!(w.rt.file_dialog().is_none());
+    let picker = w.rt.state.panels.picker().unwrap();
+    assert!(!picker.pending && picker.error.is_some());
+    assert!(w.rt.presented("filename").is_some());
+    w.click("cancel");
+
+    // 3. System failure -> Built-in fallback -> Built-in also fails:
+    // stop cleanly on the built-in picker with the error, without bouncing back to System.
+    w.rt.state.m.settings.files.file_dialog = FileDialogMode::System;
+    w.rt.update(|s, _| {
+        s.present_host(H::Picker(Picker::new(Mode::Open, missing.clone(), "")));
+    });
+    w.until(|s| s.native_dialog_active());
+    w.rt.refuse_file_dialog("No session portal");
+    w.until(|s| {
+        s.panels
+            .picker()
+            .is_some_and(|p| !p.pending && p.error.is_some())
+    });
+    w.frame(None);
+    assert!(!w.rt.state.native_dialog_active());
+    assert!(w.rt.file_dialog().is_none());
+    assert!(w.rt.presented("filename").is_some());
+    w.click("cancel");
+
+    // 4. An already open Built-in picker stays in Built-in when visiting an invalid path.
+    w.use_builtin_picker();
+    w.act(A::File(F::Open));
+    w.picker_ready();
+    w.act(A::Panel(slew_app::dialogs::Event::Picker(Op::Visit(
+        missing,
+    ))));
+    w.until(|s| {
+        s.panels
+            .picker()
+            .is_some_and(|p| !p.pending && p.error.is_some())
+    });
+    w.frame(None);
+    assert!(!w.rt.state.native_dialog_active());
+    assert!(w.rt.file_dialog().is_none());
+    w.click("cancel");
+    w.close();
 }

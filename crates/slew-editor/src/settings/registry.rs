@@ -191,13 +191,6 @@ registry![
         Control::Toggle(|s| &mut s.reduce_motion)
     ),
     (
-        "appearance.show_telemetry",
-        Appearance,
-        "Show telemetry",
-        "Show clock rates during automatic ticks and UI frame rate on wide screens.",
-        Control::Toggle(|s| &mut s.show_telemetry)
-    ),
-    (
         "appearance.max_frame_rate",
         Appearance,
         "Max frame rate",

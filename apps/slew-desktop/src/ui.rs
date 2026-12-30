@@ -534,32 +534,6 @@ fn footer(s: &State, t: Theme, w: f32, plan: &ToolbarLayout) -> El {
                 .truncate(),
         );
     }
-    if plan.rates {
-        let rates_key = (
-            s.m.version,
-            v.tick_hz,
-            v.actual_tick_hz.to_bits(),
-            v.frames_per_second.map(f64::to_bits),
-            plan.fps,
-            w > 800.,
-        );
-        row = row.child(memo("rates", rates_key, || {
-            let mut rates = rune::row().center_y().gap(5.);
-            for (n, (rate, _)) in v
-                .telemetry()
-                .into_iter()
-                .skip(usize::from(!plan.fps))
-                .enumerate()
-            {
-                rates = rates.child(Hint::Telemetry.attach(
-                    label(t, rate).ml(if w > 800. { 10. } else { 2. }),
-                    format!("rate{n}"),
-                ));
-            }
-
-            rates
-        }));
-    }
     row = row.child(el().key("spacer").grow(1.));
     if w >= 720. {
         let auto_wire = s.m.settings.auto_wire;
@@ -893,7 +867,6 @@ fn inspector(s: &State, t: Theme) -> El {
             Row::Section(id, _) => format!("section-{id}"),
             Row::Field(slot, ..) => format!("field-{slot}"),
             Row::Argument(id, key, ..) => format!("argument-{id}-{key}"),
-            Row::Input(id, ..) => format!("input-{id}"),
             Row::Button(_, Action::Target(slew_editor::appearance::Target::Port(id)), _) => {
                 format!("port-{id}")
             }
@@ -1057,7 +1030,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         let t = chrome(s);
         s.symbols.borrow_mut().begin(s, cx.env().scale);
         let logical_width = w / t.scale;
-        let mut plan = ToolbarLayout::compute(logical_width, s.art());
+        let plan = ToolbarLayout::compute(logical_width, s.art());
         let tools_height = if plan.wrapped {
             2. * t.row + 4. * t.gap
         } else {
@@ -1083,7 +1056,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         // Model version covers foreground edits, theme previews, language,
         // scale and shortcut settings. Snapshot deliveries bypass that version.
         // Tooltip text reads live ticks separately from the memoized controls.
-        plan.rates &= s.performance.is_none() && s.m.settings.show_telemetry && v.clock_running();
         let footer_version = (
             common,
             logical_width.to_bits(),
@@ -1092,13 +1064,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             status_version(v),
             s.performance.is_some(),
             plan.zoom.then_some(s.view.camera.zoom.to_bits()),
-            plan.rates.then(|| {
-                (
-                    v.tick_hz,
-                    v.actual_tick_hz.to_bits(),
-                    plan.fps.then_some(v.frames_per_second.map(f64::to_bits)),
-                )
-            }),
         );
         let mut root = col()
             .key("workbench")

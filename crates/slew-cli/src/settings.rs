@@ -65,7 +65,7 @@ pub fn catalog() -> Value {
                 "editor.default_font_family" => {
                     json!({"type":"string","minLength":1,"x-maxUtf8Bytes":256,"presets":["dialog","monospace","serif"]})
                 }
-                "files.file_dialog" => choices(json!(["built-in", "system"])),
+                "files.file_dialog" => choices(json!(["system", "built-in"])),
                 "libraries.directories" => json!({
                     "type":"array","maxItems":Libraries::MAX_DIRECTORIES,"uniqueItems":true,
                     "items":{"type":"string","minLength":1,"x-maxUtf8Bytes":Libraries::MAX_PATH_BYTES}

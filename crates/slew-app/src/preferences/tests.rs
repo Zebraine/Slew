@@ -203,7 +203,7 @@ fn all_fields_restart_reset_and_atomic_conflict_protection() {
     let alternative = Settings {
         shortcuts,
         files: slew_editor::FileSettings {
-            file_dialog: slew_editor::FileDialogMode::System,
+            file_dialog: slew_editor::FileDialogMode::BuiltIn,
             autosave: false,
             autosave_minutes: 30,
             backup_before_save: true,
@@ -232,7 +232,6 @@ fn all_fields_restart_reset_and_atomic_conflict_protection() {
         dark_artwork_contrast: false,
         ui_scale: UiScale::P125,
         reduce_motion: true,
-        show_telemetry: false,
         max_frame_rate: slew_editor::MaxFrameRate::Vsync,
         signal_palette: slew_editor::SignalPalette::ColorblindSafe,
         show_wire_values: false,
@@ -466,7 +465,7 @@ fn supported_preferences_round_trip_with_current_defaults() {
         );
         assert_eq!(
             encoded["files"],
-            serde_json::json!({"file_dialog":"built-in","autosave":true,"autosave_minutes":5,"backup_before_save":false})
+            serde_json::json!({"file_dialog":"system","autosave":true,"autosave_minutes":5,"backup_before_save":false})
         );
         assert_eq!(encoded["appearance"]["signal_palette"], "default");
         assert_eq!(encoded["appearance"]["show_wire_values"], true);
@@ -571,7 +570,7 @@ fn individual_file_preferences_default_independently() {
         assert_eq!(
             config.settings.files,
             slew_editor::FileSettings {
-                file_dialog: slew_editor::FileDialogMode::BuiltIn,
+                file_dialog: slew_editor::FileDialogMode::System,
                 autosave: enabled,
                 autosave_minutes: minutes,
                 backup_before_save: false,
@@ -1412,16 +1411,22 @@ fn legacy_font_presets_and_v20_named_family_round_trip() {
         let v19 = serde_json::json!({"version":19,"editor":{"default_font_family":code}});
         let mut settings = schema::decode_settings(v19.to_string().as_bytes()).unwrap();
         assert_eq!(settings.default_font_family, preset);
-        assert_eq!(settings.files.file_dialog, FileDialogMode::BuiltIn);
+        assert_eq!(settings.files.file_dialog, FileDialogMode::System);
         settings.default_font_family = FontPreset::Named("DejaVu Serif".into());
-        settings.files.file_dialog = FileDialogMode::System;
+        settings.files.file_dialog = FileDialogMode::BuiltIn;
         let bytes = schema::encode_settings(&settings);
         let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(saved["version"], slew_editor::CONFIG_VERSION);
         assert_eq!(saved["editor"]["default_font_family"], "DejaVu Serif");
-        assert_eq!(saved["files"]["file_dialog"], "system");
+        assert_eq!(saved["files"]["file_dialog"], "built-in");
         assert_eq!(schema::decode_settings(&bytes).unwrap(), settings);
     }
+    let legacy_telemetry = serde_json::json!({"version":24,"appearance":{"show_telemetry":false,"reduce_motion":true}});
+    let decoded = schema::decode_settings(legacy_telemetry.to_string().as_bytes()).unwrap();
+    assert!(decoded.reduce_motion);
+    let resaved: serde_json::Value =
+        serde_json::from_slice(&schema::encode_settings(&decoded)).unwrap();
+    assert!(resaved["appearance"].get("show_telemetry").is_none());
     for invalid in ["".into(), "a\nb".into(), "a".repeat(257)] {
         let file = serde_json::json!({"version":20,"editor":{"default_font_family":invalid}});
         assert!(schema::decode_settings(file.to_string().as_bytes()).is_err());
