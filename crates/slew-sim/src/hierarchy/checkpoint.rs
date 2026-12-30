@@ -350,6 +350,7 @@ impl ProjectSimulator {
         self.cached_roots.clear();
         self.ticks = snapshot.ticks;
         self.state_mutated = false;
+        self.plugin_history_mutated = false;
         self.enabled = snapshot.enabled;
         self.limited = snapshot.limited;
         self.progress.clone_from(&snapshot.progress);

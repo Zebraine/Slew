@@ -176,7 +176,8 @@ impl ProjectSimulator {
                 needs_pass |= state.needs_pass;
                 if !instance.sim.plugin_states.is_empty() {
                     let plugins = instance.sim.commit_stable_plugins();
-                    self.state_mutated |= plugins.mutated;
+                    self.state_mutated |= plugins.active;
+                    self.plugin_history_mutated |= plugins.history_mutated;
                     needs_pass |= plugins.needs_pass;
                 }
             }

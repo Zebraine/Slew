@@ -68,6 +68,10 @@ impl Snapshot {
 pub(crate) const STORE_BYTES: usize = 256 * 1024;
 
 impl State {
+    pub(crate) fn state_bytes(&self) -> &[u8] {
+        &self.state
+    }
+
     pub(crate) fn buffer_bytes(&self) -> usize {
         self.state.capacity()
             + self.visual_inputs.as_ref().map_or(0, Vec::capacity) * size_of::<api::Signal>()

@@ -1,6 +1,9 @@
 use super::super::*;
+use super::support::{automatic, keep_running, sleep};
 use slew_core::{Component, Point, plugin::api};
 use slew_plugin::Plugin;
+use slew_sim::PluginAudioEvent;
+use std::{cell::RefCell, rc::Rc};
 
 fn module(fail: bool, output_code: &str, sample_code: &str) -> Plugin {
     module_with_exports(fail, output_code, sample_code, "")
@@ -108,17 +111,16 @@ fn compile(
     Plugin::load(&wasm).unwrap()
 }
 
-#[test]
-fn deferred_graphics_only_clock_input_keeps_the_worker_awake() {
+fn input_manifest() -> api::Manifest {
     use api::*;
-    let manifest = Manifest {
+    Manifest {
         abi: ABI_VERSION,
-        id: "test.indicator".into(),
+        id: "test.clocked".into(),
         version: "1".into(),
-        name: "Indicator".into(),
+        name: "Clocked input".into(),
         tools: vec![Tool {
-            id: "lamp".into(),
-            name: "Lamp".into(),
+            id: "test".into(),
+            name: "Test".into(),
             bounds: [[-10, -10], [10, 10]],
             ports: vec![Port {
                 id: "in".into(),
@@ -131,10 +133,27 @@ fn deferred_graphics_only_clock_input_keeps_the_worker_awake() {
             properties: vec![],
             actions: vec![],
         }],
-    };
+    }
+}
+
+fn clocked_context(plugin: Plugin) -> (Context, Id) {
+    let (mut context, id) = context(plugin);
+    let c = &mut Arc::make_mut(&mut context.project)
+        .main_circuit_mut()
+        .circuit;
+    c.add_component(slew_core::Component::new(
+        slew_core::Kind::Clock,
+        c.component(id).unwrap().ports()[0],
+    ));
+    (context, id)
+}
+
+#[test]
+fn deferred_graphics_only_clock_input_keeps_the_worker_awake() {
+    use api::*;
     let signals = vec![slew_sim::Value::known(1, 0).into()];
     let request = Request::StableOutputs(StableEvaluation {
-        tool: "lamp".into(),
+        tool: "test".into(),
         properties: Default::default(),
         inputs: signals.clone(),
         state: vec![],
@@ -165,7 +184,7 @@ fn deferred_graphics_only_clock_input_keeps_the_worker_awake() {
     );
     let plugin = compile(
         [
-            Response::Manifest(manifest),
+            Response::Manifest(input_manifest()),
             Response::StableContract(StableContract {
                 outputs: vec![],
                 graphics_inputs: vec![0],
@@ -184,22 +203,8 @@ fn deferred_graphics_only_clock_input_keeps_the_worker_awake() {
         "",
         "",
     );
-    let (mut context, id) = context(plugin);
-    let c = &mut Arc::make_mut(&mut context.project)
-        .main_circuit_mut()
-        .circuit;
-    c.add_component(slew_core::Component::new(
-        slew_core::Kind::Clock,
-        c.component(id).unwrap().ports()[0],
-    ));
-    let mut engine = Engine::default();
-    engine.command(Command::Configure(context));
-    super::support::finish(&mut engine);
-    engine.command(Command::Action(
-        1,
-        SimulationAction::SetTickRate(TickHz::UNLIMITED),
-    ));
-    engine.command(Command::Action(1, SimulationAction::ToggleTicks));
+    let (context, id) = clocked_context(plugin);
+    let mut engine = automatic(context);
     for tick in 1..=16 {
         assert_eq!(
             engine.advance_until(Some(Instant::now())),
@@ -212,6 +217,252 @@ fn deferred_graphics_only_clock_input_keeps_the_worker_awake() {
         };
         assert_eq!(text, &(tick % 2).to_string());
     }
+}
+
+// One decimal state digit holds the last clock level in bit 0 and a small
+// counter above it. A repeated sample at the same level is a fixed point.
+fn history_context(on_edge: impl Fn(u8, bool) -> u8, exports: &str) -> Context {
+    use api::*;
+    let signals = vec![slew_sim::Value::known(1, 0).into()];
+    let request = Request::StableTransition(StableEvaluation {
+        tool: "test".into(),
+        properties: Default::default(),
+        inputs: signals.clone(),
+        state: vec![0],
+    });
+    let transition = Response::StableTransition(StateTransition {
+        state: vec![0],
+        outputs_changed: false,
+        fixed_point: true,
+    });
+    let request = serde_json::to_string(&request).unwrap();
+    let clock = request.find(r#""value":0"#).unwrap() + 8;
+    let state = request.find("[0]").unwrap() + 1;
+    let dest = response_offset(4)
+        + serde_json::to_string(&transition)
+            .unwrap()
+            .find("[0]")
+            .unwrap()
+        + 1;
+    let mut table = String::new();
+    for old in 0..10 {
+        for level in [0, 1] {
+            let next = if old & 1 == level {
+                old
+            } else {
+                on_edge(old >> 1, level == 1) * 2 + level
+            };
+            table.push(char::from_digit(u32::from(next), 10).unwrap());
+        }
+    }
+    // Index the table by (old state, clock), decoding both ASCII digits.
+    let sample = format!(
+        "i32.const {dest}
+         i32.const {state} i32.load8_u i32.const 48 i32.sub i32.const 2 i32.mul
+         i32.const {clock} i32.load8_u i32.const 48 i32.sub i32.add
+         i32.load8_u offset=112000 i32.store8"
+    );
+    let plugin = compile(
+        [
+            Response::Manifest(input_manifest()),
+            Response::StableContract(StableContract {
+                outputs: vec![],
+                graphics_inputs: vec![],
+                state_inputs: Some(vec![0]),
+                no_graphics: false,
+            }),
+            Response::Update(Update {
+                outputs: signals.clone(),
+                state: vec![0],
+                graphics: vec![],
+            }),
+            Response::StableOutputs(StableOutputs {
+                outputs: signals,
+                graphics: vec![],
+            }),
+            transition,
+        ],
+        "",
+        &sample,
+        &format!(r#"(data (i32.const 112000) "{table}") {exports}"#),
+    );
+    clocked_context(plugin).0
+}
+
+#[test]
+fn periodic_plugin_history_sleeps_on_the_first_return_to_the_joint_phase() {
+    for period in [2, 6] {
+        let mut context = history_context(|_, _| 0, "");
+        if period == 6 {
+            let mut slow = Component::new(slew_core::Kind::Clock, Point::new(200, 100));
+            slow.sequential.low_ticks = 2;
+            Arc::make_mut(&mut context.project)
+                .main_circuit_mut()
+                .circuit
+                .add_component(slow);
+        }
+        let mut engine = automatic(context);
+        assert_eq!(engine.sim.quiescence_period(), Some(period));
+        keep_running(&mut engine, 1);
+        assert!(!engine.quiescence.saw_plugin_history_mutation);
+        let first = engine.sim.capture_plugin_states(1).unwrap();
+        keep_running(&mut engine, 1);
+        assert!(!engine.sim.plugin_states_match(&first));
+        assert!(engine.quiescence.saw_plugin_history_mutation);
+        assert_eq!(sleep(&mut engine), period + 1);
+        assert!(engine.sim.plugin_states_match(&first));
+    }
+}
+
+#[test]
+fn hidden_counter_and_rising_edge_divider_cannot_sleep_after_one_clock_period() {
+    for context in [
+        history_context(|count, _| (count + 1) % 5, ""),
+        history_context(|bit, rising| (bit + u8::from(rising)) % 2, ""),
+    ] {
+        let mut engine = automatic(context);
+        let fingerprint = engine.sim.visible_output_fingerprint();
+        keep_running(&mut engine, 1);
+        for _ in 0..8 {
+            let first = engine.sim.capture_plugin_states(1).unwrap();
+            keep_running(&mut engine, 2);
+            assert_eq!(engine.sim.visible_output_fingerprint(), fingerprint);
+            assert!(!engine.sim.plugin_states_match(&first));
+            assert_eq!(engine.quiescence.quiet_ticks, 1);
+            assert!(!engine.quiescence.saw_plugin_history_mutation);
+        }
+    }
+}
+
+#[test]
+fn drifting_plugin_can_sleep_once_its_counter_saturates() {
+    let mut engine = automatic(history_context(|count, _| (count + 1).min(3), ""));
+    // The first comparison fails at tick 3, which starts the next period.
+    assert_eq!(sleep(&mut engine), 5);
+}
+
+#[test]
+fn history_drift_is_remembered_when_the_last_tick_has_no_edge() {
+    let mut context = history_context(|count, _| (count + 1) % 5, "");
+    let circuit = &mut Arc::make_mut(&mut context.project)
+        .main_circuit_mut()
+        .circuit;
+    let clock = circuit
+        .components
+        .iter_mut()
+        .find(|c| c.kind == slew_core::Kind::Clock)
+        .unwrap();
+    clock.sequential.low_ticks = 2;
+    let mut engine = automatic(context);
+    // The clock stays low at ticks 1 and 4, with edges at ticks 2 and 3.
+    keep_running(&mut engine, 3);
+    assert!(engine.quiescence.saw_plugin_history_mutation);
+    let before = engine.sim.capture_plugin_states(1).unwrap();
+    // Unlimited may batch a drive-free tick with the following edge.
+    assert!(engine.sim.tick());
+    assert_eq!(engine.sim.pending_count(), 0);
+    assert!(!engine.quiescence.observe_settled_tick(&mut engine.sim));
+    assert!(engine.sim.plugin_states_match(&before));
+    assert_eq!(engine.quiescence.quiet_ticks, 1);
+}
+
+#[test]
+fn missing_snapshot_only_prevents_sleep_when_history_changes_after_the_baseline() {
+    let mut periodic = automatic(history_context(|_, _| 0, ""));
+    let (mut constant, _) = context(module(false, "", ""));
+    Arc::make_mut(&mut constant.project)
+        .main_circuit_mut()
+        .circuit
+        .add_component(Component::new(slew_core::Kind::Clock, Point::new(200, 100)));
+    let mut constant = automatic(constant);
+    for engine in [&mut periodic, &mut constant] {
+        keep_running(engine, 1);
+        // Exercise the cap with a one-byte guest and a zero-byte budget.
+        engine.quiescence.plugin_baseline = engine.sim.capture_plugin_states(0);
+        assert!(engine.quiescence.plugin_baseline.is_none());
+    }
+    assert_eq!(sleep(&mut constant), 3);
+    keep_running(&mut periodic, 2);
+    assert_eq!(periodic.quiescence.quiet_ticks, 1);
+    assert!(periodic.quiescence.plugin_baseline.is_some());
+    assert_eq!(sleep(&mut periodic), 5);
+}
+
+#[derive(Clone, Default)]
+struct Recorder(Rc<RefCell<Vec<Option<PluginAudioEvent>>>>);
+
+impl AudioSink for Recorder {
+    fn push(&mut self, event: PluginAudioEvent) {
+        self.0.borrow_mut().push(Some(event));
+    }
+    fn clear(&mut self) {
+        self.0.borrow_mut().push(None);
+    }
+}
+
+fn audio_exports(commands: Vec<api::audio::Command>, prepare: &str) -> String {
+    use api::audio;
+    let mut bytes = vec![];
+    audio::write_output(
+        &mut bytes,
+        &audio::Output::Events {
+            latest_seq: commands.last().unwrap().seq,
+            commands,
+        },
+    )
+    .unwrap();
+    let encoded: String = bytes.iter().map(|b| format!("\\{b:02x}")).collect();
+    format!(
+        r#"
+        (data (i32.const 110000) "LSA1")
+        (data (i32.const 111000) "{encoded}")
+        (func (export "slew_audio_version") (result i32) i32.const 1)
+        (func (export "slew_audio_config") (param i32) (result i32) i32.const 0)
+        (func $silent (result i64) i64.const {})
+        (func (export "slew_audio_call") (param $n i32) (result i64)
+            {prepare} i64.const {})"#,
+        (24u64 << 32) | 110000,
+        ((bytes.len() as u64) << 32) | 111000
+    )
+}
+
+#[test]
+fn audio_commands_from_otherwise_silent_commits_prevent_quiescence() {
+    use api::audio::{self, CommandKind};
+    // Publish one Stop per edge. The counter in the opaque state supplies
+    // both the LSA1 latest sequence and the command sequence.
+    let exports = audio_exports(
+        vec![audio::Command {
+            seq: 1,
+            kind: CommandKind::Stop,
+        }],
+        "(local $seq i32)
+         i32.const 12 i32.load8_u i32.const 1 i32.shr_u local.tee $seq
+         i32.const 4 i32.load8_u i32.le_u if call $silent return end
+         i32.const 111008 local.get $seq i32.store8
+         i32.const 111024 local.get $seq i32.store8",
+    );
+    let mut engine = automatic(history_context(|count, _| (count + 1).min(4), &exports));
+    let sink = Recorder::default();
+    engine.audio = Box::new(sink.clone());
+    for seq in 1..=4 {
+        keep_running(&mut engine, 1);
+        let events = sink.0.take();
+        let [Some(event)] = events.as_slice() else {
+            panic!("expected one audio command")
+        };
+        assert_eq!(
+            event.command,
+            audio::Command {
+                seq,
+                kind: CommandKind::Stop
+            }
+        );
+        assert_eq!(engine.quiescence.quiet_ticks, 0);
+        assert!(engine.quiescence.plugin_baseline.is_none());
+    }
+    assert_eq!(sleep(&mut engine), 7);
+    assert!(sink.0.take().is_empty());
 }
 
 // Echo the Unix seconds from the action into a text shape, so the test
@@ -413,19 +664,6 @@ fn context(plugin: Plugin) -> (Context, Id) {
 #[test]
 fn committed_audio_is_forwarded_in_order_and_lifecycle_changes_silence_it() {
     use api::audio::{self, CommandKind, Waveform};
-    use slew_sim::PluginAudioEvent;
-    use std::{cell::RefCell, rc::Rc};
-
-    #[derive(Clone, Default)]
-    struct Recorder(Rc<RefCell<Vec<Option<PluginAudioEvent>>>>);
-    impl AudioSink for Recorder {
-        fn push(&mut self, event: PluginAudioEvent) {
-            self.0.borrow_mut().push(Some(event));
-        }
-        fn clear(&mut self) {
-            self.0.borrow_mut().push(None);
-        }
-    }
 
     let commands = vec![
         audio::Command {
@@ -441,28 +679,10 @@ fn committed_audio_is_forwarded_in_order_and_lifecycle_changes_silence_it() {
             kind: CommandKind::Stop,
         },
     ];
-    let mut bytes = vec![];
-    audio::write_output(
-        &mut bytes,
-        &audio::Output::Events {
-            latest_seq: 2,
-            commands: commands.clone(),
-        },
-    )
-    .unwrap();
-    let encoded: String = bytes.iter().map(|b| format!("\\{b:02x}")).collect();
     // Empty reset state has no audio. The first Stable transition commits both commands.
-    let exports = format!(
-        r#"
-        (data (i32.const 110000) "LSA1")
-        (data (i32.const 111000) "{encoded}")
-        (func (export "slew_audio_version") (result i32) i32.const 1)
-        (func (export "slew_audio_config") (param i32) (result i32) i32.const 0)
-        (func (export "slew_audio_call") (param $n i32) (result i64)
-            local.get $n i32.const 12 i32.eq
-            if (result i64) i64.const {} else i64.const {} end)"#,
-        (24u64 << 32) | 110000,
-        ((bytes.len() as u64) << 32) | 111000
+    let exports = audio_exports(
+        commands.clone(),
+        "local.get $n i32.const 12 i32.eq if call $silent return end",
     );
     let (context, component) = context(module_with_exports(false, "", "", &exports));
     let sink = Recorder::default();

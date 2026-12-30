@@ -5,6 +5,7 @@ pub mod explain;
 pub use checkpoint::{ProjectCheckpoint, Savepoint};
 mod control;
 mod quiescence;
+pub use quiescence::PluginStateSnapshot;
 mod schedule;
 mod selection;
 pub use selection::SignalSelection;
@@ -70,6 +71,7 @@ pub struct ProjectSimulator {
     views: views::Views,
     stable_active: bool,
     state_mutated: bool,
+    plugin_history_mutated: bool,
 }
 impl Default for ProjectSimulator {
     fn default() -> Self {
@@ -93,6 +95,7 @@ impl Default for ProjectSimulator {
             views: views::Views::default(),
             stable_active: false,
             state_mutated: false,
+            plugin_history_mutated: false,
         }
     }
 }
@@ -332,6 +335,7 @@ impl ProjectSimulator {
             return false;
         }
         self.state_mutated = false;
+        self.plugin_history_mutated = false;
         self.audio_events.clear();
         self.clear_signal_changes();
         self.materialize_views();
@@ -521,6 +525,7 @@ impl ProjectSimulator {
     }
     pub fn reset(&mut self) {
         self.state_mutated = false;
+        self.plugin_history_mutated = false;
         self.views = views::Views::default();
         self.links = links::Cache::default();
         self.stable_active = false;

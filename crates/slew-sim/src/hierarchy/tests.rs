@@ -512,15 +512,73 @@ fn quiescence_ignores_child_clock_bridges_but_observes_inlined_probes() {
         sim.synchronize(&p, p.main);
         assert_eq!(sim.settle().unwrap().inlined_instances, 1);
         let before = sim.visible_output_fingerprint();
+        let empty = sim.capture_plugin_states(0).unwrap();
         assert_eq!(sim.views.cached().count(), usize::from(probe));
         let read = |s: &ProjectSimulator| s.view(&[instance]).unwrap().port_value(output, 0);
         let old = read(&sim);
         assert!(sim.tick());
         sim.settle().unwrap();
         assert!(!sim.take_state_mutated());
+        assert!(!sim.take_plugin_history_mutated());
+        assert!(sim.plugin_states_match(&empty));
         assert_eq!(sim.visible_output_fingerprint() != before, probe);
         assert_ne!(old, read(&sim));
     }
+}
+
+#[test]
+fn quiescence_counts_empty_plugin_states_by_path_and_component_id() {
+    use slew_core::plugin::api;
+    // An unavailable tool has no state bytes, but its identity still matters.
+    let tool = Component::from_plugin(
+        api::Component {
+            plugin: "missing".into(),
+            version: "1".into(),
+            tool: api::Tool {
+                id: "test".into(),
+                name: "Test".into(),
+                bounds: [[0, 0], [10, 10]],
+                ports: vec![],
+                properties: vec![],
+                graphics: vec![],
+                actions: vec![],
+            },
+            properties: Default::default(),
+        },
+        Point::ZERO,
+    );
+    let mut project = Project::default();
+    let child = project.add("child".into()).unwrap();
+    let mut sim = ProjectSimulator::default();
+    sim.synchronize(&project, project.main);
+    let empty = sim.capture_plugin_states(0).unwrap();
+    let id = project
+        .circuit_mut(child)
+        .unwrap()
+        .circuit
+        .add_component(tool.clone());
+    let part = project.instance(child, Point::ZERO).unwrap();
+    project.main_circuit_mut().circuit.add_component(part);
+    sim.synchronize(&project, project.main);
+    let nested = sim.capture_plugin_states(0).unwrap();
+    assert!(!sim.plugin_states_match(&empty));
+    assert!(sim.plugin_states_match(&nested));
+    sim.synchronize(&project, child);
+    assert!(!sim.plugin_states_match(&nested));
+    let root = sim.capture_plugin_states(0).unwrap();
+    let circuit = &mut project.circuit_mut(child).unwrap().circuit;
+    circuit.remove(&[id].into());
+    let replacement = circuit.add_component(tool);
+    sim.synchronize(&project, child);
+    assert!(!sim.plugin_states_match(&root));
+    project
+        .circuit_mut(child)
+        .unwrap()
+        .circuit
+        .remove(&[replacement].into());
+    sim.synchronize(&project, child);
+    assert!(!sim.plugin_states_match(&root));
+    assert!(sim.plugin_states_match(&empty));
 }
 
 #[test]

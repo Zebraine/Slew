@@ -3,7 +3,7 @@
 mod tests;
 use super::*;
 use crate::combinational::Port;
-use crate::stable::{Failure, StateChanges};
+use crate::stable::Failure;
 use slew_plugin::StableInstance;
 #[cfg(feature = "plugin-metrics")]
 use slew_plugin::metrics;
@@ -22,6 +22,14 @@ pub(crate) struct Plan {
     sample_inputs: Inputs,
     next_state: Option<(api::StateTransition, audio::AudioBatch)>,
 }
+
+#[derive(Default)]
+pub(crate) struct PluginChanges {
+    pub active: bool,
+    pub history_mutated: bool,
+    pub needs_pass: bool,
+}
+
 impl Descriptor {
     pub fn compile(
         sim: &Simulator,
@@ -439,14 +447,20 @@ impl Simulator {
             }
         }
     }
-    pub(crate) fn commit_stable_plugins(&mut self) -> StateChanges {
+    pub(crate) fn commit_stable_plugins(&mut self) -> PluginChanges {
         #[cfg(feature = "plugin-metrics")]
         let _span = metrics::timer("commit_schedule");
         let plan = self.stable_plan.as_mut().unwrap().as_mut().unwrap();
-        let mut changes = StateChanges::default();
+        let mut changes = PluginChanges::default();
         for (&id, phase) in &mut plan.plugins {
             if let Some((next, audio)) = phase.next_state.take() {
-                changes.mutated = true;
+                // Only silent, output-preserving fixed points can be periodic
+                // history. Audio prevents sleep but needs no extra Stable pass.
+                let needs_pass = next.outputs_changed || !next.fixed_point;
+                let active = needs_pass || audio.is_some();
+                changes.active |= active;
+                changes.history_mutated |= !active;
+                changes.needs_pass |= needs_pass;
                 #[cfg(feature = "plugin-metrics")]
                 metrics::count("state_commits");
                 let state = self.plugin_states.get_mut(&id).unwrap();
@@ -459,8 +473,6 @@ impl Simulator {
                 if !next.fixed_point {
                     phase.sample_inputs.valid = false;
                 }
-                // A history-only fixed point needs no additional pass.
-                changes.needs_pass |= next.outputs_changed || !next.fixed_point;
             }
         }
         changes

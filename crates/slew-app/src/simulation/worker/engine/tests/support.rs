@@ -99,3 +99,48 @@ pub(super) fn finish(engine: &mut Engine) {
     assert_eq!(engine.sim.pending_count(), 0);
     assert!(engine.sim.enabled());
 }
+
+pub(super) fn automatic(context: Context) -> Engine {
+    let mut engine = Engine::default();
+    engine.command(Command::Configure(context));
+    finish(&mut engine);
+    engine.command(Command::Action(
+        1,
+        SimulationAction::SetTickRate(TickHz::UNLIMITED),
+    ));
+    engine.command(Command::Action(1, SimulationAction::ToggleTicks));
+    engine
+}
+
+pub(super) fn sleep(engine: &mut Engine) -> u64 {
+    let start = engine.sim.ticks();
+    for _ in 0..1024 {
+        if engine.advance().is_none() || engine.sim.ticks() > start + 4096 {
+            break;
+        }
+    }
+    let ticks = engine.sim.ticks();
+    assert!(
+        engine.quiescence.is_sleeping(),
+        "still active at {ticks} ticks"
+    );
+    let snapshot = engine.snapshot().unwrap();
+    assert!(snapshot.view.enabled && snapshot.view.automatic_ticks);
+    assert_eq!(snapshot.view.pending, 0);
+    assert_eq!(snapshot.view.ticks, ticks);
+    assert_eq!(engine.advance(), None);
+    assert!(!engine.wanted());
+    assert_eq!(engine.sim.ticks(), ticks);
+    ticks
+}
+
+pub(super) fn keep_running(engine: &mut Engine, ticks: u64) {
+    let target = engine.sim.ticks() + ticks;
+    while engine.sim.ticks() < target || engine.sim.pending_count() != 0 {
+        assert_eq!(
+            engine.advance_until(Some(Instant::now())),
+            Some(Duration::ZERO)
+        );
+        assert!(!engine.quiescence.is_sleeping());
+    }
+}

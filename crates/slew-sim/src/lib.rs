@@ -16,7 +16,8 @@ pub mod stable;
 mod tests;
 mod work;
 pub use hierarchy::{
-    CompiledTemplate, ProjectCheckpoint, ProjectSimulator, Savepoint, SignalSelection, explain,
+    CompiledTemplate, PluginStateSnapshot, ProjectCheckpoint, ProjectSimulator, Savepoint,
+    SignalSelection, explain,
 };
 mod arithmetic;
 mod bus;

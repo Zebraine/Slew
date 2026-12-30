@@ -9,12 +9,16 @@ use crate::{
     },
 };
 use slew_editor::simulation::BreakpointNotice;
-use slew_sim::ProjectSimulator;
+use slew_sim::{PluginStateSnapshot, ProjectSimulator};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+const MAX_PLUGIN_STATE_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Default)]
 struct Quiescence {
     baseline: Option<u64>,
+    plugin_baseline: Option<PluginStateSnapshot>,
+    saw_plugin_history_mutation: bool,
     quiet_ticks: u64,
     sleeping: bool,
     tick_in_flight: bool,
@@ -31,6 +35,7 @@ impl Quiescence {
 
     fn observe_settled_tick(&mut self, sim: &mut ProjectSimulator) -> bool {
         self.tick_in_flight = false;
+        let history_mutated = sim.take_plugin_history_mutated();
         if sim.take_state_mutated() || !sim.enabled() || sim.limited() || sim.error().is_some() {
             self.wake();
             return false;
@@ -42,13 +47,28 @@ impl Quiescence {
         let fingerprint = sim.visible_output_fingerprint();
         if self.baseline == Some(fingerprint) {
             self.quiet_ticks += 1;
-        } else {
-            self.baseline = Some(fingerprint);
-            self.quiet_ticks = 1;
+            self.saw_plugin_history_mutation |= history_mutated;
+            // Include the return to the baseline phase, not just its first sample.
+            if self.quiet_ticks <= period {
+                return false;
+            }
+            if !self.saw_plugin_history_mutation
+                || self
+                    .plugin_baseline
+                    .as_ref()
+                    .is_some_and(|snapshot| sim.plugin_states_match(snapshot))
+            {
+                self.sleeping = true;
+                return true;
+            }
         }
-        // Include the return to the baseline phase, not just its first sample.
-        self.sleeping = self.quiet_ticks > period;
-        self.sleeping
+        // Start a fresh period after visible changes, drift or an unavailable
+        // snapshot. The current tick's history is already in this baseline.
+        self.baseline = Some(fingerprint);
+        self.quiet_ticks = 1;
+        self.saw_plugin_history_mutation = false;
+        self.plugin_baseline = sim.capture_plugin_states(MAX_PLUGIN_STATE_SNAPSHOT_BYTES);
+        false
     }
 }
 

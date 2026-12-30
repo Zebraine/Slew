@@ -1,5 +1,5 @@
 use super::super::*;
-use super::support::{example_context, finish};
+use super::support::{automatic, example_context, finish, keep_running, sleep};
 use slew_core::{Component, Gate, Kind, Point};
 use slew_editor::SimulationAction::*;
 
@@ -17,48 +17,6 @@ fn context(project: Project) -> Context {
 
 fn action(engine: &mut Engine, action: SimulationAction) {
     engine.command(Command::Action(1, action));
-}
-
-fn automatic(context: Context) -> Engine {
-    let mut engine = Engine::default();
-    engine.command(Command::Configure(context));
-    finish(&mut engine);
-    action(&mut engine, SetTickRate(TickHz::UNLIMITED));
-    action(&mut engine, ToggleTicks);
-    engine
-}
-
-fn sleep(engine: &mut Engine) -> u64 {
-    let start = engine.sim.ticks();
-    for _ in 0..1024 {
-        if engine.advance().is_none() || engine.sim.ticks() > start + 4096 {
-            break;
-        }
-    }
-    let ticks = engine.sim.ticks();
-    assert!(
-        engine.quiescence.is_sleeping(),
-        "still active at {ticks} ticks"
-    );
-    let snapshot = engine.snapshot().unwrap();
-    assert!(snapshot.view.enabled && snapshot.view.automatic_ticks);
-    assert_eq!(snapshot.view.pending, 0);
-    assert_eq!(snapshot.view.ticks, ticks);
-    assert_eq!(engine.advance(), None);
-    assert!(!engine.wanted());
-    assert_eq!(engine.sim.ticks(), ticks);
-    ticks
-}
-
-fn keep_running(engine: &mut Engine, ticks: u64) {
-    let target = engine.sim.ticks() + ticks;
-    while engine.sim.ticks() < target || engine.sim.pending_count() != 0 {
-        assert_eq!(
-            engine.advance_until(Some(Instant::now())),
-            Some(Duration::ZERO)
-        );
-        assert!(!engine.quiescence.is_sleeping());
-    }
 }
 
 #[test]
@@ -207,6 +165,7 @@ fn active_pulses_and_persistent_pixels_delay_sleep_until_they_expire() {
         // Tick 9 releases the pulse. The last pixel fades at tick 14.
         assert_eq!(sleep(&mut e), start + 15);
         assert_eq!(e.sim.quiescence_period(), Some(1));
+        assert_eq!(e.quiescence.quiet_ticks, 2);
         assert_eq!(
             e.sim.view(&[]).unwrap().matrix_cells(display),
             Some(vec![slew_sim::Bit::Zero])
@@ -287,7 +246,7 @@ fn stimuli_and_controls_wake_but_rate_and_language_changes_do_not() {
 }
 
 #[test]
-fn single_cycle_halt_sleeps_only_when_clock_history_also_stops() {
+fn single_cycle_halt_sleeps_with_both_stock_and_run_gated_clocks() {
     let mut board = example_context("single-cycle.lrs");
     let circuit = &board.project.main_circuit().circuit;
     let pin = |name| {
@@ -305,17 +264,28 @@ fn single_cycle_halt_sleeps_only_when_clock_history_also_stops() {
         assert_eq!(sim.port_value(ir, 0).unwrap().number(), Some(0x73));
         assert!(engine.sim.plugin_failures().is_empty());
     };
-    // On the stock board ECALL holds the PC, but the register file still
-    // commits history on every raw clock edge.
+    // ECALL holds the PC while the stock board still records clock edges.
     let mut stock = automatic(board.clone());
-    keep_running(&mut stock, 3200);
+    let ticks = sleep(&mut stock);
     halted(&stock);
-    let fingerprint = stock.sim.visible_output_fingerprint();
-    for _ in 0..4 {
-        keep_running(&mut stock, 1);
-        assert_eq!(stock.sim.visible_output_fingerprint(), fingerprint);
-        assert_eq!(stock.quiescence.quiet_ticks, 0);
-    }
+    assert!(stock.quiescence.saw_plugin_history_mutation);
+    action(&mut stock, Reset);
+    assert_eq!(stock.sim.ticks(), 0);
+    assert!(stock.quiescence.plugin_baseline.is_none());
+    assert!(!stock.quiescence.saw_plugin_history_mutation);
+    keep_running(&mut stock, 8);
+    assert_ne!(
+        stock
+            .sim
+            .view(&[])
+            .unwrap()
+            .port_value(pc, 0)
+            .unwrap()
+            .number(),
+        Some(0x2dc)
+    );
+    assert_eq!(sleep(&mut stock), ticks);
+    halted(&stock);
 
     // Gate CLK by the board's Run signal in memory, leaving its program,
     // library snapshots, plugins and the example on disk unchanged.
@@ -335,4 +305,5 @@ fn single_cycle_halt_sleeps_only_when_clock_history_also_stops() {
     let mut gated = automatic(board);
     sleep(&mut gated);
     halted(&gated);
+    assert!(!gated.quiescence.saw_plugin_history_mutation);
 }

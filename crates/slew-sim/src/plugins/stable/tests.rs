@@ -520,6 +520,8 @@ fn check_failed_sample(accelerated: bool) {
     sim.set_input(clock, 1);
     let error = sim.settle().unwrap_err();
     assert_eq!(error.path, vec![bad]);
+    assert!(!sim.take_state_mutated());
+    assert!(!sim.take_plugin_history_mutated());
     assert!(sim.drain_audio().is_empty());
     let first = sim.view(&[good]).unwrap();
     assert_eq!(first.dense.is_some(), accelerated);
@@ -640,7 +642,7 @@ fn only_explicit_transition_promises_skip_output_and_sample_rechecks() {
 
 #[test]
 fn cooperative_batches_keep_state_only_work_pending_and_bound_convergence() {
-    for mode in ["conservative", "oscillate"] {
+    for mode in ["conservative", "output", "oscillate"] {
         let mut p = Project::default();
         let mut registry = Registry::default();
         library(
@@ -659,6 +661,8 @@ fn cooperative_batches_keep_state_only_work_pending_and_bound_convergence() {
         assert_eq!(before, (sim.steps(), sim.pending_count()));
         // Reset already supplied the outputs: sampling changes state without a new drive.
         sim.step_batch().unwrap();
+        assert!(sim.take_state_mutated());
+        assert!(!sim.take_plugin_history_mutated());
         assert_eq!(sim.view(&[]).unwrap().pending_count(), 0);
         assert!(sim.pending_count() > 0);
         assert!(!sim.tick());
@@ -901,6 +905,49 @@ fn headless_skips_audio_even_on_reset_and_history_only_commit() {
 }
 
 #[test]
+fn silent_history_is_bounded_across_instances_and_cleared_on_lifecycle_changes() {
+    let mut project = Project::default();
+    let mut registry = Registry::default();
+    let (def, _, _, _) = child(
+        &mut project,
+        &mut registry,
+        module("history", contract(false, true), ""),
+    );
+    for x in [100, 600] {
+        let part = project.instance(def, Point::new(x, 100)).unwrap();
+        project.main_circuit_mut().circuit.add_component(part);
+    }
+    let mut sim = ProjectSimulator::default();
+    sim.set_plugins(registry);
+    sim.synchronize(&project, project.main);
+    let initial = sim.capture_plugin_states(0).unwrap();
+    sim.settle().unwrap();
+    assert!(!sim.take_state_mutated());
+    assert!(sim.take_plugin_history_mutated());
+    assert!(!sim.take_plugin_history_mutated());
+    assert!(!sim.plugin_states_match(&initial));
+    assert!(sim.capture_plugin_states(1).is_none());
+    let settled = sim.capture_plugin_states(2).unwrap();
+    assert!(sim.plugin_states_match(&settled));
+    let checkpoint = sim.checkpoint().unwrap();
+    sim.reset();
+    assert!(sim.plugin_states_match(&initial));
+    sim.settle().unwrap();
+    sim.restore(&checkpoint).unwrap();
+    assert!(!sim.take_plugin_history_mutated());
+    assert!(sim.plugin_states_match(&settled));
+    sim.reset();
+    sim.settle().unwrap();
+    sim.reset();
+    assert!(!sim.take_plugin_history_mutated());
+    sim.settle().unwrap();
+    sim.synchronize(&project, def);
+    assert!(!sim.take_plugin_history_mutated());
+    sim.settle().unwrap();
+    assert!(sim.capture_plugin_states(1).is_some());
+}
+
+#[test]
 fn history_only_audio_is_path_scoped_and_cleared_on_restore_and_root_switch() {
     let mut project = Project::default();
     let mut registry = Registry::default();
@@ -916,6 +963,7 @@ fn history_only_audio_is_path_scoped_and_cleared_on_restore_and_root_switch() {
     sim.synchronize(&project, project.main);
     sim.settle().unwrap();
     assert!(sim.take_state_mutated());
+    assert!(!sim.take_plugin_history_mutated());
     assert!(!sim.take_state_mutated());
     let events = sim.drain_audio();
     assert_eq!(events.len(), 1);
