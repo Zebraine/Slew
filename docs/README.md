@@ -12,7 +12,7 @@ Slew’s Rune desktop workbench and scriptable headless CLI share the same Rust 
 | [Headless CLI](cli.md) | Command groups, host options, Wasmtime cache, declarative tests and the stateful JSON protocol. |
 | [Python SDK](python-sdk.md) | Typed authoring with `slew`, LSP `.pyi` setup, script-owned routing/layout/partition policies and simulation verification. |
 | [Wasm plugins](plugins.md) | ABI 5 loading and Stable contracts, dependency resolution, resource/fuel limits, Lumen I/O peripherals and Wasmtime module caching. |
-| [Project formats](formats.md) | Native `.lrs` v1–v4 CBOR, [portable `.lrsb` bundles](formats.md#portable-bundles), `.circ` XML support, saving, recovery and conversion. |
+| [Project formats](formats.md) | Native `.lrs` v1–v4 CBOR, [portable `.lrsb` bundles](formats.md#portable-bundles), saving, recovery and project copies. |
 
 ## Architecture & Development
 

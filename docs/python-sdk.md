@@ -532,7 +532,7 @@ saved = project.save(guard=guard)
 copy = project.convert("copy.lrs", guard={"revision": saved["revision"]})
 ```
 
-An unbound project's first save or a conversion requires a new destination by default. To authorize replacing known bytes, include their digest as `destination_sha256` in that call's guard. The host rejects this field on a bound save, patch or plan. Conversion keeps the original session binding.
+Use `project.convert(output)` to write a separate binary `.lrs` copy. The host rebases dependency paths to the destination directory and rejects other extensions. A first save or copy requires a new destination by default. To authorize replacing known bytes, include their digest as `destination_sha256` in that call's guard. The host rejects this field on a bound save, patch or plan. Conversion keeps the original session binding.
 
 Leave empty `*.lock` siblings beside saved projects, conversions, renders and SDK exports. They give concurrent writers a stable file to lock during atomic publication. Removing one while a Unix writer has it open can split `flock` protection across two inodes. The file remains after the lock is released.
 

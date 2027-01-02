@@ -11,6 +11,8 @@ The [Rune](https://github.com/anomalyco/rune) desktop workbench (`slew`) renders
 3. Choose **Poke** (`P`) and press and hold the button. The LED lights up until you release it.
 4. Save with `Ctrl+S` (choose a name ending in `.lrs`). The title bar indicates unsaved changes.
 
+**File → Open…** accepts binary `.lrs` projects and portable `.lrsb` bundles. **Save As…** writes a new `.lrs` project and switches the working file. See [saving and recovery](formats.md#saving-recovery-and-conversion).
+
 To try a clock, open [`examples/counter.lrs`](../examples/counter.lrs) via **File → Open…** and run **Simulate → Tick once** (`Ctrl+T`) six times. The `Count` probe reads **3**.
 
 ## Controls and shortcuts

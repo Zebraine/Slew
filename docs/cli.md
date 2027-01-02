@@ -18,7 +18,7 @@ The ten command groups share the same [host options](#host-options).
 | `python` | Create a workspace, export the SDK and type stubs, or list methods and stub line numbers with [`python api-index`](python-sdk.md#start-with-a-working-circuit). |
 | `run` | Execute a trusted Python 3.10+ script with the matching SDK and a private local connection. Pass script arguments after `--`. |
 | `serve` | Retain unsaved projects, simulation state and checkpoints across newline-delimited JSON requests. |
-| `convert` | Write a separate native `.lrs` or supported `.circ` copy. XML export refuses to discard native devices, annotations, library metadata or visibility. |
+| `convert` | Copy a binary `.lrs` project to a separate `.lrs` path and rebase its dependencies. Use `--migrate-legacy` only for [v0 native JSON](formats.md#saving-recovery-and-conversion). |
 | `config` | List desktop settings, read preferences or preview and apply edits to a configuration file. |
 
 Release packages include the official modules. In a source checkout, run `slew-cli library sync --lockfile plugins.lock.json` from the repository root before using the plugin examples. See [Sync an official release](#sync-an-official-release) for offline verification.
@@ -436,7 +436,7 @@ slew-cli render examples/library/course-core.lrs --circuit ◆ALU --appearance -
 
 The default is a static view of the main circuit. Select a definition by name or ID with `--circuit`. Add `--simulate` for its initial signals and Wasm displays, or `--ticks N` to simulate through tick N, including zero. A PNG is created atomically in an existing directory. Use `--force` to replace it. Leave the [empty lock file](#save-and-reopen-a-project) beside the PNG.
 
-The camera fits the content with `--padding 40` world units on each side. Specify `--width` or `--height` in pixels to derive the other dimension, or set both to center the circuit in a fixed box. `--zoom 150` fixes magnification at 150% and can crop a fixed box. `--scale` sets pixels per logical point (0.25–8, default 1). The limit is 32,768 pixels per side and 33,554,432 pixels total. Use `--no-grid`, `--theme`, `--scheme` and `--language` to customize the view. Document text uses system fonts.
+The camera fits the content with `--padding 40` world units on each side. Specify `--width` or `--height` in pixels to derive the other dimension, or set both to center the circuit in a fixed box. `--zoom 150` fixes magnification at 150% and can crop a fixed box. `--scale` sets pixels per logical point (0.25–8, default 1). The limit is 32,768 pixels per side and 33,554,432 pixels total. Use `--no-grid`, `--theme`, `--scheme` and `--language` to customize the view. Document text uses system fonts. On Linux, standalone CLI builds search standard font directories. Desktop builds also read Fontconfig settings, so custom font locations can affect rendering.
 
 ### Inspect circuit text
 
@@ -529,7 +529,7 @@ Verify that `protocol` is the integer 2 and `ok` is a boolean before accessing `
 | `invalid_json`, `invalid_arguments` | JSON syntax, duplicated keys, unsupported fields or out-of-range policy values |
 | `invalid_edit`, `invalid_property`, `invalid_route`, `route_blocked`, `placement_blocked`, `width_mismatch` | When available, zero-based `error.details.op_index`, catalog schemas, guide coordinates, terminal widths and placement |
 | `invalid_settings` | Configuration version, value ranges and unknown fields in the [preferences file](desktop.md#frame-pacing-themes-and-preferences) |
-| `conflict`, `path_outside_root`, `partial_project` | Existing target or changed revision, link destinations, import warnings |
+| `conflict`, `path_outside_root` | Existing target, changed revision or path outside the configured root |
 | `unknown_session`, `simulation_not_open`, `not_settled` | Session lifetime, active simulation root and pending propagation |
 | `deadline_expired` | Unmet required predicate and [final run evidence](#run-to-a-deadline) |
 | `plugin_unavailable`, `plugin_error` | Wasm source, tool definition and runtime diagnostics |
@@ -639,7 +639,7 @@ Submit edits as `project_patch` with `session`, `ops` and optional `dry_run`. An
 
 `project_render` uses the in-memory native document. It accepts the [Python render options](python-sdk.md#render-a-png) as named JSON fields, including `zoom` as a factor, `viewport` as `[x,y,width,height]` and `instance_path` as an array. [Focus and overlay](#focus-on-a-net-or-diagnostic) selectors use the definition at that path. An open simulation is included by default. Rendering does not advance the clock.
 
-Call `project_save` explicitly before closing. First publication requires absence unless you supply `guard.destination_sha256`. Later saves reread the original under lock and keep a `.bak` by default. `project_convert` writes a separate copy and keeps the current binding. Partial imports are read-only. Use native `.lrs` for new work.
+Call `project_save` explicitly before closing. First publication requires absence unless you supply `guard.destination_sha256`. Later saves reread the original under lock and keep a `.bak` by default. `project_convert` writes a separate `.lrs` copy and rebases dependency hints without changing the current binding. Project open, create and copy reject unsupported extensions with `invalid_arguments`.
 
 **Empty `*.lock` files are expected.** Atomic saves, conversions, PNG renders and Python SDK and stub exports leave a sibling file after releasing the lock. Its presence alone tells you nothing about active writers. Leave it in place. On Unix, deleting it while another writer has it open can let two writers acquire `flock` locks on different inodes for the same destination.
 
@@ -715,7 +715,7 @@ Use `project_checkpoint` before trying a sequence of patches. This example start
 {"protocol":2,"tool":"project_restore","arguments":{"session":"SESSION","checkpoint_id":"doc-ckpt-1","guard":{"revision":1}}}
 ```
 
-- `project_checkpoint` retains the current document, import warnings and partial status. Its optional `label` accepts up to 128 characters. The reply includes the handle, `saved_revision`, optional label, estimated `bytes`, main circuit ID, circuit count, current session metadata and the number of retained `checkpoints`.
+- `project_checkpoint` retains the current document. Its optional `label` accepts up to 128 characters. The reply includes the handle, `saved_revision`, optional label, estimated `bytes`, main circuit ID, circuit count, current session metadata and the number of retained `checkpoints`.
 - `project_checkpoints` lists the handles with their original metadata in creation order, plus `count` and `total_bytes`. Each session can retain 32 document checkpoints totaling up to 64 MiB. Each handle charges the full project estimate to the host checkpoint budget even when documents share memory. Exceeding a session limit returns `resource_limit` with usage and limits. The host budget can also return `memory_limit`. Neither failure removes older entries.
 - `project_restore` checks the optional guard against the live session, then looks up `checkpoint_id`. Unknown handles return `invalid_checkpoint`. A successful restore reports `restored:true`, `saved_revision`, `main`, `circuits` and fresh session metadata. It keeps the current file binding and source digest. The restored document is dirty if it differs from that baseline or has never been published. No file is read or written.
 - Every restore issues a new revision. Refresh guards, metrics cursors and resolved plans. Previously allocated agent IDs remain reserved. Reopen the simulation to use the restored document. The previous runtime and its checkpoints are discarded. Document checkpoints remain reusable across patches, saves and restores until session close. A fork starts with an empty list.

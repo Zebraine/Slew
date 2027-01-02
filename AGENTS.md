@@ -4,9 +4,9 @@ Current features are documented in [README.md](README.md). Checks, branching, co
 
 ## Behavioral Basis
 
-- Logisim-ITA v2.16.2.2 is a historical behavioral source. Run black-box comparisons against it only when needed to diagnose legacy `.circ` defects. New features are implemented independently from project specifications and acceptance cases without running, screenshotting or replicating ITA.
-- New features and performance benchmarks target native `.lrs` only. Legacy `.circ` support is frozen: continue maintaining read/write, explicit export, conversion and recovery for existing user projects, and keep compatibility regression tests.
-- Keep runnable native projects in `examples/*.lrs`, shared libraries in `examples/library/`, program data in `examples/assets/` and Python SDK builders in `examples/scripts/`. Release packages follow the same layout. Use inline XML or temporary files for legacy regression tests.
+- Logisim-ITA v2.16.2.2 is a historical inspiration. Implement features independently from project specifications and acceptance cases without running, screenshotting or replicating ITA.
+- Projects and circuit libraries use native binary `.lrs` exclusively. Use `.lrsb` for portable bundles. Require explicit extensions on project paths. Keep the v0 native JSON reader limited to explicit CLI migration.
+- Keep runnable native projects in `examples/*.lrs`, shared libraries in `examples/library/`, program data in `examples/assets/` and Python SDK builders in `examples/scripts/`. Release packages follow the same layout.
 - Never read reference source code or patches, never decompile or inspect JAR internal classes, and never assume compatibility behavior from external docs, third-party ports or model memory.
 - Keep unknowns explicit when evidence is missing, and record any accidental exposure to reference implementation details honestly. Read relevant specifications in `docs/architecture/` when present and local materials first. `docs/roadmap.md`, `docs/adr/`, `experiments/` and `specs/` stay untracked locally and do not participate in builds or Git commits.
 - UI styling may be modernized while region layout follows the project layout specification. Close test windows and clean up background test processes spawned for the current run once verification finishes.
@@ -28,10 +28,10 @@ Current features are documented in [README.md](README.md). Checks, branching, co
 
 ## Files and Libraries
 
-- Imports containing unsupported content must report omissions, protect the original file and save only implemented features. Unknown appearances, invalid port bindings or unsupported interface pins must never silently fall back to default port coordinates.
-- `.circ` libraries are imported as whole editable snapshots with isolated namespaces, remapped IDs and preserved port bindings; validate completeness and budgets first, reject the whole library on any omission, and restore the pre-import project with one undo.
-- Native `.lrs` saves use v4 for BitSlice, ReductionGate, ResetPulse, LedBar, Breakpoint, Callout or HexDisplay with multiple digits or no decimal point. Otherwise use v3 for Frame annotations, v2 for library metadata or private visibility and v1 for public local circuits without sources. Refuse lossy legacy `.circ` export. Embed read-only snapshots with hidden transitive helpers. Match upstream circuit and Pin agent IDs, preview parent contacts before updates and keep update and detach undoable.
-- Resolve imported Wasm hints relative to the library directory. Modules stay external to `.lrs`. Portable `.lrsb` bundles include required modules and optional locked sources. Validate the full frame, SHA-256 and ABI 5 dependencies before local or global publication. Do not simulate `file#` live links.
+- Reject unsupported document content before replacing a project or publishing files. Unknown appearances, invalid port bindings or unsupported interface pins must never silently fall back to default port coordinates.
+- Save recovery checkpoints as `current.lrs` with native metadata. Accept older filenames only for verified binary native payloads with the native flag set. Preserve damaged slots until explicit discard or clear.
+- Native `.lrs` saves use v4 for BitSlice, ReductionGate, ResetPulse, LedBar, Breakpoint, Callout or HexDisplay with multiple digits or no decimal point. Otherwise use v3 for Frame annotations, v2 for library metadata or private visibility and v1 for public local circuits without sources. Embed read-only snapshots with hidden transitive helpers. Match upstream circuit and Pin agent IDs, preview parent contacts before updates and keep update and detach undoable.
+- Resolve imported Wasm hints relative to the library directory. Modules stay external to `.lrs`. Portable `.lrsb` bundles include required modules and optional locked sources. Validate the full frame, SHA-256 and ABI 5 dependencies before local or global publication.
 
 ## Plugins
 
@@ -40,12 +40,12 @@ Current features are documented in [README.md](README.md). Checks, branching, co
 - Honor explicit dependency and caching promises in the Stable contract and state transitions. Missing or unknown linear-memory extensions may fall back to JSON; errors in a recognized extension must fail explicitly without silent fallback.
 - Resolve circuit and Wasm sources in order by project hint, user store (`$CONFIG/slew/libraries/` then configured directories), bundled directories and saved absolute fallback. Wasm can also try the configured plugin fallback directory by basename last. CLI user search paths require `--library-config FILE`. Never borrow modules from other projects. Missing or mismatched identity/version/definitions trigger centralized relinking; unresolved items render static graphics, report property errors and output `E`.
 - Keep circuit source hints relative and desktop Wasm paths absolute in memory. Rebase dependency paths to the target directory when saving a copy. Valid relinking is undoable.
-- Official plugins live in [Zebraine/slew-plugins](https://github.com/Zebraine/slew-plugins). Run `cargo run -p slew-cli -- library sync --lockfile plugins.lock.json` to populate the ignored `plugins/` directory before testing real projects or packaging. Keep all guest crates out of the desktop dependency tree. RegisterFile, RiscV Probe and TTL components come solely from standalone Wasm modules with no host-side specialized components or fallbacks. Explicit legacy circuit migration uses actual module definitions, refuses unknown components or attributes, and never overwrites the source file.
+- Official plugins live in [Zebraine/slew-plugins](https://github.com/Zebraine/slew-plugins). Run `cargo run -p slew-cli -- library sync --lockfile plugins.lock.json` to populate the ignored `plugins/` directory before testing real projects or packaging. Keep all guest crates out of the desktop dependency tree. RegisterFile, RiscV Probe and TTL components come solely from standalone Wasm modules with no host-side specialized components or fallbacks.
 - The SDK permits unsafe attributes only inside ABI export macros (no `unsafe` blocks); all other crates maintain `forbid(unsafe_code)`.
 
 ## UI, Documentation and Workflow
 
-- English and Simplified Chinese UI strings live in `crates/slew-editor/locales/`; translate application chrome only, never user content or `.circ` identifiers. Plugin copy uses each plugin's own dictionary with source fallback, and control IDs are language-independent.
+- English and Simplified Chinese UI strings live in `crates/slew-editor/locales/`; translate application chrome only, never user content or document identifiers. Plugin copy uses each plugin's own dictionary with source fallback, and control IDs are language-independent.
 - Keep all project documentation and dispatched task specifications in English; `README.zh-CN.md` is the sole Chinese documentation file retained in the repository.
 - Host preferences are stored in the user configuration directory and never enter documents, undo history or Git. Switching UI language preserves instance state, pause state and clock statistics. Chinese text uses system fonts.
 - Save preferences as v24. Keep `libraries.directories` and `libraries.repositories` host-only, each with up to 16 distinct entries in order. Load v1–v21 with no additional directories, v1–v22 with no repositories and v1–v23 with `editor.auto_wire` defaulting to true. Preserve local paths and repositories on portable settings import.

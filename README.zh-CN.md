@@ -84,7 +84,7 @@ slew-cli run examples/scripts/verify_lumenos.py -- --jobs 4
 | [无界面 CLI 指南](docs/cli.md) | 十组命令、宿主参数、Wasmtime 缓存、声明式测试与长连接 JSON 协议 |
 | [Python SDK 指南](docs/python-sdk.md) | 强类型电路建模（`slew`）、LSP `.pyi` 配置与脚本内布局/布线/分区策略 |
 | [Wasm 插件指南](docs/plugins.md) | ABI 5 加载与依赖解析、内存与 fuel 限制、Lumen I/O 外设与模块缓存 |
-| [工程格式说明](docs/formats.md) | 原生 `.lrs` v1–v4 CBOR 格式、`.lrsb` 便携包、`.circ` XML 支持与转换命令 |
+| [工程格式说明](docs/formats.md) | 原生 `.lrs` v1–v4 CBOR 格式、`.lrsb` 便携包、工程保存与崩溃恢复 |
 
 ## 从源码构建
 
@@ -122,7 +122,7 @@ cargo run -p slew --release --locked --offline -- examples/redirect-pipeline.lrs
 
 ## Acknowledgements（致谢）
 
-- **Logisim-ITA**（`v2.16.2.2`）启发了本项目的净室实现，也是兼容旧版 `.circ` 文件时的历史行为参考。
+- **Logisim-ITA**（`v2.16.2.2`）启发了本项目的净室实现。
 - **[Rune](https://github.com/anomalyco/rune)** 是当前原生桌面工作台使用的 GPU 渲染框架。
 - 从 `v0.6.x` 到 `v0.7.4`，桌面端使用 Zed Industries 的 **[GPUI](https://www.gpui.rs/)**。最早的版本使用 **[egui](https://github.com/emilk/egui)**。
 

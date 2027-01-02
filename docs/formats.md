@@ -2,11 +2,11 @@
 
 [Docs index](README.md) · [Project README](../README.md) · [Desktop](desktop.md) · [CLI](cli.md)
 
-**File → Open…**, **Recent Projects** and `slew-cli` open both native `.lrs` and legacy `.circ` projects. New features and performance benchmarks target **native `.lrs` only**.
+Slew opens and saves projects and circuit libraries as binary `.lrs` files. A portable `.lrsb` bundle contains a project and its dependencies. **File → Open…** starts bundle import when you select a bundle.
 
 ## Native projects
 
-`.lrs` is the default for new projects and **Save As…**. The desktop and CLI open all four versions automatically. Use `slew-cli inspect file PROJECT.lrs` to inspect the document. It embeds every circuit definition and keeps [Wasm dependencies](plugins.md#loading-and-dependency-resolution) external. Persistent IDs bind subcircuits and custom appearance ports. Wires retain their coordinates.
+The desktop and CLI open all four versions automatically. Use `slew-cli inspect file PROJECT.lrs` to inspect the document. It embeds every circuit definition and keeps [Wasm dependencies](plugins.md#loading-and-dependency-resolution) external. Persistent IDs bind subcircuits and custom appearance ports. Wires retain their coordinates.
 
 Each file starts with `LRS\0` and a big-endian 16-bit version, followed by a definite-length packed CBOR map tagged `slew-project`. The header and payload versions must match. The file limit is **8 MiB**. Slew saves the lowest version that can represent every circuit in the project. Higher versions take precedence when features are combined.
 
@@ -21,7 +21,7 @@ The six new kinds append `bit_slice`, `reduction_gate`, `reset_pulse`, `led_bar`
 
 In v2–v4, project slot 5 holds `circuit_libraries` (up to 64 sources). Each record contains an ID, display name, relative path hint, optional absolute fallback and `content_sha256` of the source bytes. When the CLI can store a relative circuit library path, a new import leaves the fallback empty. Circuit slots 7 and 8 hold `visibility` and nullable `library_origin`.
 
-A local circuit has a null origin. An imported snapshot records its library ID, upstream circuit `agent_id`, interface fingerprint, `pin_map` and `transitive` flag. The map pairs each local Pin’s persistent component `agent_id` with its upstream Pin’s `agent_id` one to one. Slew rebuilds the local numeric IDs on open. The main circuit stays local. Legacy `.circ` export refuses to write a project that would lose a v4 feature, Frame annotations, library metadata or visibility.
+A local circuit has a null origin. An imported snapshot records its library ID, upstream circuit `agent_id`, interface fingerprint, `pin_map` and `transitive` flag. The map pairs each local Pin’s persistent component `agent_id` with its upstream Pin’s `agent_id` one to one. Slew rebuilds the local numeric IDs on open. The main circuit stays local.
 
 ## Portable bundles
 
@@ -40,21 +40,15 @@ Import stages files, reuses byte-identical dependencies and publishes the projec
 - **`local`** (default) writes `plugins/<safe-plugin-id>/<filename>` and `libraries/<filename>` beside the project.
 - **`global`** writes dependencies directly into the user store. Slew clears project-relative Wasm hints and uses filenames for included circuit sources. Keep that store in the search path when reopening the project.
 
-## Legacy `.circ` (frozen)
-
-- Supports reading, writing, explicit export, conversion and crash recovery for a frozen subset of **Logisim-ITA v2.16.2.2** XML.
-- Incomplete imports report every omission and protect the original file from accidental overwrite.
-- Imported `.circ` libraries are copied as editable snapshots with isolated namespaces rather than simulated `file#` live links.
-- Other editors may discard extension attributes such as `agent-id`.
-- The repository and release packages ship [native examples](../examples/README.md). Legacy import and export tests use inline XML or temporary files to preserve coverage of historical plugin identities.
-
 ## Saving, recovery and conversion
 
-- **Save** and crash recovery preserve the format of the opened file.
-- **Save As…** changes the working file and format. Choosing **Legacy Logisim (*.circ)** checks whether XML can preserve all document features and refuses to write if the export would be lossy.
-- To write a separate converted copy while keeping the current session bound to its original file, run:
+**Save** writes to the current project. **Save As…** selects a new `.lrs` path and rebinds the document after a successful write. When backups are enabled, the previous bytes go to a sibling `.lrs.bak` file.
+
+Crash recovery stores a binary project in `current.lrs` with a `current.json` commit record. Slew can recover a native snapshot stored under an older filename when the record identifies it as native and the checksum and binary project validate. The next checkpoint uses the current filename. Damaged snapshots stay available for explicit discard or clear.
+
+Use `convert` to write a separate binary project with dependency paths rebased to its new directory. The session keeps its original binding. The optional `--migrate-legacy` flag reads only the old v0 JSON encoding of a native project and requires a new destination.
 
 ```sh
-slew-cli convert INPUT.lrs --output COPY.circ
-slew-cli convert INPUT.circ --output COPY.lrs
+slew-cli convert INPUT.lrs --output COPY.lrs
+slew-cli convert --migrate-legacy OLD.lrs --output NEW.lrs
 ```

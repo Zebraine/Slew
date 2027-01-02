@@ -82,7 +82,7 @@ The [example guide](examples/README.md) lists all 17 boards, three shared librar
 | [Headless CLI](docs/cli.md) | Command groups, host options, Wasmtime cache, declarative tests and stateful JSON protocol |
 | [Python SDK](docs/python-sdk.md) | Typed authoring (`slew`), LSP `.pyi` setup, script-owned routing/layout/partition policies |
 | [Wasm plugins](docs/plugins.md) | ABI 5 loading, dependency resolution, fuel/memory limits, Lumen I/O and module caching |
-| [Project formats](docs/formats.md) | Native `.lrs` v1–v4 CBOR, portable `.lrsb` bundles, `.circ` XML support and conversion |
+| [Project formats](docs/formats.md) | Native `.lrs` v1–v4 CBOR, portable `.lrsb` bundles, saving and recovery |
 
 ## Build from Source
 
@@ -120,7 +120,7 @@ See [CONTRIBUTING.md](https://github.com/Zebraine/slew/blob/main/CONTRIBUTING.md
 
 ## Acknowledgements
 
-- **Logisim-ITA** (`v2.16.2.2`) inspired this cleanroom implementation and remains the historical behavioral reference for legacy `.circ` compatibility.
+- **Logisim-ITA** (`v2.16.2.2`) inspired this cleanroom implementation.
 - **[Rune](https://github.com/anomalyco/rune)** powers the current native, GPU-rendered desktop workbench.
 - **[GPUI](https://www.gpui.rs/)** by Zed Industries powered the desktop from `v0.6.x` through `v0.7.4`. **[egui](https://github.com/emilk/egui)** powered the earliest versions.
 

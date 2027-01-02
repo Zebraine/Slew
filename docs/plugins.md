@@ -29,6 +29,8 @@ Use `Evaluate` only for reset and explicit actions. During simulation, `StableOu
 
 ## Loading and dependency resolution
 
+Circuit libraries use the same [binary `.lrs` format](formats.md#native-projects) as projects. Wasm modules stay external to these documents. A [portable `.lrsb` bundle](formats.md#portable-bundles) includes the required modules.
+
 In [**Project → Manage Libraries…**](desktop.md#libraries), **Add to Project** stages a module registration or embeds a circuit library’s public circuits and required helpers on **Confirm**. **Remove from Project…** stages removal. Slew checks remaining instances across local circuits, snapshots and hidden helpers when you confirm.
 
 To switch a local module to a repository copy, expand the source in **Repositories** and choose **Stage for Project**. For a file already on disk, find it under **Browse libraries → Wasm plugins** by location and choose **Add to Project**. You can also choose **Project Libraries → Relink…**, including on a synced row. The same ID and version replace the binding even if you staged removal first. Every existing instance must match the replacement’s tool definition. Confirmed project edits share one **Undo**.

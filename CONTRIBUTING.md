@@ -86,15 +86,15 @@ pyright --pythonversion 3.10 crates/slew-cli/python/slew.py crates/slew-cli/pyth
 For plugin host or lockfile changes, run the [ABI 5 checks](#abi-5-plugins-and-private-module-cache) used by [CI](.github/workflows/ci.yml). UI changes require real-window verification, closing all test windows and background processes afterward.
 For documentation-only changes, verify formatting, links and consistency. Report only actually executed verification, and keep verification lean and targeted rather than over-testing.
 
-Existing ITA comparison cases and assertions are frozen. Slew keeps regression tests for legacy behavior that users rely on. Mark incidental reference behavior as historical evidence for later archival or removal. Verify new features against project specifications.
+Verify new features against project specifications and exercise native projects and bundles in regression tests.
 
 ## Project Format Regression
 
-New features and performance benchmarks target native `.lrs` only. Legacy `.circ` maintains read/write, explicit export, conversion and recovery for its frozen subset. Use inline XML and temporary files to test historical plugin identities and conversion. Release packages include native `.lrs` examples only.
+Use binary `.lrs` projects for examples, tests and benchmarks. Use `.lrsb` for portable bundles. Keep v0 native JSON migration explicit and create a separate binary destination.
 
 ### Native project format
 
-Native files begin with the 4-byte magic `LRS\0` and a big-endian `u16` version followed by definite-length packed CBOR. Write v3 whenever any circuit contains a Frame annotation. It retains the [v2 library fields](docs/formats.md#native-projects) and requires `properties.frame` only on Frames. Without Frames, write v1 for public local circuits with no circuit sources and v2 for circuit sources, snapshot origins or private circuits. Preserve existing v1 and v2 bytes and reject Frame data in both versions. Legacy `.circ` export must refuse any project containing a Frame before writing.
+Native files begin with the 4-byte magic `LRS\0` and a big-endian `u16` version followed by definite-length packed CBOR. Write the lowest [native version](docs/formats.md#native-projects) that preserves the document. Check v4 devices and extended displays first, then v3 Frames, then v2 library metadata and private visibility. Other projects use v1. Keep earlier encodings stable and reject fields from later versions.
 
 Require matching header and payload versions. Numeric field keys and enum discriminants are on-disk contracts. Existing field and variant declaration orders are frozen. Changes to meaning or numbering require a new version with a migration entry point. Unknown fields, unknown versions and duplicate keys are rejected. Decoding enforces limits of 8 MiB file size, 128 nesting levels, 1,000,000 values, 65,536 items per container and 256 KiB per text string before validating document references and component semantics.
 
@@ -102,9 +102,9 @@ To benchmark codecs, run `cargo run --release --locked --offline -p slew-file --
 
 The payload format tag is `slew-project`. Top-level `version`, `main`, `circuits`, `plugin_sources` and `format` are all required. Circuits are stored by persistent ID with `display_order` preserving UI ordering. Subcircuits and custom appearance ports reference persistent IDs; interfaces and appearance bounds are reconstructed from definitions. ROM `contents` store half-open non-zero ranges, and PLAs store row-wise input/output connections. See [native.rs](crates/slew-file/src/native.rs) and [component.rs](crates/slew-file/src/native/component.rs).
 
-When document fields change, run both round-trip paths. Native save must reopen and produce identical bytes. Legacy export must reconstruct the same document and fail before writing if conversion would be lossy. Desktop verification covers first save of an unnamed project, direct save of a bound project, and Save As rebinding in both formats. Check actual encoding and extension, recent files, backup of overwritten bytes, and both native and legacy recovery slots. CLI verification saves directly in the same session after conversion, checking original path and format.
+When document fields change, verify that a native save reopens and produces identical bytes. Desktop verification covers first save, direct save, Save As rebinding, recent files and backups of overwritten bytes. CLI verification covers rebased copies, unchanged session bindings and rejection of unsupported paths before writing.
 
-For recovery changes, run `cargo test -p slew-app recovery --locked --offline` to check both formats and lock handoff. An active lock must exclude other writers, and after release the next window must take over immediately even if a child process inherited a copy of the file descriptor. Run full desktop tests both with default parallelism and with `-- --test-threads=1`, checking restored contents, dirty state, target format and recent files.
+For recovery changes, run `cargo test -p slew-app recovery --locked --offline` to check native checkpoints, historical native filenames, damaged slot discard and lock handoff. An active lock must exclude other writers, and after release the next window must take over immediately even if a child process inherited a copy of the file descriptor. Run full desktop tests both with default parallelism and with `-- --test-threads=1`, checking restored contents, dirty state, target path and recent files.
 
 ### Rebuild the examples
 
@@ -117,7 +117,7 @@ cargo test -p slew-file native::tests --locked --offline
 git diff -- examples
 ```
 
-Verify that rebuilding in a second directory gives identical bytes. The scripts check module and circuit hints, repeated builds, electrical integrity, simulation traces and the LumenOS workloads. Use `--verify --quick` during iteration to skip the extended boot tests. To inspect document fields, run `slew-cli inspect file FILE.lrs`. The codec tests also check explicit XML export for the three basic boards.
+Verify that rebuilding in a second directory gives identical bytes. The scripts check module and circuit hints, repeated builds, electrical integrity, simulation traces and the LumenOS workloads. Use `--verify --quick` during iteration to skip the extended boot tests. To inspect document fields, run `slew-cli inspect file FILE.lrs`.
 
 After editing a G16 assembly source under `examples/assets/`, reassemble the corresponding image and regenerate the game boards. For example, to update Snake, run
 
@@ -225,7 +225,7 @@ Update the whitelist whenever adding required tracked files; never use `git add 
 
 ## Releases
 
-Complete an audit on the release candidate commit. Package twice independently from the same Linux binaries and seven verified Wasm modules, compare archive SHA-256 digests, and validate the extracted CLI, desktop binary, project conversion and recovery. Keep archives, verification logs and draft release notes locally in `experiments/`. Actual publishing requires explicit confirmation after candidate sign-off.
+Complete an audit on the release candidate commit. Package twice independently from the same Linux binaries and seven verified Wasm modules, compare archive SHA-256 digests, and validate the extracted CLI, desktop binary, project copying and recovery. Keep archives, verification logs and draft release notes locally in `experiments/`. Actual publishing requires explicit confirmation after candidate sign-off.
 
 Build `slew` and `slew-cli` separately with `--profile dist --target <target>` for fat LTO and pass `--profile dist` to `package.py`. Without that option the packager uses local `--release` builds. Use the synced modules and pass `--plugins-lock plugins.lock.json` to both `package.py` and `test_package.py` on every platform. Build the native `slew-plugin-check` with `--release`.
 
