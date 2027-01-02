@@ -242,7 +242,7 @@ impl DialogState {
         }
     }
 
-    pub fn open_page(&mut self, m: &mut WorkspaceState, d: Dialog, partial: bool) -> bool {
+    pub fn open_page(&mut self, m: &mut WorkspaceState, d: Dialog) -> bool {
         let state = self;
         let ready = {
             let e = &mut m.editor;
@@ -259,11 +259,11 @@ impl DialogState {
                     state.pla.prepare(e).is_some()
                 }
                 Dialog::Analysis(id) => {
-                    state.open_generation(m, Some(id), partial);
+                    state.open_generation(m, Some(id));
                     true
                 }
                 Dialog::Generator => {
-                    state.open_generation(m, None, partial);
+                    state.open_generation(m, None);
                     true
                 }
                 _ => true,
@@ -398,7 +398,7 @@ mod tests {
         for _ in 0..2 {
             assert!(
                 !s.analysis
-                    .request(p, p.main, false, &s.expressions, &mut s.generator)
+                    .request(p, p.main, &s.expressions, &mut s.generator)
             );
             s.analysis_snapshot = Some(generation::AnalysisSnapshot::new(p));
             let request = s.take_analysis().unwrap();
@@ -418,7 +418,7 @@ mod tests {
         let mut m = WorkspaceState::default();
         let mut s = DialogState::default();
         assert!(!s.open());
-        assert!(s.open_page(&mut m, Dialog::Settings, false));
+        assert!(s.open_page(&mut m, Dialog::Settings));
         s.settings.set_category(Category::Files);
         s.typing(&mut m, Input::Query, "recovery");
         assert!(s.open() && !s.trap_buttons());

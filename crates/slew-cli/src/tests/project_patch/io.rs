@@ -3,7 +3,7 @@ use serde_json::json;
 
 #[test]
 fn io_edits_move_and_reopen_with_only_persistent_properties() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let cases = [
         (
             "Slider",
@@ -73,7 +73,7 @@ fn io_edits_move_and_reopen_with_only_persistent_properties() {
 
 #[test]
 fn io_widths_character_encodings_and_runtime_fields_reject_invalid_edits() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let before = f.snapshot();
     for (kind, props) in [
         ("Slider", json!({"bits":2,"slider_value":4})),

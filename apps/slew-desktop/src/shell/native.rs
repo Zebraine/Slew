@@ -2,7 +2,7 @@
 //! Keep the session's picker and its continuation alive until Rune answers.
 //! A failed system or built-in picker falls back once to the other mode.
 use super::{HostDialog, Response, State, picker};
-use picker::{Format, Mode, Picker};
+use picker::{Mode, Picker};
 use rune::{FileDialogOptions, FileDialogResult, Tx};
 use slew_editor::i18n::{tr, with_language};
 use std::path::Path;
@@ -26,21 +26,9 @@ fn options(picker: &Picker) -> FileDialogOptions {
     };
     match mode {
         Mode::BundleDirectory | Mode::LibraryDirectory | Mode::Directory => options,
-        Mode::Open => options.filter(tr(description), &["lrs", "circ", "lrsb"]),
-        Mode::Save(first) => {
-            let other = if first == Format::Lrs {
-                Format::Circ
-            } else {
-                Format::Lrs
-            };
-            options
-                .filter_label(tr("Save as type"))
-                .filter(first.label(), &[first.extension()])
-                .filter(other.label(), &[other.extension()])
-        }
+        Mode::Open => options.filter(tr(description), &["lrs", "lrsb"]),
         Mode::InstallLibrary => options.filter(tr(description), &["lrs", "wasm"]),
-        Mode::NativeLibrary => options.filter(tr(description), &["lrs"]),
-        Mode::Library => options.filter(Format::Circ.label(), &["circ"]),
+        Mode::Save | Mode::NativeLibrary => options.filter(tr(description), &["lrs"]),
         Mode::Plugin => options.filter(tr("Wasm plugins (*.wasm)"), &["wasm"]),
         Mode::Memory | Mode::ExportMemory => options.filter(tr("Memory images (*.hex)"), &["hex"]),
         Mode::ExportBundle | Mode::ImportBundle | Mode::ExportImage | Mode::Settings(_) => {
@@ -67,29 +55,6 @@ impl State {
         match picker.mode {
             Mode::BundleDirectory | Mode::LibraryDirectory | Mode::Directory => {
                 tx.open_folder(options, Self::native_answer)
-            }
-            Mode::Save(first) => {
-                tx.save_file_with_filter(options, move |s: &mut State, result, tx| {
-                    let path = result.map(|choice| {
-                        choice.map(|choice| {
-                            // Some portals return only a path. Prefer its explicit extension,
-                            // otherwise use the selected format for an extensionless name.
-                            let legacy = match choice.path.extension() {
-                                Some(ext) => ext.eq_ignore_ascii_case("circ"),
-                                None => (first == Format::Circ) ^ (choice.filter_index == Some(1)),
-                            };
-                            if let Some(picker) = s.panels.picker_mut() {
-                                picker.select_format(if legacy {
-                                    Format::Circ
-                                } else {
-                                    Format::Lrs
-                                });
-                            }
-                            choice.path
-                        })
-                    });
-                    s.native_answer(path, tx);
-                })
             }
             mode if mode.saving() => tx.save_file(options, Self::native_answer),
             _ => tx.open_file(options, Self::native_answer),
@@ -126,9 +91,6 @@ impl State {
             | HostDialog::ReplaceSettings(path),
         ) = &self.panels.host
             && path == chosen
-            && !path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("circ"))
         {
             self.answer(Response::Replace);
         }

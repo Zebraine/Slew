@@ -3,7 +3,7 @@ use serde_json::json;
 
 #[test]
 fn pla_resizes_before_writing_planes_and_preserves_overlap_on_reopen() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let inputs = json!([
         ["direct", "inverted", "disconnected"],
         ["inverted", "direct", "direct"]
@@ -11,7 +11,7 @@ fn pla_resizes_before_writing_planes_and_preserves_overlap_on_reopen() {
     let outputs = json!([[true], [false]]);
     let added=f.patch(json!([{"op":"add_component","circuit":1,"kind":"PLA ROM","position":[180,80],
         "properties":{"inputs":3,"terms":2,"outputs":1,"input_plane":inputs,"output_plane":outputs,"select_high":true}}]),false).unwrap();
-    let id = &added["changes"][0]["id"];
+    let id = &added["changes"][0]["agent_id"];
     for (props, expected_i, expected_o) in [
         (json!({}), inputs, outputs),
         (
@@ -31,7 +31,7 @@ fn pla_resizes_before_writing_planes_and_preserves_overlap_on_reopen() {
     ] {
         let updated = f
             .patch(
-                json!([{"op":"update_component","id":id,"properties":props}]),
+                json!([{"op":"update_component","agent_id":id,"properties":props}]),
                 false,
             )
             .unwrap();
@@ -55,7 +55,7 @@ fn pla_resizes_before_writing_planes_and_preserves_overlap_on_reopen() {
 
 #[test]
 fn invalid_pla_dimensions_shapes_and_cells_roll_back_without_mutating_other_planes() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let added = f
         .patch(
             json!([{"op":"add_component","kind":"PLA ROM","circuit":1,

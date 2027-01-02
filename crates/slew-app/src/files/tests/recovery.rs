@@ -34,11 +34,11 @@ fn only_completed_file_actions_clear_the_owned_snapshot() {
     ] {
         let tmp = Temp::new();
         let dir = tmp.path("recovery");
-        let source = tmp.path("original.circ");
+        let source = tmp.path("original.lrs");
         let mut files = Files::with_recovery(Some(dir.clone()));
         let mut w = Workspace::default();
         let mut sim = Simulator::default();
-        files.storage.open_legacy_fixture(w.project(), &source);
+        files.storage.save_native_fixture(w.project(), &source);
         let original = fs::read(&source).unwrap();
         let mut edited = w.project().clone();
         edited
@@ -47,7 +47,7 @@ fn only_completed_file_actions_clear_the_owned_snapshot() {
             .add_component(Component::new(Kind::Pin, Point::ZERO));
         w.replace_project(edited.clone());
         checkpoint(&mut files, &w);
-        let exists = || dir.join("current.circ").is_file() && dir.join("current.json").is_file();
+        let exists = || dir.join("current.lrs").is_file() && dir.join("current.json").is_file();
         assert!(exists());
         files.request(FileAction::Close, &mut w, &mut sim);
         let confirm = files.dialog.take().unwrap();
@@ -71,7 +71,7 @@ fn only_completed_file_actions_clear_the_owned_snapshot() {
             let picker = files.dialog.take().unwrap();
             files.respond(picker, Response::Pick(source.clone()), &mut w, &mut sim);
         }
-        assert!(!dir.join("current.circ").exists() && !dir.join("current.json").exists());
+        assert!(!dir.join("current.lrs").exists() && !dir.join("current.json").exists());
         assert_eq!(
             fs::read(&source).unwrap() == original,
             action != FileAction::Save
@@ -92,9 +92,9 @@ pub(super) fn dirty_project() -> slew_core::Project {
 fn startup_gives_recovery_priority_even_when_disabled_and_save_keeps_conflict_checks() {
     let temp = Temp::new();
     let dir = temp.path("recovery");
-    let source = temp.path("source.circ");
-    let cli = temp.path("cli.circ");
-    let bytes = slew_file::serialize(&slew_core::Project::default()).unwrap();
+    let source = temp.path("source.lrs");
+    let cli = temp.path("cli.lrs");
+    let bytes = crate::test_support::native_bytes(&slew_core::Project::default());
     let mut files = Files::with_recovery(Some(dir.clone()));
     let mut w = Workspace::default();
     let mut sim = Simulator::default();
@@ -104,7 +104,7 @@ fn startup_gives_recovery_priority_even_when_disabled_and_save_keeps_conflict_ch
     let edited = dirty_project();
     w.replace_project(edited.clone());
     checkpoint(&mut files, &w);
-    let different = format!("{bytes}\n<!-- independent edit before restart -->");
+    let different = crate::test_support::native_bytes(&dirty_project());
     fs::write(&source, &different).unwrap();
     drop(files); // Simulate the original process exiting.
     let mut recovered = Workspace::default();
@@ -124,8 +124,8 @@ fn startup_gives_recovery_priority_even_when_disabled_and_save_keeps_conflict_ch
     assert!(files.present(&recovered).dirty && recovered.recent().is_empty() && !files.busy());
     files.request(FileAction::Save, &mut recovered, &mut sim);
     assert!(matches!(files.dialog, Some(Dialog::Message { .. })));
-    assert_eq!(fs::read_to_string(&source).unwrap(), different);
-    assert!(dir.join("current.circ").exists());
+    assert_eq!(fs::read(&source).unwrap(), different);
+    assert!(dir.join("current.lrs").exists());
     let copy = temp.path("copy.lrs");
     files.dialog = None;
     files.request(FileAction::SaveAs, &mut recovered, &mut sim);
@@ -150,9 +150,9 @@ fn missing_and_untitled_sources_recover_without_a_destination_or_history_entry()
         let dir = temp.path("recovery");
         let mut files = Files::with_recovery(Some(dir.clone()));
         let mut w = Workspace::default();
-        let source = temp.path("gone.circ");
+        let source = temp.path("gone.lrs");
         if named {
-            files.storage.open_legacy_fixture(w.project(), &source);
+            files.storage.save_native_fixture(w.project(), &source);
         }
         w.replace_project(dirty_project());
         checkpoint(&mut files, &w);
@@ -174,18 +174,9 @@ fn missing_and_untitled_sources_recover_without_a_destination_or_history_entry()
         files.respond(prompt, Response::Recover, &mut w, &mut sim);
         assert!(
             files.autosave.view().owned,
-            "handoff failed for named={named}, path={:?}, binding={:?}, recovery={:?}",
+            "handoff failed for named={named}, path={:?}, recovery={:?}",
             files.storage.path,
-            files.storage.bound_format(),
             files.autosave.view()
-        );
-        assert_eq!(
-            files.storage.bound_format(),
-            if named {
-                ProjectFormat::Circ
-            } else {
-                ProjectFormat::Lrs
-            }
         );
         assert!(
             files.present(&w).dirty && files.present(&w).untitled,
@@ -198,7 +189,7 @@ fn missing_and_untitled_sources_recover_without_a_destination_or_history_entry()
         assert!(matches!(
             files.dialog,
             Some(Dialog::Picker(Picker {
-                mode: Mode::Save(Format::Lrs),
+                mode: Mode::Save,
                 ..
             }))
         ));
@@ -212,12 +203,12 @@ fn damaged_or_incomplete_slot_waits_for_explicit_discard_before_cli_or_reopen() 
         let tmp = Temp::new();
         let dir = tmp.path("recovery");
         fs::create_dir(&dir).unwrap();
-        fs::write(dir.join("current.circ"), b"broken XML").unwrap();
+        fs::write(dir.join("current.lrs"), b"broken payload").unwrap();
         if cli {
             fs::write(dir.join("current.json"), b"{").unwrap();
         }
-        let path = tmp.path("startup.circ");
-        fs::write(&path, slew_file::serialize(&dirty_project()).unwrap()).unwrap();
+        let path = tmp.path("startup.lrs");
+        fs::write(&path, crate::test_support::native_bytes(&dirty_project())).unwrap();
         let mut files = Files::with_recovery(Some(dir.clone()));
         let mut w = Workspace::default();
         let mut sim = Simulator::default();
@@ -234,12 +225,12 @@ fn damaged_or_incomplete_slot_waits_for_explicit_discard_before_cli_or_reopen() 
         files.respond(prompt, Response::Recover, &mut w, &mut sim);
         assert!(
             files.storage.path.is_none()
-                && fs::read(dir.join("current.circ")).unwrap() == b"broken XML"
+                && fs::read(dir.join("current.lrs")).unwrap() == b"broken payload"
         );
         let prompt = files.dialog.take().unwrap();
         files.respond(prompt, Response::Discard, &mut w, &mut sim);
         assert_eq!(files.storage.path, Some(path));
-        assert!(!files.present(&w).dirty && !dir.join("current.circ").exists());
+        assert!(!files.present(&w).dirty && !dir.join("current.lrs").exists());
     }
 }
 
@@ -247,11 +238,11 @@ fn damaged_or_incomplete_slot_waits_for_explicit_discard_before_cli_or_reopen() 
 fn restored_project_resolves_external_plugins_from_the_snapshot_and_keeps_source_bytes() {
     let tmp = Temp::new();
     let dir = tmp.path("private/recovery");
-    let path = tmp.path("board.circ");
+    let path = tmp.path("board.lrs");
     let (mut project, wasm) = crate::tests::support::plugins::fixture("test.recovery", 1);
     project.plugin_sources[0].path = "module.wasm".into();
     fs::write(tmp.path("module.wasm"), wasm).unwrap();
-    let original = slew_file::serialize(&project).unwrap();
+    let original = crate::test_support::native_bytes(&project);
     fs::write(&path, &original).unwrap();
     let mut files = Files::with_recovery(Some(dir.clone()));
     let mut w = Workspace::default();
@@ -275,7 +266,7 @@ fn restored_project_resolves_external_plugins_from_the_snapshot_and_keeps_source
         files.plugins.manifests().next().unwrap().id,
         "test.recovery"
     );
-    assert_eq!(fs::read_to_string(path).unwrap(), original);
+    assert_eq!(fs::read(path).unwrap(), original);
 }
 
 #[test]
@@ -286,8 +277,8 @@ fn discard_conflict_preserves_concurrent_checkpoint_and_allows_startup_to_contin
     let mut w = Workspace::default();
     w.replace_project(dirty_project());
     checkpoint(&mut owner, &w);
-    let cli = tmp.path("cli.circ");
-    fs::write(&cli, slew_file::serialize(w.project()).unwrap()).unwrap();
+    let cli = tmp.path("cli.lrs");
+    fs::write(&cli, crate::test_support::native_bytes(w.project())).unwrap();
     let mut second = Files::with_recovery(Some(dir.clone()));
     let mut fresh = Workspace::default();
     let mut sim = Simulator::default();
@@ -314,8 +305,8 @@ fn clear_only_removes_snapshot_files_and_preserves_the_working_document() {
     let mut files = Files::with_recovery(Some(dir.clone()));
     let mut w = Workspace::default();
     let mut sim = Simulator::default();
-    let path = tmp.path("source.circ");
-    files.storage.open_legacy_fixture(w.project(), &path);
+    let path = tmp.path("source.lrs");
+    files.storage.save_native_fixture(w.project(), &path);
     let disk = fs::read(&path).unwrap();
     w.replace_project(dirty_project());
     w.simulation_mut().ticks = 37;
@@ -436,7 +427,7 @@ fn foreign_recover_keeps_the_same_dialog_document_and_paused_simulator() {
     let mut w = Workspace::default();
     let project = w.project().clone();
     let prefs = w.preferences();
-    let cli = tmp.path("requested.circ");
+    let cli = tmp.path("requested.lrs");
     let mut sim = Simulator::default();
     sim.set_enabled(false);
     files.startup(Some(cli.clone()), &mut w, &mut sim);
@@ -518,7 +509,7 @@ fn cancelled_prepared_recovery_releases_lease_and_keeps_prompt_and_pair() {
             .recv_timeout(crate::background::support::TIMEOUT)
             .unwrap()
     };
-    files.startup(Some(tmp.path("missing.circ")), &mut w, &mut sim);
+    files.startup(Some(tmp.path("missing.lrs")), &mut w, &mut sim);
     wait();
     assert!(files.receive_load(&mut w, &mut sim));
     for cancel in [true, false] {

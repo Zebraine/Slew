@@ -40,7 +40,7 @@ fn native_picker_open_save_folder_and_cancel() {
     ] {
         request(&mut w, action, kind);
         // An extra command while the OS owns input cannot stack another picker.
-        w.act(A::File(F::ImportLibrary));
+        w.act(A::File(F::LoadPlugin));
         assert_eq!(w.rt.file_dialog().unwrap().0, kind);
         answer(&mut w, None);
         assert!(w.rt.state.panels.host.is_none());
@@ -52,13 +52,13 @@ fn native_picker_open_save_folder_and_cancel() {
     let options = request(&mut w, F::SaveAs, Save);
     assert_eq!(options.file_name.as_deref(), Some("Untitled.lrs"));
     assert_eq!(options.filters[0].1, ["lrs"]);
-    assert_eq!(options.filters[1].1, ["circ"]);
+    assert_eq!(options.filters.len(), 1);
     answer(&mut w, Some(root.join("untitled")));
     let saved = root.join("untitled.lrs");
     assert_eq!(w.rt.state.doc.path.as_ref(), Some(&saved));
     assert!(fs::read(saved).unwrap().starts_with(b"LRS\0"));
     let options = request(&mut w, F::Open, Open);
-    assert_eq!(options.filters[0].1, ["lrs", "circ", "lrsb"]);
+    assert_eq!(options.filters[0].1, ["lrs", "lrsb"]);
     answer(&mut w, Some(example(0)));
     w.until(|s| !s.session.loading());
     assert_eq!(w.rt.state.doc.path, Some(example(0)));
@@ -73,7 +73,6 @@ fn native_picker_filters_extensions_and_replace_guards() {
     w.rt.state.m.settings.files.file_dialog = FileDialogMode::System;
     for (action, extension) in [
         (F::LoadPlugin, "wasm"),
-        (F::ImportLibrary, "circ"),
         (F::Settings(SettingsFileAction::Import), "json"),
     ] {
         assert_eq!(request(&mut w, action, Open).filters[0].1, [extension]);
@@ -126,15 +125,10 @@ fn native_picker_filters_extensions_and_replace_guards() {
     assert!(w.rt.state.panels.host.is_none());
     assert!(fs::read(&existing).unwrap().starts_with(b"LRS\0"));
     request(&mut w, F::SaveAs, Save);
-    w.rt.resolve_save_file_dialog(Some(rune::SaveFileChoice {
-        path: root.join("legacy"),
-        filter_index: Some(1),
-    }))
-    .unwrap();
-    w.until(|s| !s.native_dialog_active());
-    assert!(
-        matches!(&w.rt.state.panels.host, Some(H::ConfirmLegacy(path)) if path.ends_with("legacy.circ"))
-    );
+    answer(&mut w, Some(root.join("unsupported.circ")));
+    w.picker_ready();
+    assert!(w.rt.state.panels.picker().unwrap().error.is_some());
+    assert!(!root.join("unsupported.circ").exists());
     w.click("cancel");
     request(&mut w, F::Open, Open);
     answer(&mut w, Some(root.join("not-a-project.json")));

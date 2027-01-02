@@ -14,7 +14,6 @@ pub fn status(source: &PluginSource, lib: Option<&Library>, plugins: &[Library])
 pub fn project_options(m: &crate::WorkspaceState) -> ProjectOptions<'_> {
     ProjectOptions {
         project: &m.editor.session.project,
-        libraries: &m.groups,
         plugins: &m.libraries,
         fallback_sources: &m.host.fallback_sources,
     }
@@ -80,7 +79,6 @@ mod tests {
         let options = ProjectOptions {
             project: &p,
             plugins: &plugins,
-            libraries: &[],
             fallback_sources: &[],
         };
         assert!(options.needs_plugin_resolution());
@@ -88,7 +86,6 @@ mod tests {
         let options = ProjectOptions {
             project: &p,
             plugins: &plugins,
-            libraries: &[],
             fallback_sources: &[],
         };
         assert!(!options.needs_plugin_resolution());

@@ -44,7 +44,6 @@ impl AnalysisController {
         &mut self,
         project: &Project,
         id: Id,
-        partial: bool,
         memory: &Memory,
         generator: &mut Generator,
     ) -> bool {
@@ -52,13 +51,6 @@ impl AnalysisController {
         generator.cancel_computation();
         self.open = true;
         self.target = Some(id);
-        if partial {
-            self.error = Some(Error {
-                message: "Circuit analysis is unavailable for an import with omitted content.",
-                detail: String::new(),
-            });
-            return false;
-        }
         let Some(definition) = project.circuit(id) else {
             self.error = Some(Error {
                 message: "The circuit changed during analysis. Please analyze it again.",

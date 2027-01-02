@@ -346,10 +346,10 @@ impl Plan {
         let mut checked = self.plugins(&mut batch, &store, cancel)?;
         let project = batch.validate()?;
         let candidate = project.project();
-        let mut resolution =
-            self.sources
-                .clone()
-                .resolve(candidate, self.base.clone(), vec![], cancel)?;
+        let mut resolution = self
+            .sources
+            .clone()
+            .resolve(candidate, self.base.clone(), cancel)?;
         let mut snapshots = false;
         let mut files = vec![];
         for (entry, id) in self.draft.deletions.values() {
@@ -409,10 +409,10 @@ impl Plan {
             let publication = writer
                 .publish(|| cancel.is_cancelled())
                 .map_err(install_error)?;
-            resolution =
-                self.sources
-                    .clone()
-                    .resolve(candidate, self.base.clone(), vec![], cancel)?;
+            resolution = self
+                .sources
+                .clone()
+                .resolve(candidate, self.base.clone(), cancel)?;
             Some(publication)
         } else {
             None

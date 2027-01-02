@@ -137,7 +137,7 @@ fn cases() -> Vec<(&'static str, Value)> {
 
 #[test]
 fn common_builtins_round_trip_typed_properties_ports_and_positions() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let cases = cases();
     let ops: Vec<_> = cases.iter().enumerate().map(|(i,(kind,_))|
         json!({"op":"add_component","circuit":1,"kind":kind,"position":[100*i,200]})).collect();
@@ -222,7 +222,7 @@ fn common_builtins_round_trip_typed_properties_ports_and_positions() {
 
 #[test]
 fn invalid_common_properties_roll_back_the_entire_batch_at_the_failing_index() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let before = f.snapshot();
     for (kind, props) in [
         ("D Flip-Flop", json!({"bits":2})),
@@ -282,12 +282,12 @@ fn invalid_common_properties_roll_back_the_entire_batch_at_the_failing_index() {
         assert_eq!(error.details["op_index"], 1, "{kind}");
         assert_eq!(f.snapshot(), before, "{kind}");
     }
-    assert_eq!(fs::read_to_string(&f.path).unwrap(), SOURCE);
+    assert_eq!(fs::read(&f.path).unwrap(), *SOURCE);
 }
 
 #[test]
 fn add_and_update_reject_wrong_json_types_for_every_advertised_builtin_key() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let cases = cases();
     let adds: Vec<_> = cases.iter().enumerate().map(|(i, (kind, props))|
         json!({"op":"add_component","circuit":1,"kind":kind,"position":[100*i,200],"properties":props})).collect();
@@ -323,7 +323,7 @@ fn add_and_update_reject_wrong_json_types_for_every_advertised_builtin_key() {
 #[test]
 fn increasing_mux_inputs_preserves_the_wired_input_role_on_reopen() {
     use slew_core::Point;
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let added = f
         .patch(
             json!([
@@ -336,10 +336,8 @@ fn increasing_mux_inputs_preserves_the_wired_input_role_on_reopen() {
     let id = &added["changes"][0]["id"];
     f.patch(json!([{"op":"update_component","circuit":1,"id":id,"properties":{"select_bits":3,"bits":7}}]),false).unwrap();
     f.call("project_save", json!({})).unwrap();
-    let xml = fs::read_to_string(&f.path).unwrap();
-    let loaded = slew_file::parse(&xml).unwrap();
-    assert!(loaded.warnings.is_empty());
-    let circuit = &loaded.document.main_circuit().circuit;
+    let loaded = slew_file::parse_native(&fs::read(&f.path).unwrap()).unwrap();
+    let circuit = &loaded.main_circuit().circuit;
     let mux = &circuit.components[2];
     let input = Point::new(160, 160);
     let idx = mux.ports().iter().position(|p| *p == input).unwrap();

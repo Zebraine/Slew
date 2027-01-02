@@ -1,6 +1,6 @@
 [package]
 name = "slew-file"
-description = "Native .lrs projects, legacy .circ conversion and diagnostics"
+description = "Native .lrs projects, portable .lrsb bundles and library storage"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,7 +15,6 @@ slew-core.workspace = true
 serde.workspace = true
 getrandom = "=0.4.4"
 serde_json.workspace = true
-roxmltree = "=0.21.3"
 postcard = { version = "=1.2.0", default-features = false, features = ["alloc"], optional = true }
 
 [lints]

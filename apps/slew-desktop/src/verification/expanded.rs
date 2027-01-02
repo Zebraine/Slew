@@ -386,9 +386,14 @@ fn picker_preview_and_export() {
     w.click("cancel");
     w.act(A::File(F::SaveAs));
     w.picker_ready();
-    w.click("circ");
-    w.picker_ready();
-    assert!(w.rt.a11y_json().contains("older tools"));
+    assert!(
+        w.rt.state
+            .panels
+            .picker()
+            .unwrap()
+            .filename
+            .ends_with(".lrs")
+    );
     w.click("cancel");
     w.act(A::File(F::ExportImage));
     w.rt.invalidate();
@@ -1303,17 +1308,23 @@ mod preferences;
 
 #[test]
 fn project_options_and_focus() {
-    use slew_editor::libraries::LibraryGroup;
     let mut w = TestWindow::new(0);
     w.use_builtin_picker();
     let m = &mut w.rt.state.m;
     let a = m.editor.session.project.add("ModuleA".into()).unwrap();
     let b = m.editor.session.project.add("ModuleB".into()).unwrap();
     for (id, name) in [(a, "Library A"), (b, "Library B")] {
-        m.groups.push(LibraryGroup {
-            name: name.into(),
-            circuits: vec![id],
-        });
+        m.editor
+            .session
+            .project
+            .circuit_libraries
+            .push(slew_core::CircuitLibrarySource {
+                id: format!("lib{id}"),
+                name: name.into(),
+                path: format!("lib{id}.lrs"),
+                fallback: String::new(),
+                content_sha256: "1".repeat(64),
+            });
         m.editor
             .session
             .project

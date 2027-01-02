@@ -140,7 +140,6 @@ pub struct Workspace {
     pub name_error: Option<&'static str>,
     pub impact: Option<Result<Impact, Error>>,
     pub stopped: bool,
-    partial: bool,
     retained: Section,
     prepared: Option<Build>,
 }
@@ -178,14 +177,8 @@ pub enum Key {
     Apply(Op),
 }
 impl DialogState {
-    pub(super) fn open_generation(
-        &mut self,
-        m: &mut WorkspaceState,
-        id: Option<slew_core::Id>,
-        partial: bool,
-    ) {
+    pub(super) fn open_generation(&mut self, m: &mut WorkspaceState, id: Option<slew_core::Id>) {
         let w = &mut self.workspace;
-        w.partial = partial;
         // An explicit menu target must never silently fall back to a different circuit.
         w.source = id
             .or_else(|| {
@@ -226,10 +219,7 @@ impl DialogState {
         self.workspace.stopped = false;
         self.workspace.reset_scroll = true;
         let project = &m.editor.session.project;
-        if self
-            .analysis
-            .request(project, id, self.workspace.partial, &self.expressions, g)
-        {
+        if self.analysis.request(project, id, &self.expressions, g) {
             self.workspace.retained = Section::InputsOutputs;
             self.workspace.rename = None;
             self.resume(m);
@@ -659,7 +649,6 @@ impl DialogState {
                 self.analysis.provenance = Default::default();
                 *w = Workspace {
                     source: w.source,
-                    partial: w.partial,
                     ..Default::default()
                 };
                 g.new_draft();

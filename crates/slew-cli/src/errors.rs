@@ -98,10 +98,6 @@ pub(crate) const CODES: &[(&str, &str)] = &[
     ("not_found", "The requested file or directory is missing."),
     ("not_settled", "Settle pending propagation first."),
     (
-        "partial_project",
-        "Loading or converting would omit project data.",
-    ),
-    (
         "path_outside_root",
         "The path or a link escapes the startup root.",
     ),

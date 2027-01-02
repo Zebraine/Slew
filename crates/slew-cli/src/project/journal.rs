@@ -630,20 +630,6 @@ impl Journal {
         self.attribute(request(e, "normalize", "constraints"), subjects, ops, false)
     }
 
-    pub fn collision(&self, e: Error, owner: Id, ids: [Id; 2]) -> Error {
-        let subjects: BTreeSet<_> = ids.iter().map(|&id| self.local[&(owner, id)]).collect();
-        let ops = subjects
-            .iter()
-            .filter_map(|&i| self.objects[i].geometry_op_index)
-            .collect();
-        self.attribute(
-            request(e, "saveability", "appearance.ports"),
-            subjects,
-            ops,
-            false,
-        )
-    }
-
     fn attribute(
         &self,
         mut e: Error,

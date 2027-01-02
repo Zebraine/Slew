@@ -13,7 +13,7 @@ fn add() -> Value {
 
 #[test]
 fn plugin_document_properties_defaults_identity_and_source_round_trip() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let wasm = f.path.with_file_name("input.wasm");
     fs::write(&wasm, keyboard()).unwrap();
     let catalog = f.cli.call(Request::PluginCatalog { path: wasm }).unwrap();
@@ -65,7 +65,7 @@ fn plugin_document_properties_defaults_identity_and_source_round_trip() {
     assert_eq!(updated["plugin"]["properties"]["trigger"], "falling");
     assert_eq!(snapshot["circuits"][0]["components"][3], *second);
     let saved = f.call("project_save", json!({})).unwrap();
-    assert_eq!(fs::read(f.backup()).unwrap(), SOURCE.as_bytes());
+    assert_eq!(fs::read(f.backup()).unwrap(), *SOURCE);
     f.id = crate::tests::open(&mut f.cli, &f.path);
     let reopened = f.snapshot();
     assert_eq!(reopened["source_sha256"], saved["source_sha256"]);
@@ -96,7 +96,7 @@ fn plugin_document_properties_defaults_identity_and_source_round_trip() {
 
 #[test]
 fn plugin_failures_rollback_and_missing_module_does_not_advertise_schema() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let path = f.path.with_file_name("input.wasm");
     fs::write(&path, keyboard()).unwrap();
     let before = f.snapshot();
@@ -172,19 +172,19 @@ fn plugin_failures_rollback_and_missing_module_does_not_advertise_schema() {
         "plugin_unavailable"
     );
     assert_eq!(f.snapshot(), missing);
-    assert_eq!(fs::read(&f.path).unwrap(), SOURCE.as_bytes());
+    assert_eq!(fs::read(&f.path).unwrap(), *SOURCE);
 }
 
 #[test]
 fn root_checks_both_explicit_source_paths_but_reuses_recorded_dependencies() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let dir = f.path.parent().unwrap().to_owned();
     let project = dir.join("root/nested");
     fs::create_dir_all(&project).unwrap();
     fs::write(dir.join("outside.wasm"), keyboard()).unwrap();
     fs::write(project.join("input.wasm"), keyboard()).unwrap();
-    f.path = project.join("test.circ");
-    fs::write(&f.path, SOURCE).unwrap();
+    f.path = project.join("test.lrs");
+    fs::write(&f.path, &*SOURCE).unwrap();
     f.cli = Service::with_root(&dir.join("root")).unwrap();
     f.id = crate::tests::open(&mut f.cli, &f.path);
     let before = f.snapshot();
@@ -213,10 +213,9 @@ fn root_checks_both_explicit_source_paths_but_reuses_recorded_dependencies() {
     op["source"]["fallback"] = json!("input.wasm");
     f.patch(json!([op]), false).unwrap();
     f.call("project_save", json!({})).unwrap();
-    let xml = fs::read_to_string(&f.path)
-        .unwrap()
-        .replace("input.wasm", "../../outside.wasm");
-    fs::write(&f.path, xml).unwrap();
+    let mut p = slew_file::parse_native(&fs::read(&f.path).unwrap()).unwrap();
+    p.plugin_sources[0].fallback = "../../outside.wasm".into();
+    fs::write(&f.path, slew_file::serialize_native(&p).unwrap()).unwrap();
     f.id = crate::tests::open(&mut f.cli, &f.path);
     let op = json!({"op":"add_plugin","circuit":1,"position":[0,0],"tool":"keyboard","plugin":"org.slew.input","version":"1.0.0"});
     assert!(f.patch(json!([op]), false).is_ok());
@@ -225,7 +224,7 @@ fn root_checks_both_explicit_source_paths_but_reuses_recorded_dependencies() {
 
 #[test]
 fn alternate_location_keeps_recorded_source_and_mismatched_saved_tool_is_readable() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     for name in ["input.wasm", "another.wasm"] {
         fs::write(f.path.with_file_name(name), keyboard()).unwrap();
     }
@@ -234,9 +233,14 @@ fn alternate_location_keeps_recorded_source_and_mismatched_saved_tool_is_readabl
     f.patch(json!([add(), alternate]), false).unwrap();
     assert_eq!(f.snapshot()["plugin_sources"], json!([source()]));
     f.call("project_save", json!({})).unwrap();
-    let xml = fs::read_to_string(&f.path).unwrap();
-    assert!(xml.contains("Key controller"));
-    fs::write(&f.path, xml.replace("Key controller", "Old key controller")).unwrap();
+    let mut p = slew_file::parse_native(&fs::read(&f.path).unwrap()).unwrap();
+    for c in &mut p.main_circuit_mut().circuit.components {
+        if let Some(plugin) = &mut c.plugin {
+            assert_eq!(plugin.tool.name, "Key controller");
+            plugin.tool.name = "Old key controller".into();
+        }
+    }
+    fs::write(&f.path, slew_file::serialize_native(&p).unwrap()).unwrap();
     f.id = crate::tests::open(&mut f.cli, &f.path);
     let before = f.snapshot();
     let old = &before["circuits"][0]["components"][2];
@@ -255,7 +259,7 @@ fn alternate_location_keeps_recorded_source_and_mismatched_saved_tool_is_readabl
 
 #[test]
 fn moving_a_plugin_reroutes_attached_wire_and_removing_last_keeps_source() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     fs::write(f.path.with_file_name("input.wasm"), keyboard()).unwrap();
     let added = f
         .patch(
@@ -303,7 +307,7 @@ fn moving_a_plugin_reroutes_attached_wire_and_removing_last_keeps_source() {
 
 #[test]
 fn configured_library_tiers_are_opt_in_and_do_not_bypass_explicit_root_checks() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let dir = f.path.parent().unwrap().to_owned();
     let root = dir.join("root");
     fs::create_dir_all(root.join("libraries")).unwrap();

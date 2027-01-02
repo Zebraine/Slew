@@ -113,12 +113,6 @@ struct Design {
 
 impl Design {
     fn compile(service: &Service, doc: &Session, selector: Option<&Value>) -> Result<Self> {
-        if doc.partial {
-            return Err(Error::new(
-                "partial_project",
-                "Cannot verify an import that reported omissions.",
-            ));
-        }
         let root = selector
             .map(|s| doc.circuit_id(s))
             .transpose()?
@@ -401,12 +395,7 @@ impl Equivalence {
         let other = self
             .other_path
             .map(|path| {
-                let path = service.resolve_path(&path)?;
-                if slew_file::ProjectFormat::from_extension(&path).is_none() {
-                    return Err(Error::invalid(
-                        "other_path must name a .lrs or .circ project.",
-                    ));
-                }
+                let path = service.project_path(&path)?;
                 Session::open(&path, Default::default(), &service.cache)
             })
             .transpose()?;

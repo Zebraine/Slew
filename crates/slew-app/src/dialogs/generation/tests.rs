@@ -8,7 +8,7 @@ fn workspace() -> (DialogState, WorkspaceState) {
     let mut m = WorkspaceState::default();
     let mut s = DialogState::default();
     m.settings.truth_table = true;
-    s.open_page(&mut m, Dialog::Generator, false);
+    s.open_page(&mut m, Dialog::Generator);
     (s, m)
 }
 fn finish(s: &mut DialogState, m: &mut WorkspaceState) -> bool {
@@ -62,7 +62,7 @@ fn navigation_and_last_assignment_are_independent_of_visible_rows() {
     }
     s.close_page(&mut m);
     m.settings.truth_table = false;
-    s.open_page(&mut m, Dialog::Generator, false);
+    s.open_page(&mut m, Dialog::Generator);
     assert!(!s.table_active());
     assert!(s.disabled_reason(Op::Cell(0, 0)).is_some());
     let before = s.generator.analysis.clone();
@@ -181,7 +181,7 @@ fn preparation_cannot_install_after_stop_close_or_project_change() {
             }
             "close" => {
                 s.close_page(&mut m);
-                s.open_page(&mut m, Dialog::Generator, false);
+                s.open_page(&mut m, Dialog::Generator);
             }
             _ => m.editor.session.project.circuits[0].name = "New name".into(),
         }
@@ -196,7 +196,7 @@ fn preparation_cannot_install_after_stop_close_or_project_change() {
     assert_eq!(m.editor.session.project.circuits.len(), 2);
     let id = m.editor.session.context.active;
     s.close_page(&mut m);
-    s.open_page(&mut m, Dialog::Analysis(id), false);
+    s.open_page(&mut m, Dialog::Analysis(id));
     assert!(s.analysis.provenance == Provenance::Remembered);
     assert!(!s.generator.replace_target);
     s.close_page(&mut m);
@@ -209,7 +209,7 @@ fn replacement_revalidates_target_and_confirmation_before_installing() {
     let (mut s, mut m) = workspace();
     let id = m.editor.session.project.main;
     s.close_page(&mut m);
-    s.open_page(&mut m, Dialog::Analysis(id), false);
+    s.open_page(&mut m, Dialog::Analysis(id));
     assert!(s.analysis.provenance == Provenance::Empty);
     assert!(!s.generator.replace_target);
     s.generation_action(&mut m, Op::Section(Section::InputsOutputs));
@@ -254,7 +254,7 @@ fn reanalysis_preserves_unapplied_work_on_stop_and_failure() {
     s.generation_action(&mut m, Op::Section(Section::Expressions));
     s.typing(&mut m, Input::Expression, "A & B");
     s.close_page(&mut m);
-    s.open_page(&mut m, Dialog::Analysis(id), false);
+    s.open_page(&mut m, Dialog::Analysis(id));
     assert!(matches!(s.workspace.prompt, Some(Prompt::Discard(_))));
     assert!(s.take_analysis().is_none());
     s.generation_action(&mut m, Op::Confirm);
@@ -281,7 +281,7 @@ fn closing_a_prepared_replacement_drops_it_and_blocks_obsolete_actions() {
     let id = m.editor.session.project.main;
     let before = m.editor.session.project.clone();
     s.close_page(&mut m);
-    s.open_page(&mut m, Dialog::Analysis(id), false);
+    s.open_page(&mut m, Dialog::Analysis(id));
     s.generation_action(&mut m, Op::Section(Section::InputsOutputs));
     s.typing(&mut m, Input::Variable(Out), "Q");
     s.generation_action(&mut m, Op::Add(Out));
@@ -292,7 +292,7 @@ fn closing_a_prepared_replacement_drops_it_and_blocks_obsolete_actions() {
     assert!(s.workspace.prepared.is_some());
     s.close_page(&mut m);
     assert!(s.workspace.prepared.is_none());
-    s.open_page(&mut m, Dialog::Generator, false);
+    s.open_page(&mut m, Dialog::Generator);
     assert!(!s.generation_action(&mut m, Op::Confirm));
     assert_eq!(m.editor.session.project, before);
     s.reset();
@@ -332,7 +332,7 @@ fn missing_source_does_not_analyze_the_active_circuit() {
     let (mut s, mut m) = workspace();
     s.close_page(&mut m);
     let missing = m.editor.session.project.main + 1;
-    s.open_page(&mut m, Dialog::Analysis(missing), false);
+    s.open_page(&mut m, Dialog::Analysis(missing));
     assert!(s.generator.target.is_none());
     assert_eq!(s.analysis.error(), Some(&changed()));
 }

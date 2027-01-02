@@ -15,10 +15,8 @@ pub use appearance::{
     Appearance, Artwork, ArtworkFont, Geometry, MAX_SHAPES, Paint, Rgb, TextAnchor,
 };
 
-mod library;
 mod library_ref;
 mod project;
-pub use library::LibraryImport;
 pub use library_ref::{CircuitLibrarySource, CircuitOrigin, CircuitVisibility};
 pub use project::{
     CircuitDefinition, CircuitLabel, Interface, InterfacePort, MAX_CIRCUITS, Project,

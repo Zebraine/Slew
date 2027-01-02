@@ -27,7 +27,7 @@ fn preferences_persist_in_both_directions_without_dirtying_or_reserializing_the_
     assert_eq!(workspace.language(), Language::English);
     assert!(!workspace.settings.truth_table);
     assert!(!path.exists());
-    let before = slew_file::serialize(workspace.project()).unwrap();
+    let before = workspace.project().clone();
     for (language, truth_table) in [
         (Language::English, true),
         (Language::English, false),
@@ -41,7 +41,7 @@ fn preferences_persist_in_both_directions_without_dirtying_or_reserializing_the_
         Preferences::at(Some(path.clone()), &mut restarted);
         assert_eq!(restarted.language(), language);
         assert_eq!(restarted.settings.truth_table, truth_table);
-        assert_eq!(before, slew_file::serialize(workspace.project()).unwrap());
+        assert_eq!(&before, workspace.project());
         assert!(!crate::storage::Storage::new().dirty(workspace.project()));
     }
 }
@@ -354,8 +354,8 @@ fn v1_migrates_and_v2_history_is_validated_and_limited_on_edit() {
     fs::write(&path, r#"{"version":1,"editor":{"show_grid":false}}"#).unwrap();
     let mut prefs = Preferences::at(Some(path.clone()), &mut ws);
     assert!(!ws.preferences().show_grid);
-    let a = temp.0.join("a.circ");
-    let b = temp.0.join("b.circ");
+    let a = temp.0.join("a.lrs");
+    let b = temp.0.join("b.lrs");
     recent::record(&mut ws, &a);
     recent::record(&mut ws, &b);
     recent::record(&mut ws, &a);
@@ -374,7 +374,7 @@ fn v1_migrates_and_v2_history_is_validated_and_limited_on_edit() {
     assert_eq!(saved.recent, [a.to_str().unwrap()]);
     assert_eq!(saved.settings, values);
     for bad in [
-        r#"{"version":2,"recent":["relative.circ"]}"#,
+        r#"{"version":2,"recent":["relative.lrs"]}"#,
         r#"{"version":2,"workspace":{"recent_limit":21}}"#,
         r#"{"version":2,"workspace":{"recent_limit":0}}"#,
         r#"{"version":2,"workspace":null}"#,
@@ -608,7 +608,7 @@ fn programmatic_limits_bound_history_and_never_persist_an_invalid_interval() {
         values.default_pin_bits = u8::MAX;
         ws.apply_settings(values);
         let entries: Vec<_> = (0..25)
-            .map(|i| temp.0.join(format!("{i}.circ")).display().to_string())
+            .map(|i| temp.0.join(format!("{i}.lrs")).display().to_string())
             .collect();
         ws.recent = entries.clone();
         recent::record(&mut ws, Path::new(&entries[0]));
@@ -798,7 +798,7 @@ fn importing_commits_only_validated_preferences_and_keeps_local_history_and_geom
     let path = temp.0.join("preferences.json");
     let mut ws = Workspace::default();
     let mut prefs = Preferences::at(Some(path.clone()), &mut ws);
-    let recent: Vec<_> = ["one.circ", "two.circ"]
+    let recent: Vec<_> = ["one.lrs", "two.lrs"]
         .map(|name| temp.0.join(name).display().to_string())
         .into();
     ws.recent = recent.clone();
@@ -1198,7 +1198,7 @@ fn cli_catalog_and_atomic_patch_round_trip_every_desktop_preference() {
     let temp = Temp::new();
     let path = temp.0.join("preferences.json");
     let config = Config {
-        recent: vec![temp.0.join("a.circ").display().to_string()],
+        recent: vec![temp.0.join("a.lrs").display().to_string()],
         ..Default::default()
     };
     let original = schema::encode(&config);

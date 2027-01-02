@@ -474,13 +474,13 @@ fn recent_projects_keep_fitting_paths_and_prioritize_names_in_deep_directories()
     let mut w = TestWindow::new(0);
     let cases = [
         ("demo/cpu.lrs", "demo/cpu.lrs"),
-        ("lab/加法器.circ", "lab/加法器.circ"),
+        ("lab/加法器.lrs", "lab/加法器.lrs"),
         (
             "/home/student/digital-logic/course/projects/chapter-four/cpu.v2.LRS",
             "cpu.v2",
         ),
         (
-            "课程/数字逻辑与计算机组成/第一学期/多周期处理器/控制器.Circ",
+            "课程/数字逻辑与计算机组成/第一学期/多周期处理器/控制器.Lrs",
             "控制器",
         ),
     ];
@@ -643,16 +643,24 @@ fn deep_popup_flips_and_scrolls() {
 
 #[test]
 fn flat_menus_and_catalogue_keep_full_width_rows_and_nested_symbols() {
-    use slew_editor::libraries::LibraryGroup;
-
     let mut w = TestWindow::new(1);
     let m = &mut w.rt.state.m;
     let circuit = format!("circuit{}", m.active_circuit());
-    let child = m.editor.session.project.add("Child".into()).unwrap();
-    m.groups.push(LibraryGroup {
-        name: "Library".into(),
-        circuits: vec![child],
-    });
+    let mut upstream = slew_core::Project::single("Child", Default::default());
+    upstream.main_circuit_mut().circuit.agent_ids.circuit = Some(20);
+    m.editor
+        .import_circuit_library(
+            slew_core::CircuitLibrarySource {
+                id: "cells".into(),
+                name: "Library".into(),
+                path: "cells.lrs".into(),
+                fallback: String::new(),
+                content_sha256: "1".repeat(64),
+            },
+            &upstream,
+            &[],
+        )
+        .unwrap();
     let lib = &m.libraries[0].manifest;
     let group = format!("group{}", lib.id);
     let plugin = format!("plugin-{}-{}", lib.id, lib.tools[0].id);
@@ -679,7 +687,7 @@ fn flat_menus_and_catalogue_keep_full_width_rows_and_nested_symbols() {
     assert!(element(&w, "tool0").border_color.is_some());
     flat(&w, &circuit);
     assert_eq!(element(&w, &circuit).fill, ui::chrome(&w.rt.state).selected);
-    flat(&w, &format!("grouplib/{child}"));
+    flat(&w, "groupnative/cells");
     w.click("components");
     for (group, tool) in [("groupWiring", "kindPin"), (&group, &plugin)] {
         w.reveal_and_click(group);
@@ -1155,7 +1163,7 @@ fn dismiss_cancels_hover_and_file_menu_keeps_native_workflows() {
     ] {
         assert!(tree.contains(label), "{label}");
     }
-    for label in ["Open .lrs…", "Convert to .lrs…", "Export .circ…", "Print…"] {
+    for label in ["Open .lrs…", "Convert to .lrs…", "Print…"] {
         assert!(!tree.contains(label));
     }
     w.hover_key("menuRow-0-4");

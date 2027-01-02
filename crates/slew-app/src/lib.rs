@@ -14,7 +14,6 @@ mod background;
 mod clocks;
 mod files;
 mod generation;
-mod library_import;
 /// Publish a native library or an ABI 5 module to the configured user store.
 pub fn install_library_file(
     source_path: &std::path::Path,

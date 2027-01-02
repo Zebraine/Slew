@@ -47,12 +47,12 @@ fn save_as_backs_up_only_the_confirmed_destination_and_records_only_the_project(
 #[test]
 fn blocked_backup_reports_failure_and_keeps_target_baseline_and_pending_edits() {
     let temp = Temp::new();
-    let path = temp.path("layout.circ");
-    let backup = temp.path("layout.circ.bak");
+    let path = temp.path("layout.lrs");
+    let backup = temp.path("layout.lrs.bak");
     let mut files = Files::default();
     let mut ws = Workspace::default();
     let mut sim = ProjectSimulator::default();
-    fs::write(&path, slew_file::serialize(ws.project()).unwrap()).unwrap();
+    fs::write(&path, crate::test_support::native_bytes(ws.project())).unwrap();
     assert!(files.load(&path, &mut ws, &mut sim));
     let original = fs::read(&path).unwrap();
     let mut options = ws.preferences();
@@ -66,7 +66,7 @@ fn blocked_backup_reports_failure_and_keeps_target_baseline_and_pending_edits() 
             panic!("expected a visible save error")
         };
         assert!(
-            body.contains("layout.circ.bak") && body.contains("Save stopped"),
+            body.contains("layout.lrs.bak") && body.contains("Save stopped"),
             "{body}"
         );
         assert!(files.present(&ws).dirty);
@@ -91,16 +91,16 @@ fn blocked_backup_reports_failure_and_keeps_target_baseline_and_pending_edits() 
 #[test]
 fn native_save_as_protects_source_and_rebinds_only_after_confirmed_replace() {
     let dir = Temp::new();
-    let circ = dir.path("original.circ");
+    let source = dir.path("original.lrs");
     let lrs = dir.path("converted.lrs");
-    let xml = slew_file::serialize(&Project::default()).unwrap();
-    fs::write(&circ, &xml).unwrap();
+    let source_bytes = crate::test_support::native_bytes(&Project::default());
+    fs::write(&source, &source_bytes).unwrap();
     fs::write(&lrs, b"previous").unwrap();
     let mut h = super::Harness::default();
     let mut prefs = h.ws.preferences();
     prefs.files.backup_before_save = true;
     h.ws.apply_settings(prefs);
-    assert!(h.files.load(&circ, &mut h.ws, &mut h.sim));
+    assert!(h.files.load(&source, &mut h.ws, &mut h.sim));
     let choose = |h: &mut super::Harness| {
         h.files.request(FileAction::SaveAs, &mut h.ws, &mut h.sim);
         h.respond(Response::Pick(lrs.clone()));
@@ -125,10 +125,10 @@ fn native_save_as_protects_source_and_rebinds_only_after_confirmed_replace() {
     assert_eq!(h.files.storage.path.as_ref(), Some(&lrs));
     assert_eq!(
         h.ws.recent(),
-        &[lrs.to_str().unwrap(), circ.to_str().unwrap()]
+        &[lrs.to_str().unwrap(), source.to_str().unwrap()]
     );
     assert!(!h.files.present(&h.ws).dirty);
-    assert_eq!(fs::read(&circ).unwrap(), xml.as_bytes());
+    assert_eq!(fs::read(&source).unwrap(), source_bytes);
     h.files.request(FileAction::Open, &mut h.ws, &mut h.sim);
     h.respond(Response::Pick(lrs.clone()));
     assert_eq!(h.ws.project(), &native);
@@ -149,58 +149,39 @@ fn native_save_as_protects_source_and_rebinds_only_after_confirmed_replace() {
         *h.ws.project()
     );
     assert_eq!(fs::read(dir.path("converted.lrs.bak")).unwrap(), bytes);
-    assert_eq!(fs::read(circ).unwrap(), xml.as_bytes());
+    assert_eq!(fs::read(source).unwrap(), source_bytes);
 }
 
 #[test]
-fn first_save_and_confirmed_legacy_save_as_rebind_and_preserve_ids() {
+fn first_save_and_native_save_as_rebind_and_preserve_ids() {
     let mut h = super::Harness::default();
     let dir = Temp::new();
     let native = dir.path("Untitled.lrs");
-    let legacy = dir.path("Untitled.circ");
+    let copy = dir.path("copy.lrs");
     h.files.request(FileAction::Save, &mut h.ws, &mut h.sim);
-    assert!(
-        matches!(&h.files.dialog, Some(Dialog::Picker(p)) if p.mode == Mode::Save(Format::Lrs))
-    );
+    assert!(matches!(&h.files.dialog, Some(Dialog::Picker(p)) if p.mode == Mode::Save));
     h.respond(Response::Pick(native.clone()));
     assert!(slew_file::parse_native(&fs::read(&native).unwrap()).is_ok());
-    for confirm in [false, true] {
-        h.files.request(FileAction::SaveAs, &mut h.ws, &mut h.sim);
-        let Some(Dialog::Picker(p)) = &mut h.files.dialog else {
-            panic!("missing save picker")
-        };
-        p.select_format(Format::Circ);
-        h.respond(Response::Pick(legacy.clone()));
-        assert!(matches!(h.files.dialog, Some(Dialog::ConfirmLegacy(_))));
-        assert!(!legacy.exists());
-        assert_eq!(h.files.storage.path.as_ref(), Some(&native));
-        h.respond(if confirm {
-            Response::Save
-        } else {
-            Response::Cancel
-        });
-    }
+    h.files.request(FileAction::SaveAs, &mut h.ws, &mut h.sim);
+    h.respond(Response::Pick(copy.clone()));
     let circuit_id = || {
-        ProjectFormat::Circ
-            .parse(&fs::read(&legacy).unwrap())
+        slew_file::parse_native(&fs::read(&copy).unwrap())
             .unwrap()
-            .document
             .main_circuit()
             .circuit
             .agent_ids
             .circuit
             .unwrap()
     };
+    assert_eq!(fs::read(&native).unwrap(), fs::read(&copy).unwrap());
     let tag = circuit_id();
     assert_eq!(
         h.ws.recent(),
-        &[legacy.to_str().unwrap(), native.to_str().unwrap()]
+        &[copy.to_str().unwrap(), native.to_str().unwrap()]
     );
-    assert_eq!(h.files.storage.path.as_ref(), Some(&legacy));
+    assert_eq!(h.files.storage.path.as_ref(), Some(&copy));
     h.files.request(FileAction::Save, &mut h.ws, &mut h.sim);
     assert_eq!(circuit_id(), tag);
     h.files.request(FileAction::SaveAs, &mut h.ws, &mut h.sim);
-    assert!(
-        matches!(&h.files.dialog, Some(Dialog::Picker(p)) if p.mode == Mode::Save(Format::Lrs))
-    );
+    assert!(matches!(&h.files.dialog, Some(Dialog::Picker(p)) if p.mode == Mode::Save));
 }

@@ -120,7 +120,7 @@ fn frame_edits_round_trip_through_native_v3_only() {
     let error = b
         .call("project_convert", json!({"output":"legacy.circ"}))
         .unwrap_err();
-    assert!(error.message.contains("Frame"), "{error:?}");
+    assert_eq!(error.code, "invalid_arguments");
     assert!(!b.dir.0.join("legacy.circ").exists());
     b.patch(json!([{"op":"remove_component","id":1}]), false)
         .unwrap();

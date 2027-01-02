@@ -1,13 +1,9 @@
 mod agent_ids;
-mod appearance;
-mod arithmetic;
-mod compatibility;
-mod document;
 mod gates;
 mod generation;
-mod hierarchy;
 mod limits;
-mod plexers;
-mod sequential;
-mod support;
-mod wiring;
+
+fn encode(mut project: crate::Document) -> crate::Result<Vec<u8>> {
+    crate::native::IdentityAssignments::default().complete(&mut project)?;
+    crate::serialize_native(&project)
+}

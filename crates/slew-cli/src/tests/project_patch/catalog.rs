@@ -19,11 +19,7 @@ fn catalog_names_are_unique_and_all_statically_addable_kinds_can_be_placed_by_na
     let mut names = BTreeSet::new();
     let mut dynamic = BTreeSet::new();
     let mut ops = vec![json!({"op":"add_circuit","name":"child"})];
-    let mut f = Fixture::new(SOURCE);
-    // The complete catalog includes native-only annotations.
-    let path = f.path.with_extension("lrs");
-    f.call("project_convert", json!({"output":path})).unwrap();
-    f.id = super::open(&mut f.cli, &path);
+    let mut f = Fixture::new(&SOURCE);
     for entry in kinds {
         let name = entry["name"].as_str().unwrap();
         let instance = name == "Subcircuit";
@@ -159,7 +155,7 @@ fn catalog_trigger_vocabularies_match_patches_and_the_file_codec() {
         })
         .unwrap();
     let kinds = catalog["kinds"].as_array().unwrap();
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let before = f.snapshot();
     for (kind, expected) in [
         ("D Latch", &["high", "low"][..]),
@@ -236,7 +232,7 @@ fn schema_exposes_codec_limits_and_validates_partial_font_rgba_and_splitter_mapp
         fields("Controlled Inverter")["size"]["enum"],
         json!(["narrow", "wide"])
     );
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let add = |kind, properties| json!([{"op":"add_component","circuit":1,"position":[150,20],"kind":kind,"properties":properties}]);
     let family = "é".repeat(128);
     let label = "é".repeat(32768);

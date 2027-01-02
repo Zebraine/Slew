@@ -247,8 +247,7 @@ mod tests {
         m.editor.sync_project();
         assert!(s.open_page(
             &mut m,
-            crate::workspace::Dialog::Memory { placing: false, id },
-            false
+            crate::workspace::Dialog::Memory { placing: false, id }
         ));
         for field in [Input::Address, Input::Last, Input::Word] {
             s.typing(&mut m, field, "000000001");

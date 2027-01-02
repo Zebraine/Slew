@@ -91,9 +91,6 @@ impl Render {
             .sessions
             .get(&self.session)
             .ok_or_else(crate::unknown_session)?;
-        if slew_file::ProjectFormat::binding(&doc.path) != slew_file::ProjectFormat::Lrs {
-            return Err(Error::invalid("Render requires a native .lrs project."));
-        }
         let path = service.new_output(&self.output, "png")?;
         native::check_target(&path, self.force)?;
         let defaults = RenderOptions::default();

@@ -603,28 +603,21 @@ impl Service {
     fn open_session(&mut self, id: String, request: Request) -> Result<Value> {
         let session = match request {
             Request::ProjectOpen { path } => {
-                Session::open(&self.resolve_path(&path)?, self.wasm.clone(), &self.cache)?
+                Session::open(&self.project_path(&path)?, self.wasm.clone(), &self.cache)?
             }
             Request::ProjectCreate {
                 path,
                 main,
                 id_seed,
                 seed_direction_case,
-            } => {
-                if slew_file::ProjectFormat::from_extension(&path)
-                    != Some(slew_file::ProjectFormat::Lrs)
-                {
-                    return Err(Error::invalid("Choose a .lrs project path."));
-                }
-                Session::create(
-                    &self.resolve_path(&path)?,
-                    main,
-                    id_seed,
-                    seed_direction_case,
-                    self.wasm.clone(),
-                    &self.cache,
-                )?
-            }
+            } => Session::create(
+                &self.project_path(&path)?,
+                main,
+                id_seed,
+                seed_direction_case,
+                self.wasm.clone(),
+                &self.cache,
+            )?,
             _ => unreachable!("only open and create start a project session"),
         };
         let data = session.summary(&id);
@@ -805,15 +798,13 @@ impl Service {
                 guard,
                 backup,
             } => {
-                let format = slew_file::ProjectFormat::from_extension(&output)
-                    .ok_or_else(|| Error::invalid("Choose a .lrs or .circ destination."))?;
-                let path = self.resolve_path(&output)?;
+                let path = self.project_path(&output)?;
                 let doc = self.sessions.get(&session).ok_or_else(unknown_session)?;
                 if let Some(root) = &self.root {
                     root.resolve(&doc.path)?;
                     root.check_sidecars(&path, backup)?;
                 }
-                doc.convert(&session, &path, format, &guard, backup)
+                doc.convert(&session, &path, &guard, backup)
             }
             Request::ProjectSave {
                 session,

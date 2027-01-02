@@ -106,7 +106,6 @@ pub(crate) struct Resolution {
     pub rows: Vec<Row>,
     pub base: PathBuf,
     paths: LibrarySearchPaths,
-    pub warnings: Vec<String>,
 }
 pub(crate) fn base(path: Option<&Path>) -> PathBuf {
     path.and_then(Path::parent)
@@ -171,7 +170,6 @@ impl Resolution {
         project: &Project,
         base: PathBuf,
         fallback_directory: Option<&Path>,
-        warnings: Vec<String>,
     ) -> Self {
         Self::prepare(
             loader,
@@ -181,7 +179,6 @@ impl Resolution {
                 legacy_fallback_dir: fallback_directory.map(Path::to_owned),
                 ..Default::default()
             },
-            warnings,
             &Default::default(),
         )
     }
@@ -190,7 +187,6 @@ impl Resolution {
         project: &Project,
         base: PathBuf,
         mut paths: LibrarySearchPaths,
-        warnings: Vec<String>,
         cancel: &Cancellation,
     ) -> Self {
         let mut rows = BTreeMap::new();
@@ -244,7 +240,6 @@ impl Resolution {
             rows: rows.into_values().collect(),
             base,
             paths,
-            warnings,
         };
         result.recheck(None, cancel);
         result

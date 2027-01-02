@@ -11,7 +11,7 @@ use crate::{
     preferences::recent,
     recovery::Autosave,
 };
-use slew_core::{LibraryImport, Project, plugin::PluginSource};
+use slew_core::{Project, plugin::PluginSource};
 use slew_editor::i18n::with_language;
 use slew_file::libraries::LibrarySearchPaths;
 use slew_plugin::Registry;
@@ -30,7 +30,6 @@ enum Resume {
     Refresh,
     None,
     Recovery(Option<PathBuf>),
-    Warnings(Vec<String>),
 }
 
 struct Document {
@@ -57,7 +56,6 @@ enum Prepared {
     Source(String, Option<PathBuf>),
     Manager(libraries::Outcome),
     Recovered(Box<Autosave>, Box<Document>),
-    Library(PathBuf, Box<LibraryImport>, Resolution),
     Plugin(PathBuf, Registry, Vec<PluginSource>),
     Repair(Resolution),
     Refresh(Resolution, std::collections::BTreeSet<String>),
@@ -76,12 +74,10 @@ impl Sources {
         self,
         project: &Project,
         base: PathBuf,
-        warnings: Vec<String>,
         cancel: &Cancellation,
     ) -> Result<Resolution, String> {
         cancel.check()?;
-        let resolution =
-            Resolution::prepare(self.loader, project, base, self.paths, warnings, cancel);
+        let resolution = Resolution::prepare(self.loader, project, base, self.paths, cancel);
         cancel.check()?;
         Ok(resolution)
     }
@@ -108,16 +104,10 @@ impl Sources {
         self,
         storage: Storage,
         project: Project,
-        warnings: Vec<String>,
         cancel: &Cancellation,
     ) -> Result<Box<Document>, String> {
         let available = self.available(&project, storage.library_base.clone(), cancel)?;
-        let resolution = self.resolve(
-            &project,
-            plugins::base(storage.path.as_deref()),
-            warnings,
-            cancel,
-        )?;
+        let resolution = self.resolve(&project, plugins::base(storage.path.as_deref()), cancel)?;
         Ok(Box::new(Document {
             available,
             storage,
@@ -142,7 +132,7 @@ impl Sources {
                 });
         }
         let mut storage = Storage::new();
-        let target = storage::destination(&path);
+        let target = storage::project_destination(&path);
         if target
             .as_ref()
             .is_ok_and(|target| autosave.reserved(target))
@@ -154,7 +144,7 @@ impl Sources {
         }
         let prepared = target
             .and_then(|target| storage.prepare(target, cancel))
-            .and_then(|(project, warnings)| self.document(storage, project, warnings, cancel));
+            .and_then(|project| self.document(storage, project, cancel));
         prepared.map(Opened::Project).map_err(|error| {
             let remove = reopen || matches!(path.try_exists(), Ok(false));
             OpenError {
@@ -237,7 +227,6 @@ impl Files {
                 Resume::None | Resume::Refresh => {}
                 Resume::Manager(..) => self.dialog = None,
                 Resume::Recovery(cli) => self.prompt_recovery(cli),
-                Resume::Warnings(warnings) => self.import_warnings(warnings),
             }
         }
     }
@@ -263,7 +252,6 @@ impl Files {
             paths: workspace.library_paths(),
             protected: [
                 self.storage.path.clone(),
-                self.storage.protected.clone(),
                 self.storage
                     .path
                     .as_deref()
@@ -391,11 +379,6 @@ impl Files {
                 self.autosave = *autosave;
                 self.install(*document, true, workspace, sim);
             }
-            Ok(Prepared::Library(path, import, resolution)) => {
-                workspace.apply_library_import(*import);
-                self.finish_resolution(resolution, false, workspace, sim);
-                self.remember_parent(&path);
-            }
             Ok(Prepared::Plugin(path, registry, sources)) => {
                 self.plugins = registry;
                 let added = sources.last().expect("appended plugin source");
@@ -423,7 +406,6 @@ impl Files {
                         resolution.sources(&workspace.project().plugin_sources),
                     );
                     self.activate_plugins(&resolution, workspace, sim);
-                    self.import_warnings(resolution.warnings);
                 } else {
                     self.dialog = Some(Dialog::Plugins(resolution));
                 }
@@ -564,7 +546,7 @@ impl Files {
             move |sources, cancel| {
                 let mut storage = Storage::new();
                 let project = attempt.recover(&mut storage)?;
-                let document = sources.document(storage, project, vec![], cancel)?;
+                let document = sources.document(storage, project, cancel)?;
                 Ok(Prepared::Recovered(attempt, document))
             },
         );
@@ -623,7 +605,7 @@ impl Files {
         self.schedule(workspace, sim, Resume::Refresh, move |sources, cancel| {
             let available = sources.available(&project, library_base, cancel)?;
             let resolution =
-                sources.resolve(&project, plugins::base(current.as_deref()), vec![], cancel)?;
+                sources.resolve(&project, plugins::base(current.as_deref()), cancel)?;
             Ok(Prepared::Refresh(resolution, available))
         });
     }
@@ -633,7 +615,7 @@ impl Files {
         let current = self.storage.path.clone();
         self.schedule(workspace, sim, Resume::None, move |sources, cancel| {
             sources
-                .resolve(&project, plugins::base(current.as_deref()), vec![], cancel)
+                .resolve(&project, plugins::base(current.as_deref()), cancel)
                 .map(Prepared::Repair)
         });
     }
@@ -646,35 +628,9 @@ impl Files {
         workspace: &mut Workspace,
         sim: &mut impl Host,
     ) {
-        self.schedule(
-            workspace,
-            sim,
-            Resume::Warnings(resolution.warnings.clone()),
-            move |_, cancel| {
-                resolution.recheck(index, cancel);
-                Ok(Prepared::Checked(resolution, confirm))
-            },
-        );
-    }
-
-    pub(super) fn import_library(
-        &mut self,
-        path: PathBuf,
-        workspace: &mut Workspace,
-        sim: &mut impl Host,
-    ) {
-        let project = workspace.project().clone();
-        let current = self.storage.path.clone();
-        self.schedule(workspace, sim, Resume::None, move |sources, cancel| {
-            let import = crate::library_import::prepare(&path, &project, cancel)
-                .map_err(|error| format!("{}\n\n{error}", path.display()))?;
-            let resolution = sources.resolve(
-                &import.project,
-                plugins::base(current.as_deref()),
-                vec![],
-                cancel,
-            )?;
-            Ok(Prepared::Library(path, Box::new(import), resolution))
+        self.schedule(workspace, sim, Resume::None, move |_, cancel| {
+            resolution.recheck(index, cancel);
+            Ok(Prepared::Checked(resolution, confirm))
         });
     }
 

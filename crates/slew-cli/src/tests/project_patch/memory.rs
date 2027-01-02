@@ -7,7 +7,7 @@ fn add(kind: &str, properties: Value) -> Value {
 
 #[test]
 fn rom_boundaries_and_ram_configuration_round_trip_with_final_dimensions() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let runs = json!([[0, 1], [5, 0], [16, 255], [16777215, u32::MAX]]);
     let changes = f
         .patch(
@@ -24,12 +24,12 @@ fn rom_boundaries_and_ram_configuration_round_trip_with_final_dimensions() {
             false,
         )
         .unwrap();
-    let id = &changes["changes"][0]["id"];
-    let ram = &changes["changes"][1]["id"];
+    let id = &changes["changes"][0]["agent_id"];
+    let ram = &changes["changes"][1]["agent_id"];
     let before = f.snapshot();
     assert_eq!(before["circuits"][0]["components"][2]["contents"], runs);
     for mode in ["shared_sync", "shared_async", "separate"] {
-        f.patch(json!([{"op":"update_component","id":ram,"properties":{"interface":mode,"simple":false,"select_high":true}}]), false).unwrap();
+        f.patch(json!([{"op":"update_component","agent_id":ram,"properties":{"interface":mode,"simple":false,"select_high":true}}]), false).unwrap();
         f.call("project_save", json!({})).unwrap();
         f.id = open(&mut f.cli, &f.path);
         let snap = f.snapshot();
@@ -54,7 +54,7 @@ fn rom_boundaries_and_ram_configuration_round_trip_with_final_dimensions() {
         (json!({"contents":[]}), json!([])),
     ] {
         f.patch(
-            json!([{"op":"update_component","id":id,"properties":props}]),
+            json!([{"op":"update_component","agent_id":id,"properties":props}]),
             false,
         )
         .unwrap();
@@ -69,7 +69,7 @@ fn rom_boundaries_and_ram_configuration_round_trip_with_final_dimensions() {
 
 #[test]
 fn invalid_rom_images_and_ram_contents_roll_back_the_batch() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let before = f.snapshot();
     for bad in [
         json!([[1, 1], [0, 2]]),
@@ -108,16 +108,21 @@ fn invalid_rom_images_and_ram_contents_roll_back_the_batch() {
 
 #[test]
 fn oversized_imported_rom_returns_a_structured_snapshot_error_without_truncating() {
-    // Alternating words require one change point per address. The image is valid .circ data.
-    let image = "1 0 ".repeat(32769);
-    let xml = format!(
-        r##"<project version="1.0" source="logisim-rs-plugin-v1"><lib name="m" desc="#Memory"/><main name="top"/><circuit name="top"><comp lib="m" name="ROM" loc="(100,100)"><a name="addrWidth" val="17"/><a name="dataWidth" val="1"/><a name="contents">addr/data: 17 1
-{image}</a></comp></circuit></project>"##
-    );
-    let mut f = Fixture::new(&xml);
+    use slew_core::{Component, Kind, Point, Project};
+    let mut p = Project::default();
+    let mut rom = Component::new(Kind::Rom, Point::new(100, 100));
+    rom.bits = 1;
+    rom.memory.address_bits = 17;
+    // A sparse native range contributes two snapshot boundaries.
+    for i in 0..32769 {
+        rom.memory.contents.set(i * 2, 1);
+    }
+    p.main_circuit_mut().circuit.add_component(rom);
+    let bytes = crate::tests::native_bytes(p);
+    let mut f = Fixture::new(&bytes);
     assert_eq!(
         f.call("project_snapshot", json!({})).unwrap_err().code,
         "too_large"
     );
-    assert_eq!(std::fs::read_to_string(&f.path).unwrap(), xml);
+    assert_eq!(std::fs::read(&f.path).unwrap(), bytes);
 }

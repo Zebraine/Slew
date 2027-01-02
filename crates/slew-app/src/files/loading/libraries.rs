@@ -198,7 +198,7 @@ impl Files {
                         .map(|p| sources.available(p, sources.paths.project_dir.clone(), cancel))
                         .transpose()?;
                     let resolution = project
-                        .map(|p| sources.resolve(&p, base, vec![], cancel).map(Box::new))
+                        .map(|p| sources.resolve(&p, base, cancel).map(Box::new))
                         .transpose()?;
                     Outcome::Show {
                         listing: if let Some(mut repos) = repositories {
@@ -223,7 +223,7 @@ impl Files {
                         cancel.check()?;
                         rows.push(index::circuit(stamp, source, &project, &sources.paths));
                     }
-                    let resolution = sources.resolve(&project, base, vec![], cancel)?;
+                    let resolution = sources.resolve(&project, base, cancel)?;
                     for row in &resolution.rows {
                         cancel.check()?;
                         rows.push(index::plugin(stamp, row));

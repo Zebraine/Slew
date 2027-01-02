@@ -109,7 +109,6 @@ impl Rule {
             Self::Enum(codes) => value
                 .as_str()
                 .is_some_and(|s| codes().iter().any(|code| code.eq_ignore_ascii_case(s))),
-            // XML character validity is checked by the file writer.
             Self::Label => value.as_str().is_some_and(|s| s.len() <= LABEL_BYTES),
             Self::FontFamily => value.as_str().is_some_and(|s| {
                 s.len() <= FAMILY_BYTES && !s.trim().is_empty() && !s.chars().any(char::is_control)

@@ -39,7 +39,6 @@ impl Draft {
         self.analysis.request(
             self.model.project(),
             id,
-            false,
             &Default::default(),
             &mut self.generator,
         );

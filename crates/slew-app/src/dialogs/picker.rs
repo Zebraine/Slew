@@ -1,41 +1,18 @@
 //! A directory scan and path checks always run outside the foreground
 //! executor. Only the newest request may update the currently open picker.
+use slew_editor::FileAction;
 use slew_editor::SettingsFileAction;
-use slew_editor::{FileAction, i18n::tr};
 use std::path::{Path, PathBuf};
 
 pub const LIMIT: usize = 10_000;
-pub const LEGACY_WARNING: &str =
-    "For older tools. Saving stops and lists any data the legacy format cannot preserve.";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Format {
-    Lrs,
-    Circ,
-}
-impl Format {
-    pub fn extension(self) -> &'static str {
-        match self {
-            Self::Lrs => "lrs",
-            Self::Circ => "circ",
-        }
-    }
-    pub fn label(self) -> &'static str {
-        tr(match self {
-            Self::Lrs => "Slew Project (*.lrs)",
-            Self::Circ => "Legacy Logisim (*.circ)",
-        })
-    }
-}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Open,
-    Save(Format),
+    Save,
     Memory,
     ExportMemory,
     NativeLibrary,
     InstallLibrary,
-    Library,
     Plugin,
     ExportImage,
     ExportBundle,
@@ -50,11 +27,10 @@ impl Mode {
         use FileAction::*;
         Some(match f {
             Open => Self::Open,
-            Save | SaveAs => Self::Save(Format::Lrs),
+            Save | SaveAs => Self::Save,
             ImportBundle => Self::ImportBundle,
             ExportMemory => Self::ExportMemory,
             ImportMemory | ImportPlugin { .. } => Self::Memory,
-            ImportLibrary => Self::Library,
             LoadPlugin => Self::Plugin,
             ChoosePluginFallback => Self::Directory,
             AddLibraryDirectory => Self::LibraryDirectory,
@@ -64,20 +40,16 @@ impl Mode {
     }
     pub fn text(self) -> (&'static str, &'static str) {
         match self {
-            Self::Open => ("Open circuit", "Project files (.circ, .lrs, .lrsb)"),
+            Self::Open => ("Open circuit", "Project files (.lrs, .lrsb)"),
             Self::ExportBundle => ("Export Portable Bundle…", "Portable bundle (*.lrsb)"),
             Self::ImportBundle => ("Import Portable Bundle…", "Portable bundle (*.lrsb)"),
             Self::BundleDirectory => (
                 "Choose destination folder",
                 "Choose where to import the project.",
             ),
-            Self::Save(_) => ("Save circuit as", "Save as type"),
+            Self::Save => ("Save circuit as", "Slew Project (*.lrs)"),
             Self::NativeLibrary => ("Relink…", "Slew Project (*.lrs)"),
             Self::InstallLibrary => ("Install Library File…", "Library files (*.lrs, *.wasm)"),
-            Self::Library => (
-                "Load .circ Library…",
-                "Import an editable snapshot; saved projects do not need the source library.",
-            ),
             Self::Plugin => (
                 "Load Wasm Plugin…",
                 "Wasm plugins provide component graphics and behavior.",
@@ -107,9 +79,7 @@ impl Mode {
         Some(match self {
             Self::BundleDirectory | Self::LibraryDirectory | Self::Directory => return None,
             Self::ExportBundle | Self::ImportBundle => "lrsb",
-            Self::Save(f) => f.extension(),
-            Self::Open | Self::Library => "circ",
-            Self::NativeLibrary | Self::InstallLibrary => "lrs",
+            Self::Save | Self::Open | Self::NativeLibrary | Self::InstallLibrary => "lrs",
             Self::Plugin => "wasm",
             Self::Memory | Self::ExportMemory => "hex",
             Self::ExportImage => "png",
@@ -119,7 +89,7 @@ impl Mode {
     pub fn saving(self) -> bool {
         matches!(
             self,
-            Self::Save(_)
+            Self::Save
                 | Self::ExportBundle
                 | Self::ExportImage
                 | Self::ExportMemory
@@ -131,8 +101,7 @@ impl Mode {
             self.extension()
                 .is_some_and(|ext| s.eq_ignore_ascii_case(ext))
                 || self == Self::InstallLibrary && s.eq_ignore_ascii_case("wasm")
-                || self == Self::Open
-                    && (s.eq_ignore_ascii_case("lrs") || s.eq_ignore_ascii_case("lrsb"))
+                || self == Self::Open && s.eq_ignore_ascii_case("lrsb")
         })
     }
     pub fn validate(self, mut path: PathBuf) -> Result<PathBuf, String> {
@@ -154,14 +123,14 @@ impl Mode {
         }
         if !self.accepts(&path) {
             return Err(match self {
+                Self::Open => "Choose a .lrs project or .lrsb bundle.",
                 Self::ExportBundle | Self::ImportBundle => "Choose a .lrsb file.",
                 Self::Settings(_) => "Choose a .json settings file.",
                 Self::ExportImage => "Choose a .png image file.",
                 Self::Memory | Self::ExportMemory => "Choose a regular .hex file.",
                 Self::InstallLibrary => "Choose a .lrs or .wasm library.",
                 Self::Plugin => "Choose a regular .wasm file.",
-                Self::Library => "Choose a regular .circ file.",
-                _ => "Choose a project file with the indicated extension.",
+                _ => "Choose a .lrs project file.",
             }
             .into());
         }
@@ -319,17 +288,6 @@ impl Picker {
     pub fn pending(&self) -> bool {
         self.pending
     }
-    pub fn select_format(&mut self, format: Format) {
-        let path = Path::new(&self.filename);
-        if Mode::Open.accepts(path) {
-            self.filename = path
-                .with_extension(format.extension())
-                .to_string_lossy()
-                .into_owned()
-        }
-        self.clear_selection();
-        self.mode = Mode::Save(format)
-    }
     /// Perform the filesystem work for one request off the foreground thread.
     /// Install a listing only if the requesting picker is still current.
     pub fn resolve(
@@ -401,7 +359,6 @@ pub enum Op {
     Visit(PathBuf),
     /// A complete selection returned by a host picker, validated off the UI thread.
     Choose(PathBuf),
-    Format(Format),
     Select(usize, bool),
     Submit,
 }
@@ -550,7 +507,6 @@ impl super::DialogState {
                     directory = p.directory.join(&p.path)
                 }
             }
-            Op::Format(f) => p.select_format(*f),
             Op::Select(i, double) => {
                 if p.raw || !p.select(*i) {
                     return Effect::None;
@@ -619,7 +575,7 @@ impl super::DialogState {
                 Update::List {
                     crumb: (initial || changed).then_some(current),
                     changed,
-                    filename: (initial || matches!(op, Op::Format(_))).then(|| p.filename.clone()),
+                    filename: initial.then(|| p.filename.clone()),
                 }
             }
             Err(e) => {
@@ -636,13 +592,12 @@ mod tests {
     #[test]
     fn mode_filters_match_typed_extensions() {
         for (mode, valid) in [
-            (Mode::Open, "a.CiRC"),
+            (Mode::Open, "a.LRSB"),
             (Mode::Open, "a.LRS"),
-            (Mode::Save(Format::Circ), "a.circ"),
+            (Mode::Save, "a.lrs"),
             (Mode::Memory, "a.HEX"),
             (Mode::ExportMemory, "a.HEX"),
             (Mode::Plugin, "a.WASM"),
-            (Mode::Library, "a.circ"),
             (Mode::ExportImage, "a.png"),
             (Mode::Settings(SettingsFileAction::Import), "a.json"),
             (Mode::Settings(SettingsFileAction::Export), "a.json"),
@@ -652,16 +607,16 @@ mod tests {
             assert!(mode.validate("a.txt".into()).is_err());
             assert_eq!(mode.validate("a".into()).is_ok(), mode.saving());
         }
-        for mode in [Mode::Library, Mode::Memory, Mode::Directory] {
+        for mode in [Mode::Memory, Mode::Directory] {
             assert!(!mode.accepts(Path::new("x.lrs")))
         }
-        let mut picker = Picker::new(Mode::Save(Format::Lrs), PathBuf::new(), "file.LRS");
-        picker.select_format(Format::Circ);
-        assert_eq!(picker.filename, "file.circ");
+        for mode in [Mode::Open, Mode::Save] {
+            assert!(mode.validate("file.circ".into()).is_err());
+        }
         assert_eq!(
-            picker.mode.validate("file".into()).unwrap(),
-            PathBuf::from("file.circ")
-        )
+            Mode::Save.validate("file".into()).unwrap(),
+            PathBuf::from("file.lrs")
+        );
     }
     #[test]
     fn directory_is_canonical_and_lists_only_folders() {

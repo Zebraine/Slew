@@ -43,6 +43,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let p = if sample == "large-rom-pla" {
             memory_board()
         } else {
+            if !slew_file::is_project_path(std::path::Path::new(&sample)) {
+                return Err("Expected a .lrs study sample.".into());
+            }
             let mut bytes = Vec::new();
             File::open(&sample)?
                 .take(slew_file::MAX_BYTES as u64 + 1)

@@ -62,7 +62,6 @@ fn version_selection_is_minimal_and_preserves_library_and_frame_precedence() {
     let mut p = project([Component::new(Kind::HexDisplay, Point::ZERO)]);
     let original = serialize_native(&p).unwrap();
     assert!(!p.has_v4_primitives());
-    assert!(crate::ProjectFormat::Circ.export(&p).is_ok());
     let io = &serde_json::to_value(Native::encode(&p).unwrap()).unwrap()["circuits"][0]["components"]
         [0]["properties"]["io"];
     assert!(io.get("hex_digits").is_none() && io.get("hex_show_dp").is_none());
@@ -103,7 +102,7 @@ fn version_selection_is_minimal_and_preserves_library_and_frame_precedence() {
 }
 
 #[test]
-fn each_native_extension_roundtrips_exactly_and_refuses_legacy_formats() {
+fn each_native_extension_roundtrips_exactly_and_refuses_older_versions() {
     for part in v4_parts() {
         let p = project([part]);
         assert!(p.has_v4_primitives());
@@ -112,13 +111,6 @@ fn each_native_extension_roundtrips_exactly_and_refuses_legacy_formats() {
         let restored = parse_native(&bytes).unwrap();
         assert_eq!(restored, p);
         assert_eq!(serialize_native(&restored).unwrap(), bytes);
-        assert!(
-            crate::ProjectFormat::Circ
-                .export(&p)
-                .unwrap_err()
-                .0
-                .contains("v4")
-        );
         for v in 1..=3 {
             let mut dto = Native::encode(&p).unwrap();
             dto.version = v;

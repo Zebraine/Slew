@@ -39,8 +39,6 @@ struct DocumentCheckpoint {
     saved_revision: u64,
     dirty: bool,
     baseline: Option<String>,
-    warnings: Vec<String>,
-    partial: bool,
     label: Option<String>,
     lease: MemoryLease,
 }
@@ -69,7 +67,7 @@ impl DocumentCheckpoint {
         if !self.dirty && self.baseline == session.sha256 {
             return Ok(false);
         }
-        Ok(digest::sha256(&saveable(&self.project, &session.path)?) != *hash)
+        Ok(digest::sha256(&saveable(&self.project)?) != *hash)
     }
 }
 
@@ -84,11 +82,6 @@ impl Session {
         // Charge the full size per handle even when the Arc is shared.
         let bytes = self.source.bytes()
             + size_of::<DocumentCheckpoint>()
-            + self
-                .warnings
-                .iter()
-                .map(|s| size_of::<String>() + s.len())
-                .sum::<usize>()
             + label.as_ref().map_or(0, String::len)
             + self.sha256.as_ref().map_or(0, String::len);
         let store = &mut self.document_checkpoints;
@@ -104,8 +97,6 @@ impl Session {
             saved_revision: self.revision,
             dirty: self.dirty,
             baseline: self.sha256.clone(),
-            warnings: self.warnings.clone(),
-            partial: self.partial,
             label,
             lease,
         };
@@ -135,7 +126,7 @@ impl Session {
         id: &str,
         guard: &Guard,
     ) -> Result<Value> {
-        self.check_baseline(guard, false)?;
+        self.check_guard(guard, false)?;
         let entry = self
             .document_checkpoints
             .entries
@@ -153,8 +144,6 @@ impl Session {
         // The publication baseline and all issued IDs belong to the session.
         self.project = entry.project.clone();
         self.source = entry.source.clone();
-        self.warnings.clone_from(&entry.warnings);
-        self.partial = entry.partial;
         self.revision = next;
         self.dirty = dirty;
         self.checkpoints.clear();
@@ -260,8 +249,6 @@ pub(crate) struct ForkSeed {
     sha256: Option<String>,
     id_seed: Option<String>,
     seed_direction_case: crate::SeedDirectionCase,
-    warnings: Vec<String>,
-    partial: bool,
     issued: ids::Issued,
 }
 
@@ -289,8 +276,6 @@ impl Service {
             sha256: doc.sha256.clone(),
             id_seed: doc.id_seed.clone(),
             seed_direction_case: doc.seed_direction_case,
-            warnings: doc.warnings.clone(),
-            partial: doc.partial,
             issued: doc.issued.clone(),
         })
     }
@@ -312,8 +297,6 @@ impl Service {
             sha256: seed.sha256,
             id_seed: seed.id_seed,
             seed_direction_case: seed.seed_direction_case,
-            warnings: seed.warnings,
-            partial: seed.partial,
             issued: seed.issued,
             wasm: self.wasm.clone(),
             checkpoints: Checkpoints::default(),

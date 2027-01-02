@@ -1,9 +1,8 @@
 //! Workbench transactions shared by desktop services and shells.
 use super::WorkspaceState;
-use slew_core::{Id, LibraryImport, MemoryContents, Project, plugin::PluginSource};
+use slew_core::{Id, MemoryContents, Project, plugin::PluginSource};
 use slew_editor::{
-    Language, PluginImportTarget, Settings, SimulationView, libraries::LibraryGroup,
-    project::options::ProjectOptions,
+    Language, PluginImportTarget, Settings, SimulationView, project::options::ProjectOptions,
 };
 
 pub trait WorkspaceExt {
@@ -22,7 +21,6 @@ pub trait WorkspaceExt {
         self.options().needs_plugin_resolution()
     }
     fn set_plugin_sources(&mut self, sources: Vec<PluginSource>);
-    fn apply_library_import(&mut self, import: LibraryImport);
     fn plugin_import_target(&self, id: Id, import: usize) -> Option<PluginImportTarget>;
     fn complete_plugin_import(
         &mut self,
@@ -72,7 +70,6 @@ impl WorkspaceExt for WorkspaceState {
     fn options(&self) -> ProjectOptions<'_> {
         ProjectOptions {
             project: self.project(),
-            libraries: &self.groups,
             plugins: &self.libraries,
             fallback_sources: &self.host.fallback_sources,
         }
@@ -84,13 +81,6 @@ impl WorkspaceExt for WorkspaceState {
             self.editor.session.project.plugin_sources = sources;
             self.editor.record(before);
         }
-    }
-    fn apply_library_import(&mut self, import: LibraryImport) {
-        self.commands().finish_edit();
-        let before = self.editor.snapshot();
-        self.groups
-            .push(LibraryGroup::install(&mut self.editor.session, import));
-        self.editor.record(before);
     }
     fn plugin_import_target(&self, id: Id, import: usize) -> Option<PluginImportTarget> {
         PluginImportTarget::capture(

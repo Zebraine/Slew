@@ -6,7 +6,6 @@ use slew_editor::{plugins, workspace::library::groups};
 pub struct Explorer<'a> {
     pub builtins: Vec<(&'static str, Vec<Kind>)>,
     pub local: Vec<&'a CircuitDefinition>,
-    pub snapshots: Vec<CircuitGroup<'a>>,
     pub libraries: Vec<CircuitGroup<'a>>,
     pub plugins: Vec<(usize, Vec<usize>)>,
 }
@@ -49,7 +48,6 @@ impl WorkspaceState {
         let mut view = Explorer {
             builtins: vec![],
             local: vec![],
-            snapshots: vec![],
             libraries: vec![],
             plugins: vec![],
         };
@@ -89,26 +87,8 @@ impl WorkspaceState {
         }
         if tab == LayoutTab::Circuits || search {
             for c in &project.circuits {
-                if !c.is_read_only()
-                    && !self.groups.iter().any(|g| g.circuits.contains(&c.id))
-                    && matches(&c.name, q)
-                {
+                if !c.is_read_only() && matches(&c.name, q) {
                     view.local.push(c);
-                }
-            }
-            for g in &self.groups {
-                let circuits: Vec<_> = g
-                    .circuits
-                    .iter()
-                    .filter_map(|&id| project.circuit(id))
-                    .filter(|c| !c.is_read_only() && (matches(&c.name, q) || matches(&g.name, q)))
-                    .collect();
-                if !circuits.is_empty() {
-                    view.snapshots.push(CircuitGroup {
-                        key: format!("lib/{}", g.circuits[0]),
-                        name: &g.name,
-                        circuits,
-                    });
                 }
             }
             for lib in &project.circuit_libraries {

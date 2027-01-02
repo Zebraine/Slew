@@ -129,13 +129,13 @@ fn keyboard_events_drive_held_and_queue_signals() {
 fn root_plugin_actions_report_execution_errors() {
     let dir = std::env::temp_dir().join(format!("cli-action-{:016x}", getrandom::u64().unwrap()));
     fs::create_dir(&dir).unwrap();
-    let path = dir.join("registers.circ");
+    let path = dir.join("registers.lrs");
     let (_modules, project) = register_file();
-    let xml = slew_file::serialize(&project).unwrap();
-    fs::write(&path, &xml).unwrap();
+    let bytes = super::memory_project::native(project);
+    fs::write(&path, &bytes).unwrap();
     let root = dir.to_str().unwrap();
     let mut cli = Client::start(&["--root", root, "serve"]);
-    let session = cli.data("project_open", json!({"path":"registers.circ"}))["session_id"].clone();
+    let session = cli.data("project_open", json!({"path":"registers.lrs"}))["session_id"].clone();
     for (tool, mut args, expected_error) in [
         (
             "simulation_plugin_action",
@@ -187,6 +187,6 @@ fn root_plugin_actions_report_execution_errors() {
         assert_eq!(response["error"]["code"].as_str(), expected_error);
     }
     cli.finish();
-    assert_eq!(fs::read(&path).unwrap(), xml.as_bytes());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
     fs::remove_dir_all(dir).unwrap();
 }

@@ -1,6 +1,6 @@
 //! Disk transactions. A failed load or save never advances the document baseline.
 use slew_core::Project;
-use slew_file::{MAX_BYTES, ProjectFormat, native::IdentityAssignments};
+use slew_file::{MAX_BYTES, native::IdentityAssignments};
 use std::{
     fs,
     io::Read,
@@ -11,22 +11,17 @@ type Result<T> = std::result::Result<T, String>;
 pub enum SaveMode<'a> {
     Current,
     /// The file chooser observed absence, or the user confirmed these exact bytes.
-    Selected(ProjectFormat, Option<&'a [u8]>),
+    Selected(Option<&'a [u8]>),
 }
 #[derive(Default)]
 pub struct Storage {
     pub path: Option<PathBuf>,
-    pub protected: Option<PathBuf>,
     // Relative circuit hints in the undo history keep their original base across Save As.
     pub(crate) library_base: Option<PathBuf>,
     baseline: Project,
     saved_checkpoint: Option<u64>,
-    partial_warnings: Vec<String>,
-    format: ProjectFormat,
     identities: std::cell::RefCell<IdentityAssignments>,
     disk: Vec<u8>,
-    // Explicit legacy exports include identities allocated for live editor objects.
-    tagged_legacy: bool,
     recovered: bool,
     // The source changed between the last normal load/save and crash recovery.
     conflicting_source: Option<u64>,
@@ -53,14 +48,9 @@ impl Storage {
         self.saved_checkpoint
             .map_or_else(|| self.dirty(project), |saved| saved != checkpoint)
     }
-    pub fn recovered(
-        source: Option<&Path>,
-        expected: Option<u64>,
-        format: ProjectFormat,
-    ) -> Result<Self> {
+    pub fn recovered(source: Option<&Path>, expected: Option<u64>) -> Result<Self> {
         let mut state = Self {
             recovered: true,
-            format,
             ..Default::default()
         };
         if let Some(path) = source {
@@ -79,69 +69,38 @@ impl Storage {
         Ok(state)
     }
     #[cfg(any(test, feature = "test-support"))]
-    pub fn load(&mut self, path: &Path) -> Result<(Project, Vec<String>)> {
-        self.prepare(destination(path)?, &Default::default())
+    pub fn load(&mut self, path: &Path) -> Result<Project> {
+        self.prepare(project_destination(path)?, &Default::default())
     }
     pub(crate) fn prepare(
         &mut self,
         path: PathBuf,
         cancel: &crate::background::Cancellation,
-    ) -> Result<(Project, Vec<String>)> {
+    ) -> Result<Project> {
         cancel.check()?;
         let bytes = read(&path)?;
         cancel.check()?;
-        let format = ProjectFormat::binding(&path);
-        let mut import = format.parse(&bytes).map_err(|e| e.to_string())?;
+        let mut project = slew_file::parse_native(&bytes).map_err(|e| e.to_string())?;
         cancel.check()?;
-        let mut identities = IdentityAssignments::default();
-        if format == ProjectFormat::Circ {
-            identities
-                .reserve(&import.document)
-                .map_err(|e| e.to_string())?;
-        }
-        self.identities = identities.into();
-        self.format = format;
-        self.tagged_legacy = false;
-        self.partial_warnings = if import.partial {
-            import.warnings.clone()
-        } else {
-            vec![]
-        };
-        crate::plugins::absolutize(&mut import.document, &crate::plugins::base(Some(&path)));
+        self.identities = Default::default();
+        crate::plugins::absolutize(&mut project, &crate::plugins::base(Some(&path)));
         self.recovered = false;
         self.conflicting_source = None;
         self.saved_checkpoint = None;
         self.library_base = path.parent().map(Path::to_owned);
-        self.baseline = import.document.clone();
-        self.protected = (!import.warnings.is_empty()).then(|| path.clone());
+        self.baseline = project.clone();
         self.path = Some(path);
         self.disk = bytes;
-        Ok((import.document, import.warnings))
+        Ok(project)
     }
-    pub fn bound_format(&self) -> ProjectFormat {
-        self.format
-    }
-    pub fn encode(&self, format: ProjectFormat, p: &mut Project) -> Result<Vec<u8>> {
-        if format == ProjectFormat::Lrs || self.tagged_legacy {
-            self.identities
-                .borrow_mut()
-                .complete(p)
-                .map_err(|e| e.to_string())?;
-        }
-        format.serialize(p).map_err(|e| e.to_string())
-    }
-    fn require_complete(&self) -> Result<()> {
-        if !self.partial_warnings.is_empty() {
-            return Err(format!(
-                "{}\n{}",
-                slew_editor::i18n::tr("Cannot convert a partial project."),
-                self.partial_warnings.join("\n")
-            ));
-        }
-        Ok(())
+    pub fn encode(&self, p: &mut Project) -> Result<Vec<u8>> {
+        self.identities
+            .borrow_mut()
+            .complete(p)
+            .map_err(|e| e.to_string())?;
+        slew_file::serialize_native(p).map_err(|e| e.to_string())
     }
     pub(crate) fn bundle_project(&self, project: &Project) -> Result<Project> {
-        self.require_complete()?;
         let mut copy = project.clone();
         self.identities
             .borrow_mut()
@@ -167,48 +126,18 @@ impl Storage {
         mode: SaveMode<'_>,
         backup_before_save: bool,
     ) -> Result<()> {
-        let path = destination(path)?;
-        if self.protected.as_ref() == Some(&path) {
-            return Err("This import omitted unsupported content. Save to a different file to protect the original.".into());
-        }
-        let (format, expected) = match mode {
+        let path = project_destination(path)?;
+        let expected = match mode {
             SaveMode::Current => {
                 if self.path.as_ref() != Some(&path) || self.conflicting_source.is_some() {
                     return Err(CHANGED.into());
                 }
-                (self.format, Some(self.disk.as_slice()))
+                Some(self.disk.as_slice())
             }
-            SaveMode::Selected(format, expected) => {
-                if ProjectFormat::from_extension(&path) != Some(format) {
-                    return Err("Choose a project file with the indicated extension.".into());
-                }
-                if format == ProjectFormat::Lrs {
-                    self.require_complete()?;
-                }
-                (format, expected)
-            }
+            SaveMode::Selected(expected) => expected,
         };
         let mut portable = self.portable(project, &crate::plugins::base(Some(&path)));
-        let legacy_export = matches!(mode, SaveMode::Selected(ProjectFormat::Circ, _));
-        let bytes = if legacy_export {
-            self.identities
-                .borrow_mut()
-                .complete(&mut portable)
-                .map_err(|e| e.to_string())?;
-            format.export(&portable).map_err(|e| e.to_string())?
-        } else {
-            self.encode(format, &mut portable)?
-        };
-        if backup_before_save
-            && expected.is_some()
-            && let Some(protected) = &self.protected
-        {
-            let mut backup = path.as_os_str().to_owned();
-            backup.push(".bak");
-            if protected == Path::new(&backup) {
-                return Err("The backup would replace the protected source. Choose a different destination.".into());
-            }
-        }
+        let bytes = self.encode(&mut portable)?;
         use slew_preferences::storage::{CopyError, WriteError, write_project_copy};
         write_project_copy(&path, &bytes, expected, backup_before_save, MAX_BYTES).map_err(
             |error| match error {
@@ -221,9 +150,6 @@ impl Storage {
                 ),
             },
         )?;
-        self.tagged_legacy = format == ProjectFormat::Circ && (legacy_export || self.tagged_legacy);
-        self.partial_warnings.clear();
-        self.format = format;
         self.library_base
             .get_or_insert_with(|| crate::plugins::base(self.path.as_deref()));
         self.path = Some(path);
@@ -232,7 +158,6 @@ impl Storage {
         self.conflicting_source = None;
         self.saved_checkpoint = None;
         self.baseline = project.clone();
-        self.protected = None;
         Ok(())
     }
 }
@@ -259,6 +184,18 @@ fn read_bytes(file: fs::File, regular_file_message: &str) -> Result<Vec<u8>> {
     }
     Ok(bytes)
 }
+pub(crate) fn project_destination(path: &Path) -> Result<PathBuf> {
+    const INVALID: &str = "Choose a .lrs project file.";
+    if !slew_file::is_project_path(path) {
+        return Err(INVALID.into());
+    }
+    let target = destination(path)?;
+    if !slew_file::is_project_path(&target) {
+        return Err(INVALID.into());
+    }
+    Ok(target)
+}
+
 pub(crate) fn destination(path: &Path) -> Result<PathBuf> {
     if path.exists() {
         if !path.is_file() {

@@ -2,7 +2,7 @@ use slew_core::{Component, Facing, Gate, GateSize, Kind, Point};
 
 #[test]
 fn input_count_validation_and_serialization_belong_to_the_active_gate_family() {
-    use crate::{Document, parse, serialize};
+    use crate::{Document, parse_native, serialize_native};
     use slew_core::{Circuit, Parity};
     for (kind, maximum) in [(Kind::Gate(Gate::And), 8), (Kind::Parity(Parity::Odd), 32)] {
         let mut c = Component::new(kind, Point::new(300, 300));
@@ -18,23 +18,17 @@ fn input_count_validation_and_serialization_belong_to_the_active_gate_family() {
             }
             let mut circuit = Circuit::default();
             let id = circuit.add_component(c.clone());
-            let serialized = serialize(&Document::single("main", circuit));
+            let serialized = super::encode(Document::single("main", circuit));
             if !(2..=maximum).contains(&count) {
                 assert!(serialized.is_err(), "{kind:?}: {count}");
                 continue;
             }
             let serialized = serialized.unwrap();
-            let imported = parse(&serialized).unwrap();
-            assert!(imported.warnings.is_empty());
-            let actual = imported
-                .document
-                .main_circuit()
-                .circuit
-                .component(id)
-                .unwrap();
+            let imported = parse_native(&serialized).unwrap();
+            let actual = imported.main_circuit().circuit.component(id).unwrap();
             assert_eq!(actual.input_count(), count);
             assert_eq!(actual.ports(), c.ports());
-            assert_eq!(serialize(&imported.document).unwrap(), serialized);
+            assert_eq!(serialize_native(&imported).unwrap(), serialized);
         }
     }
 }

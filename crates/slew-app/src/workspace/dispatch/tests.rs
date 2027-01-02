@@ -61,7 +61,7 @@ fn drain_takes_all_channels_once_in_queue_order_and_retains_analysis_owner() {
     s.place_pin();
     let root = s.model.editor.session.project.main;
     let mut panels = DialogState::default();
-    assert!(panels.open_page(&mut s.model, Dialog::Analysis(root), false));
+    assert!(panels.open_page(&mut s.model, Dialog::Analysis(root)));
     let files = [FileAction::Save, FileAction::OpenRecent(3)];
     let simulation = [SimulationAction::Reset, SimulationAction::Tick];
     let dialogs = [Dialog::Settings, Dialog::Analysis(root)];

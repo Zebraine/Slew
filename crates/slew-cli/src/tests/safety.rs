@@ -3,7 +3,8 @@ use super::{Temp, open};
 use crate::{Operation, Request, Service};
 use std::{collections::BTreeSet, fs, path::Path};
 
-const CIRCUIT: &str = r#"<project version="1.0" source="logisim-rs-plugin-v1"><main name="main"/><circuit name="main"/></project>"#;
+static CIRCUIT: std::sync::LazyLock<Vec<u8>> =
+    std::sync::LazyLock::new(|| super::native_bytes(slew_core::Project::default()));
 const PREFS: &[u8] = br#"{"version":16}"#;
 
 fn patch_settings(path: &Path, dry_run: bool) -> Request {
@@ -25,21 +26,18 @@ fn rooted_paths_allow_inside_reads_and_writes_and_reject_outside_before_io() {
     let other = temp.0.join("work-other");
     fs::create_dir_all(root.join("sub")).unwrap();
     fs::create_dir(&other).unwrap();
-    fs::write(root.join("example.circ"), CIRCUIT).unwrap();
+    fs::write(root.join("example.lrs"), &*CIRCUIT).unwrap();
     fs::write(root.join("prefs.json"), PREFS).unwrap();
     fs::write(other.join("prefs.json"), PREFS).unwrap();
     let mut s = Service::with_root(&root).unwrap();
-    let id = open(&mut s, Path::new("sub/../example.circ"));
+    let id = open(&mut s, Path::new("sub/../example.lrs"));
     s.call(Request::ProjectSave {
         session: id,
         guard: Default::default(),
         backup: true,
     })
     .unwrap();
-    assert_eq!(
-        fs::read(root.join("example.circ.bak")).unwrap(),
-        CIRCUIT.as_bytes()
-    );
+    assert_eq!(fs::read(root.join("example.lrs.bak")).unwrap(), *CIRCUIT);
     let changed = s
         .call(patch_settings(&root.join("prefs.json"), false))
         .unwrap();
@@ -67,7 +65,7 @@ fn rooted_paths_allow_inside_reads_and_writes_and_reject_outside_before_io() {
     assert_eq!(fs::read(other.join("prefs.json")).unwrap(), PREFS);
     assert_eq!(
         s.call(Request::ProjectOpen {
-            path: "missing.circ".into()
+            path: "missing.lrs".into()
         })
         .unwrap_err()
         .code,
@@ -82,17 +80,17 @@ fn rooted_links_resolve_inside_and_refuse_external_or_dangling_targets_and_sidec
     let temp = Temp::new();
     let root = temp.0.join("work");
     fs::create_dir_all(root.join("nested")).unwrap();
-    let source = root.join("nested/example.circ");
-    fs::write(&source, CIRCUIT).unwrap();
+    let source = root.join("nested/example.lrs");
+    fs::write(&source, &*CIRCUIT).unwrap();
     fs::write(root.join("nested/prefs.json"), PREFS).unwrap();
-    fs::write(temp.0.join("other.circ"), CIRCUIT).unwrap();
+    fs::write(temp.0.join("other.lrs"), &*CIRCUIT).unwrap();
     symlink("nested", root.join("alias")).unwrap();
     symlink(&temp.0, root.join("external")).unwrap();
-    symlink(temp.0.join("other.circ"), root.join("file-link")).unwrap();
+    symlink(temp.0.join("other.lrs"), root.join("file-link")).unwrap();
     symlink(temp.0.join("absent"), root.join("dangling")).unwrap();
     symlink(&root, temp.0.join("root-link")).unwrap();
     let mut s = Service::with_root(&temp.0.join("root-link")).unwrap();
-    let id = open(&mut s, &temp.0.join("root-link/alias/example.circ"));
+    let id = open(&mut s, &temp.0.join("root-link/alias/example.lrs"));
     assert!(
         s.call(Request::SettingsGet {
             config: "alias/prefs.json".into()
@@ -100,7 +98,7 @@ fn rooted_links_resolve_inside_and_refuse_external_or_dangling_targets_and_sidec
         .is_ok()
     );
     for path in [
-        "external/other.circ",
+        "external/other.lrs",
         "external/missing",
         "file-link",
         "dangling",
@@ -119,7 +117,7 @@ fn rooted_links_resolve_inside_and_refuse_external_or_dangling_targets_and_sidec
         backup: true,
     };
     for ext in ["lock", "bak"] {
-        let link = root.join(format!("nested/example.circ.{ext}"));
+        let link = root.join(format!("nested/example.lrs.{ext}"));
         symlink(temp.0.join("absent"), &link).unwrap();
         assert_eq!(s.call(save()).unwrap_err().code, "path_outside_root");
         assert_eq!(fs::read_dir(root.join("nested")).unwrap().count(), 3);
@@ -138,23 +136,23 @@ fn rooted_links_resolve_inside_and_refuse_external_or_dangling_targets_and_sidec
     symlink(&temp.0, root.join("nested")).unwrap();
     assert_eq!(s.call(save()).unwrap_err().code, "path_outside_root");
     assert_eq!(
-        fs::read(root.join("original/example.circ")).unwrap(),
-        CIRCUIT.as_bytes()
+        fs::read(root.join("original/example.lrs")).unwrap(),
+        *CIRCUIT
     );
     assert!(!temp.0.join("absent").exists());
-    assert!(!temp.0.join("example.circ.lock").exists());
+    assert!(!temp.0.join("example.lrs.lock").exists());
 }
 
 #[test]
 fn sixty_four_live_sessions_per_service_and_closing_releases_one_slot() {
     let temp = Temp::new();
-    let path = temp.0.join("test.circ");
-    fs::write(&path, CIRCUIT).unwrap();
+    let path = temp.0.join("test.lrs");
+    fs::write(&path, &*CIRCUIT).unwrap();
     let mut s = Service::default();
     let mut ids = BTreeSet::new();
     for _ in 0..64 {
         let bad = Request::ProjectOpen {
-            path: temp.0.join("missing.circ"),
+            path: temp.0.join("missing.lrs"),
         };
         assert_eq!(s.call(bad).unwrap_err().code, "not_found");
         let id = open(&mut s, &path);

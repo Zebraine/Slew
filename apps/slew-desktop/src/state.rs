@@ -651,7 +651,7 @@ impl State {
             Effect::ActivateMenuRow { depth, index } => return self.menu_row(depth, index, true),
             Effect::PanelEvent(e) => self.panel(e),
             Effect::OpenDialog(d) => {
-                if self.panels.open_page(&mut self.m, d, self.doc.partial) {
+                if self.panels.open_page(&mut self.m, d) {
                     self.shell.reset_pointer = true;
                     self.shell.opened.push(d)
                 }

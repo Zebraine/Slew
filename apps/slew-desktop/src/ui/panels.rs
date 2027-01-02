@@ -320,24 +320,7 @@ fn picker_view(s: &State, t: Theme, p: &picker::Picker) -> DialogSpec {
             .focus_ring(2., 1., t.focus)
             .unavailable(t, !enabled),
     );
-    if let picker::Mode::Save(fmt) = p.mode {
-        let mut formats = line().key("formats").flex_wrap();
-        for f in [picker::Format::Lrs, picker::Format::Circ] {
-            formats = formats.child(
-                event(s, t, f.label(), f.extension(), E::Picker(P::Format(f))).checked(f == fmt),
-            )
-        }
-        c = c.child(formats);
-        if fmt == picker::Format::Circ {
-            c = c.child(
-                label(t, tr(picker::LEGACY_WARNING))
-                    .key("legacyWarning")
-                    .wrap(),
-            )
-        }
-    } else {
-        c = c.child(label(t, tr(hint)).key("modeHint").wrap());
-    }
+    c = c.child(label(t, tr(hint)).key("modeHint").wrap());
     if let Some(e) = &p.error {
         c = c.child(label(t, tr(e)).key("error").wrap())
     }
@@ -526,32 +509,16 @@ fn host(s: &State, t: Theme, d: &H, viewport: [f32; 2]) -> DialogSpec {
             };
             ("recovery", "Recovery", Some(actions))
         }
-        H::Replace(path)
-        | H::ReplaceImage(path)
-        | H::ReplaceSettings(path)
-        | H::ConfirmLegacy(path) => {
+        H::Replace(path) | H::ReplaceImage(path) | H::ReplaceSettings(path) => {
             c = c.child(label(t, path.display().to_string()).wrap());
-            if matches!(d, H::ConfirmLegacy(_)) {
-                c = c.child(
-                    label(t, tr(picker::LEGACY_WARNING))
-                        .key("legacyWarning")
-                        .wrap(),
-                );
-                (
-                    "legacy",
-                    "Legacy Logisim (*.circ)",
-                    Some(footer(vec![cancel()], response("Save", "save", R::Save))),
-                )
-            } else {
-                (
-                    "replaceFile",
-                    "Replace existing file?",
-                    Some(footer(
-                        vec![cancel()],
-                        response("Replace", "replace", R::Replace),
-                    )),
-                )
-            }
+            (
+                "replaceFile",
+                "Replace existing file?",
+                Some(footer(
+                    vec![cancel()],
+                    response("Replace", "replace", R::Replace),
+                )),
+            )
         }
         H::ImportSettings { path } => {
             c = c.child(label(t, path.display().to_string()).wrap());
@@ -620,7 +587,7 @@ fn options(s: &State, t: Theme) -> El {
             ))
             .child(label(t, format!("{}   ·   {n}", tr("Issues")))),
     );
-    for (i, (name, count)) in overview.imported_library_counts().enumerate() {
+    for (i, (name, count)) in overview.library_counts().enumerate() {
         c = c.child(
             label(t, format!("{name}  ·  {} {count}", tr("Circuits")))
                 .key(format!("library{i}"))

@@ -27,13 +27,7 @@ fn relative_path_wins_after_bundle_moves_and_absolute_fallback_works() {
     fs::write(temp.path("absolute.wasm"), zero).unwrap();
     p.plugin_sources[0].path = "local.wasm".into();
     p.plugin_sources[0].fallback = temp.path("absolute.wasm").to_string_lossy().into_owned();
-    let resolved = Resolution::new(
-        PluginLoader::default(),
-        &p,
-        temp.path("moved"),
-        None,
-        vec![],
-    );
+    let resolved = Resolution::new(PluginLoader::default(), &p, temp.path("moved"), None);
     assert!(!resolved.missing());
     assert_eq!(output(&resolved, &p), 1);
     let mut normalized = p.clone();
@@ -45,20 +39,13 @@ fn relative_path_wins_after_bundle_moves_and_absolute_fallback_works() {
                 &normalized,
                 temp.path("moved"),
                 None,
-                vec![]
             ),
             &p
         ),
         1
     );
     fs::remove_file(temp.path("moved/local.wasm")).unwrap();
-    let resolved = Resolution::new(
-        PluginLoader::default(),
-        &p,
-        temp.path("moved"),
-        None,
-        vec![],
-    );
+    let resolved = Resolution::new(PluginLoader::default(), &p, temp.path("moved"), None);
     assert!(!resolved.missing());
     assert_eq!(output(&resolved, &p), 0);
 }
@@ -71,7 +58,7 @@ fn explicit_invalid_location_does_not_reuse_old_module_or_fallback() {
     fs::write(temp.path("wrong.wasm"), wrong).unwrap();
     fs::write(temp.path("broken.wasm"), b"not wasm").unwrap();
     p.plugin_sources[0].fallback = temp.path("valid.wasm").to_string_lossy().into_owned();
-    let mut resolution = Resolution::new(PluginLoader::default(), &p, temp.0.clone(), None, vec![]);
+    let mut resolution = Resolution::new(PluginLoader::default(), &p, temp.0.clone(), None);
     assert!(!resolution.missing());
     for path in ["wrong.wasm", "broken.wasm", "absent.wasm"] {
         resolution.rows[0].location = path.into();
@@ -116,70 +103,37 @@ fn explicit_invalid_location_does_not_reuse_old_module_or_fallback() {
                 .bounds[1][0] = 30;
         }
         assert!(
-            Resolution::new(
-                PluginLoader::default(),
-                &changed,
-                temp.0.clone(),
-                None,
-                vec![]
-            )
-            .missing()
+            Resolution::new(PluginLoader::default(), &changed, temp.0.clone(), None,).missing()
         );
     }
 }
 #[test]
-fn save_as_and_library_import_preserve_dependency_bases_without_dirtying_open() {
+fn save_as_preserves_dependency_bases_without_dirtying_open() {
     let temp = Temp::new();
     let (mut p, bytes) = fixture("test.paths", 1);
     fs::create_dir(temp.path("library")).unwrap();
     fs::create_dir(temp.path("saved")).unwrap();
     fs::write(temp.path("library/lib.wasm"), bytes).unwrap();
     p.plugin_sources[0].path = "lib.wasm".into();
-    let original = temp.path("library/source.circ");
-    fs::write(&original, slew_file::serialize(&p).unwrap()).unwrap();
+    let original = temp.path("library/source.lrs");
+    fs::write(&original, crate::test_support::native_bytes(&p)).unwrap();
     let mut storage = Storage::new();
-    let (loaded, warnings) = storage.load(&original).unwrap();
-    assert!(warnings.is_empty());
+    let loaded = storage.load(&original).unwrap();
     assert!(!storage.dirty(&loaded));
     assert!(Path::new(&loaded.plugin_sources[0].path).is_absolute());
-    let destination = temp.path("saved/new.circ");
+    let destination = temp.path("saved/new.lrs");
     storage
-        .save(
-            &loaded,
-            &destination,
-            SaveMode::Selected(slew_file::ProjectFormat::Circ, None),
-            false,
-        )
+        .save(&loaded, &destination, SaveMode::Selected(None), false)
         .unwrap();
-    let disk = slew_file::parse(&fs::read_to_string(&destination).unwrap())
-        .unwrap()
-        .document;
+    let disk = slew_file::parse_native(&fs::read(&destination).unwrap()).unwrap();
     assert_eq!(disk.plugin_sources[0].path, "../library/lib.wasm");
     assert!(!storage.dirty(&loaded));
     assert_eq!(
         output(
-            &Resolution::new(
-                PluginLoader::default(),
-                &disk,
-                temp.path("saved"),
-                None,
-                vec![]
-            ),
+            &Resolution::new(PluginLoader::default(), &disk, temp.path("saved"), None,),
             &disk
         ),
         1
-    );
-    let import = crate::library_import::load(&original, &Project::default()).unwrap();
-    assert!(Path::new(&import.project.plugin_sources[0].path).is_absolute());
-    assert!(
-        !Resolution::new(
-            PluginLoader::default(),
-            &import.project,
-            temp.path("saved"),
-            None,
-            vec![]
-        )
-        .missing()
     );
 }
 
@@ -196,15 +150,8 @@ fn host_directory_is_last_single_basename_and_checks_the_module() {
     let fallback = temp.path("other.wasm");
     project.plugin_sources[0].path = "mod.wasm".into();
     project.plugin_sources[0].fallback = fallback.to_str().unwrap().into();
-    let resolve = |p: &Project| {
-        Resolution::new(
-            PluginLoader::default(),
-            p,
-            temp.0.clone(),
-            Some(&dir),
-            vec![],
-        )
-    };
+    let resolve =
+        |p: &Project| Resolution::new(PluginLoader::default(), p, temp.0.clone(), Some(&dir));
     assert!(resolve(&project).missing());
     let candidate = dir.join("mod.wasm");
     fs::write(&candidate, wrong).unwrap();
@@ -262,7 +209,6 @@ fn inaccessible_directory_candidate_does_not_block_other_sources() {
             &project,
             temp.0.clone(),
             Some(&dir),
-            vec![],
         );
         assert!(resolution.rows[0].loaded.is_some());
         assert!(resolution.rows[1].loaded.is_none());
@@ -294,7 +240,6 @@ fn unreadable_same_name_module_reports_its_path() {
             &project,
             temp.0.clone(),
             Some(&dir),
-            vec![],
         );
         assert!(result.missing());
         assert!(
@@ -334,13 +279,7 @@ fn parallel_rows_preserve_order_priority_locale_and_per_identity_checks() {
     }
     for language in Language::ALL {
         let resolved = with_language(language, || {
-            Resolution::new(
-                PluginLoader::default(),
-                &project,
-                dir.0.clone(),
-                None,
-                vec![],
-            )
+            Resolution::new(PluginLoader::default(), &project, dir.0.clone(), None)
         });
         assert_eq!(
             resolved
@@ -376,13 +315,7 @@ fn separate_paths_overlap_and_a_shared_fallback_is_probed_once_per_pass() {
     let (mut project, wasm) = fixture("test.a", 1);
     let (other, _) = fixture("test.b", 0);
     project.plugin_sources.extend(other.plugin_sources);
-    let mut resolution = Resolution::new(
-        PluginLoader::default(),
-        &project,
-        temp.0.clone(),
-        None,
-        vec![],
-    );
+    let mut resolution = Resolution::new(PluginLoader::default(), &project, temp.0.clone(), None);
     for row in &mut resolution.rows {
         row.source.path = format!("{}.wasm", row.source.plugin);
         row.source.fallback = "shared.wasm".into();
@@ -480,7 +413,6 @@ fn native_store_validates_abi_and_resolves_by_identity_in_tier_order() {
             &p,
             paths.project_dir.clone().unwrap(),
             paths.clone(),
-            vec![],
             &Cancellation::default(),
         );
         assert_eq!(res.rows[0].found, Some(files[i].canonicalize().unwrap()));
@@ -522,7 +454,6 @@ fn native_store_validates_abi_and_resolves_by_identity_in_tier_order() {
         &p,
         paths.project_dir.clone().unwrap(),
         paths,
-        vec![],
         &Cancellation::default(),
     );
     assert!(res.missing());

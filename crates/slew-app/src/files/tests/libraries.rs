@@ -78,8 +78,6 @@ fn explorer_visibility_and_read_only_source_navigation_preserve_history() {
     );
     let menu = crate::menus::project_menu(&h.ws, false, local, false);
     assert!(menu.iter().any(|i| i.label == "Manage Libraries…"));
-    assert!(!menu.iter().any(|i| i.label == "Load Wasm Plugin…"));
-    assert!(!menu.iter().any(|i| i.label == "Load .circ Library…"));
     h.ws.apply_action(Action::Open(id, false));
     assert_eq!(h.ws.library_banner().unwrap().library_name, "Blocks");
     let before = h.ws.project().clone();

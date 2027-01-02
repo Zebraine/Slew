@@ -77,17 +77,10 @@ fn native_v2_remaps_pins_and_preserves_source_identities_and_custom_ports() {
     assert_eq!(o.pin_map[&1], Tag::Component.encode(21));
     assert_eq!(o.pin_map[&2], Tag::Component.encode(22));
     assert_eq!(serialize_native(&reopened).unwrap(), bytes);
-    assert!(
-        crate::ProjectFormat::Circ
-            .export(&p)
-            .unwrap_err()
-            .0
-            .contains("library")
-    );
 }
 
 #[test]
-fn each_v2_feature_selects_the_native_version_and_blocks_lossy_xml_save() {
+fn each_v2_feature_selects_the_native_version() {
     let mut p = Project::default();
     p.main_circuit_mut().circuit.agent_ids.circuit = Some(7);
     let original = serialize_native(&p).unwrap();
@@ -100,8 +93,6 @@ fn each_v2_feature_selects_the_native_version_and_blocks_lossy_xml_save() {
         let bytes = serialize_native(&p).unwrap();
         assert_eq!(&bytes[..6], b"LRS\0\0\x02");
         assert_eq!(parse_native(&bytes).unwrap(), p);
-        assert!(crate::serialize(&p).is_err());
-        assert!(crate::ProjectFormat::Circ.export(&p).is_err());
         p.main_circuit_mut().visibility = CircuitVisibility::Public;
         p.circuit_libraries.clear();
         assert_eq!(serialize_native(&p).unwrap(), original);
@@ -230,45 +221,6 @@ fn persistent_targets_survive_reordering_and_reject_bad_references() {
 }
 
 #[test]
-fn legacy_course_identity_survives_native_conversion_and_explicit_xml_export() {
-    use crate::ProjectFormat::Circ;
-    let xml = br##"<project source="logisim-rs-plugin-v1" version="1.0">
-        <lib name="course-wasm" desc="logisim-rs#plugin-v1">
-            <a name="sources" val='[{"plugin":"org.logisim-rs.course","version":"1.0.0","path":"course.wasm","fallback":""}]'/>
-        </lib>
-        <main name="top"/><circuit name="top">
-            <comp lib="course-wasm" name="probe" loc="(100,100)">
-                <a name="definition" val='{"plugin":"org.logisim-rs.course","version":"1.0.0",
-                    "tool":{"id":"probe","name":"Probe","bounds":[[-20,-20],[20,20]],
-                    "ports":[{"id":"in","label":"Data","at":[-20,0],"width":32,"output":false}],
-                    "graphics":[],"properties":[],"actions":[]},"properties":{}}'/>
-            </comp>
-        </circuit>
-    </project>"##;
-    let mut import = Circ.parse(xml).unwrap();
-    assert!(!import.partial && import.warnings.is_empty());
-    IdentityAssignments::default()
-        .complete(&mut import.document)
-        .unwrap();
-    let bytes = serialize_native(&import.document).unwrap();
-    let native = parse_native(&bytes).unwrap();
-    assert_eq!(serialize_native(&native).unwrap(), bytes);
-    let exported = Circ.export(&native).unwrap();
-    let reopened = Circ.parse(&exported).unwrap();
-    assert!(!reopened.partial && reopened.warnings.is_empty());
-    assert_eq!(serialize_native(&reopened.document).unwrap(), bytes);
-    let [source] = reopened.document.plugin_sources.as_slice() else {
-        panic!("expected one legacy source")
-    };
-    let part = &reopened.document.main_circuit().circuit.components[0];
-    assert_eq!(part.plugin.as_ref().unwrap().plugin, source.plugin);
-    assert_eq!(source.plugin, "org.logisim-rs.course");
-    assert_eq!(source.version, "1.0.0");
-    assert_eq!(source.path, "course.wasm");
-    assert!(source.fallback.is_empty());
-}
-
-#[test]
 fn native_examples_round_trip_exactly_and_use_portable_dependencies() {
     let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
     for (base, count, prefix) in [
@@ -329,8 +281,7 @@ fn native_examples_round_trip_exactly_and_use_portable_dependencies() {
 }
 
 #[test]
-fn showcase_preserves_documents_and_ids_through_explicit_legacy_export() {
-    use crate::ProjectFormat::{Circ, Lrs};
+fn showcase_preserves_documents_and_ids() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
     for (name, parts, wires) in [
         ("adder", 6, 10),
@@ -339,14 +290,9 @@ fn showcase_preserves_documents_and_ids_through_explicit_legacy_export() {
     ] {
         let bytes = std::fs::read(dir.join(format!("{name}.lrs"))).unwrap();
         assert_eq!(&bytes[..6], b"LRS\0\0\x01");
-        let native = Lrs.parse(&bytes).unwrap().document;
+        let native = parse_native(&bytes).unwrap();
         assert!(!native.uses_v2_features());
-        assert_eq!(Lrs.export(&native).unwrap(), bytes, "{name}");
-        // Re-import the temporary XML and compare all fields, including persistent IDs.
-        let exported = Circ.export(&native).unwrap();
-        let reopened = Circ.parse(&exported).unwrap();
-        assert!(!reopened.partial && reopened.warnings.is_empty(), "{name}");
-        assert_eq!(Lrs.export(&reopened.document).unwrap(), bytes, "{name}");
+        assert_eq!(serialize_native(&native).unwrap(), bytes, "{name}");
 
         let circuit = &native.main_circuit().circuit;
         assert_eq!(native.circuits.len(), 1);
@@ -367,7 +313,7 @@ fn showcase_preserves_documents_and_ids_through_explicit_legacy_export() {
 }
 
 #[test]
-fn legacy_export_reports_native_only_joystick_label() {
+fn native_roundtrip_preserves_joystick_label() {
     let mut p = Project::default();
     let mut stick = slew_core::Component::new(slew_core::Kind::Joystick, Point::ZERO);
     stick.label = "Player".into();
@@ -378,20 +324,11 @@ fn legacy_export_reports_native_only_joystick_label() {
         restored.main_circuit().circuit.components[0].label,
         "Player"
     );
-    // Native performance studies must work even when legacy export is lossy.
     #[cfg(feature = "codec-study")]
     {
         let report = study::report(&restored, 1).unwrap();
         assert!(report["cbor"]["checked_open"].is_object());
-        assert!(report.get("circ").is_none());
     }
-    assert!(
-        crate::ProjectFormat::Circ
-            .export(&restored)
-            .unwrap_err()
-            .0
-            .contains("component c-")
-    );
 }
 
 #[test]
@@ -523,10 +460,6 @@ fn builtin_families_and_programmed_memory_planes_roundtrip() {
     let bytes = serialize_native(&p).unwrap();
     let loaded = parse_native(&bytes).unwrap();
     assert_eq!(p, loaded);
-    let xml = crate::ProjectFormat::Circ.export(&loaded).unwrap();
-    let imported = crate::ProjectFormat::Circ.parse(&xml).unwrap();
-    assert!(!imported.partial);
-    assert_eq!(serialize_native(&imported.document).unwrap(), bytes);
     let mut v = serde_json::to_value(Native::encode(&loaded).unwrap()).unwrap();
     let parts = v["circuits"][0]["components"].as_array_mut().unwrap();
     let rom = parts.iter().find(|p| p["kind"] == "rom").unwrap();
@@ -625,13 +558,6 @@ fn binary_header_versions_keys_types_and_limits_are_checked_before_open() {
         good
     );
     assert!(parse_legacy_json(&good).is_err());
-    assert!(
-        crate::ProjectFormat::Circ
-            .parse(&good)
-            .unwrap_err()
-            .0
-            .contains(".lrs")
-    );
 }
 
 #[test]
@@ -662,13 +588,6 @@ fn frame_requires_v3_and_survives_with_or_without_libraries() {
             Some(&frame)
         );
         assert_eq!(serialize_native(&parsed).unwrap(), bytes);
-        assert!(
-            crate::ProjectFormat::Circ
-                .export(&p)
-                .unwrap_err()
-                .0
-                .contains("Frame")
-        );
     }
 }
 

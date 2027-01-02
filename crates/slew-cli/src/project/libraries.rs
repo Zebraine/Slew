@@ -162,11 +162,6 @@ impl Session {
 
     fn library_editor(&self, guard: &Guard) -> Result<Editor<()>> {
         self.check_guard(guard, false)?;
-        if slew_file::ProjectFormat::binding(&self.path) != slew_file::ProjectFormat::Lrs {
-            return Err(Error::invalid(
-                "Library edits require a native .lrs project.",
-            ));
-        }
         Ok(Editor::new((*self.project).clone(), Default::default()))
     }
 
@@ -224,7 +219,7 @@ impl Session {
         for def in &project.circuits {
             slew_sim::ProjectSimulator::check_hierarchy(&project, def.id).map_err(invalid)?;
         }
-        let encoded = super::saveable(&project, &self.path)?.len();
+        let encoded = super::saveable(&project)?.len();
         self.finish_edit(session, dry_run, project.into(), encoded, ids.fresh, reply)
     }
 

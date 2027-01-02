@@ -137,11 +137,11 @@ pub fn app() -> Command {
     .subcommand(
         command(
             "convert",
-            "Convert project formats or migrate a legacy JSON project",
-            "Write a copy in the format selected by the output extension (.lrs or .circ).\n\
+            "Copy a .lrs project or migrate legacy JSON",
+            "Write a separate .lrs copy with rebased dependencies.\n\
             Use --migrate-legacy for a JSON .lrs source and a new binary .lrs destination.",
             "Examples\n  \
-            slew-cli convert old.circ --output project.lrs\n  \
+            slew-cli convert project.lrs --output copy.lrs\n  \
             slew-cli convert --migrate-legacy old.lrs --output new.lrs",
         )
         .arg(path("INPUT", "Source project"))

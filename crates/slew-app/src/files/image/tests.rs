@@ -293,26 +293,20 @@ fn empty_tiny_and_huge_fit_have_nonzero_editable_zoom() {
 }
 
 #[test]
-fn document_and_protected_import_cannot_become_export_targets() {
+fn document_cannot_become_export_target() {
     let temp = Temp::new();
     let mut ws = Workspace::default();
     let preferences = Preferences::at(Some(temp.path("preferences.json")), &mut ws);
     let mut files = Files::default();
-    let original = temp.path("partial.png");
-    let project = temp.path("document.png");
-    for path in [&original, &project] {
-        fs::write(path, b"original project").unwrap();
-    }
-    files.storage.path = Some(project.canonicalize().unwrap());
-    files.storage.protected = Some(original.canonicalize().unwrap());
-    for path in [&original, &project] {
-        assert!(
-            files
-                .export_target(Mode::ExportImage, path, &preferences)
-                .is_err()
-        );
-        assert_eq!(fs::read(path).unwrap(), b"original project");
-    }
+    let path = temp.path("document.png");
+    fs::write(&path, b"original project").unwrap();
+    files.storage.path = Some(path.canonicalize().unwrap());
+    assert!(
+        files
+            .export_target(Mode::ExportImage, &path, &preferences)
+            .is_err()
+    );
+    assert_eq!(fs::read(path).unwrap(), b"original project");
 }
 
 #[cfg(unix)]

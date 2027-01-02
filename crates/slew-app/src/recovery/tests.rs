@@ -4,14 +4,14 @@ use slew_core::{Component, Kind, Point};
 use std::fs;
 
 #[test]
-fn deadlines_reset_on_options_and_failure_without_writing_source_or_protected_imports() {
+fn deadlines_reset_on_options_and_failure_without_writing_source() {
     let temp = Temp::new();
     let dir = temp.path("recovery");
-    let path = temp.path("source.circ");
-    let original = slew_file::serialize(&Project::default()).unwrap();
+    let path = temp.path("source.lrs");
+    let original = crate::test_support::native_bytes(&Project::default());
     fs::write(&path, &original).unwrap();
     let mut disk = Storage::new();
-    let (mut project, _) = disk.load(&path).unwrap();
+    let mut project = disk.load(&path).unwrap();
     let mut auto = Autosave::at(Some(dir.clone()));
     let start = Instant::now();
     let time = |s| start + Duration::from_secs(s);
@@ -45,17 +45,24 @@ fn deadlines_reset_on_options_and_failure_without_writing_source_or_protected_im
         auto.observed.metadata().unwrap().source.as_deref(),
         Some(path.as_path())
     );
-    let xml = fs::read_to_string(dir.join(slot::DATA)).unwrap();
-    assert_eq!(slew_file::parse(&xml).unwrap().document, project);
-    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    let bytes = fs::read(dir.join(slot::NATIVE_DATA)).unwrap();
+    assert_eq!(
+        slew_file::parse_native(&bytes)
+            .unwrap()
+            .main_circuit()
+            .circuit
+            .components,
+        project.main_circuit().circuit.components
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
     project.main_circuit_mut().circuit.components[0].label = "second checkpoint".into();
     options.backup_before_save = false;
     auto.update(time(510), options, true, &disk, &project);
     options.backup_before_save = true;
     auto.update(time(520), options, true, &disk, &project);
     assert_eq!(auto.last_success, Some(time(520)));
-    assert!(!dir.join("current.circ.bak").exists() && !dir.join("current.json.bak").exists());
-    assert!(!temp.path("source.circ.bak").exists());
+    assert!(!dir.join("current.lrs.bak").exists() && !dir.join("current.json.bak").exists());
+    assert!(!temp.path("source.lrs.bak").exists());
     let old = Pair::read(&dir).unwrap();
     project.circuits[0].name.clear();
     auto.update(time(639), options, true, &disk, &project);
@@ -67,12 +74,6 @@ fn deadlines_reset_on_options_and_failure_without_writing_source_or_protected_im
     auto.update(time(900), options, true, &disk, &project);
     assert_eq!(Pair::read(&dir).unwrap(), old);
     auto.finish_document();
-    assert!(Pair::read(&dir).unwrap().empty());
-    disk.protected = Some(path);
-    options.autosave = true;
-    for at in [1000, 2000] {
-        auto.update(time(at), options, true, &disk, &Project::default());
-    }
     assert!(Pair::read(&dir).unwrap().empty());
 }
 
@@ -104,28 +105,41 @@ fn untitled_snapshots_use_null_source_and_windows_cannot_replace_another_slot() 
 }
 
 #[test]
-fn malformed_xml_with_consistent_metadata_is_damaged_and_survives_restarts() {
-    let tmp = Temp::new();
-    let dir = tmp.path("recovery");
-    let mut pair = Pair::default();
-    pair.write(
-        &dir,
-        b"<project>".to_vec(),
-        None,
-        None,
-        slew_file::ProjectFormat::Circ,
-    )
-    .unwrap();
-    let mut auto = Autosave::at(Some(dir.clone()));
-    assert!(auto.pending());
-    assert!(matches!(
-        auto.view().state,
-        slew_editor::SnapshotState::Damaged
-    ));
-    let mut disk = Storage::default();
-    assert!(auto.recover(&mut disk).is_err());
-    auto.finish_document();
-    assert_eq!(Pair::read(&dir).unwrap(), pair);
+fn historical_non_native_slots_are_rejected_and_can_be_discarded_or_cleared() {
+    let native = slew_file::serialize_native(&tagged_project()).unwrap();
+    let xml = b"<project/>".as_slice();
+    for (flag, data) in [
+        (false, xml),
+        (true, xml),
+        (false, native.as_slice()),
+        (true, b"LRS\0bad"),
+    ] {
+        let tmp = Temp::new();
+        let dir = tmp.path("recovery");
+        fs::create_dir(&dir).unwrap();
+        let metadata = serde_json::json!({
+            "format":1, "native":flag, "source":null, "saved_at":1,
+            "app":"slew", "version":"old", "circ_fnv1a64":checksum(data),
+            "source_fnv1a64":null
+        });
+        fs::write(dir.join(slot::HISTORICAL_DATA), data).unwrap();
+        fs::write(dir.join(slot::META), metadata.to_string()).unwrap();
+        let pair = Pair::read(&dir).unwrap();
+        let mut auto = Autosave::at(Some(dir.clone()));
+        assert!(matches!(
+            auto.view().state,
+            slew_editor::SnapshotState::Damaged
+        ));
+        assert!(auto.recover(&mut Storage::default()).is_err());
+        auto.finish_document();
+        assert_eq!(Pair::read(&dir).unwrap(), pair);
+        if flag {
+            auto.clear_from_settings().unwrap();
+        } else {
+            auto.discard().unwrap();
+        }
+        assert!(Pair::read(&dir).unwrap().empty());
+    }
 }
 
 fn tagged_project() -> Project {
@@ -161,8 +175,8 @@ fn observed_foreign_copy_survives_settings_clear_and_finish_but_not_startup_disc
     assert!(!other.view().owned && other.clear_owned().is_err());
     assert!(other.clear_from_settings().is_err());
     let mut disk = Storage::default();
-    let source = temp.path("other.circ");
-    disk.open_legacy_fixture(&project, &source);
+    let source = temp.path("other.lrs");
+    disk.save_native_fixture(&project, &source);
     let checksum = disk.source_checksum();
     other.changed = false;
     assert_eq!(
@@ -191,13 +205,7 @@ fn observed_foreign_copy_survives_settings_clear_and_finish_but_not_startup_disc
         &project,
     );
     assert!(owner.view().owned);
-    assert_eq!(
-        Pair::read(&dir)
-            .unwrap()
-            .project(&dir, slew_file::ProjectFormat::Lrs)
-            .unwrap(),
-        project
-    );
+    assert_eq!(Pair::read(&dir).unwrap().project(&dir).unwrap(), project);
     other.refresh();
     drop(owner);
     assert_eq!(other.recover(&mut disk).unwrap(), project);
@@ -237,13 +245,16 @@ fn explicitly_clearing_damage_checks_the_observed_pair() {
     let temp = Temp::new();
     let dir = temp.path("recovery");
     fs::create_dir(&dir).unwrap();
-    fs::write(dir.join(slot::DATA), b"damaged").unwrap();
+    fs::write(dir.join(slot::HISTORICAL_DATA), b"damaged").unwrap();
     let mut auto = Autosave::at(Some(dir.clone()));
     assert!(!auto.view().owned);
     assert!(auto.clear_owned().is_err());
-    fs::write(dir.join(slot::DATA), b"different").unwrap();
+    fs::write(dir.join(slot::HISTORICAL_DATA), b"different").unwrap();
     assert!(auto.clear_from_settings().is_err());
-    assert_eq!(fs::read(dir.join(slot::DATA)).unwrap(), b"different");
+    assert_eq!(
+        fs::read(dir.join(slot::HISTORICAL_DATA)).unwrap(),
+        b"different"
+    );
     auto.clear_from_settings().unwrap();
     assert!(Pair::read(&dir).unwrap().empty());
 }
@@ -254,7 +265,7 @@ fn recovery_files_and_both_locks_are_reserved_project_destinations() {
     let dir = temp.path("recovery");
     let auto = Autosave::at(Some(dir.clone()));
     for path in [
-        dir.join(slot::DATA),
+        dir.join(slot::HISTORICAL_DATA),
         dir.join(slot::NATIVE_DATA),
         dir.join(slot::META),
         temp.path(slot::LOCK),
@@ -262,7 +273,7 @@ fn recovery_files_and_both_locks_are_reserved_project_destinations() {
     ] {
         assert!(auto.reserved(&path));
     }
-    assert!(!auto.reserved(&temp.path("project.circ")));
+    assert!(!auto.reserved(&temp.path("project.lrs")));
 }
 
 #[test]
@@ -303,13 +314,7 @@ fn unchanged_checkpoints_keep_both_mtimes_and_failed_edits_retry() {
     assert_eq!(mtimes(), old);
     tick(&mut owner, 1500, &project);
     assert_eq!(owner.written.as_ref(), Some(&project));
-    assert_eq!(
-        Pair::read(&dir)
-            .unwrap()
-            .project(&dir, slew_file::ProjectFormat::Lrs)
-            .unwrap(),
-        project
-    );
+    assert_eq!(Pair::read(&dir).unwrap().project(&dir).unwrap(), project);
     drop(owner);
     let mut restored = Autosave::at(Some(dir.clone()));
     let recovered = restored.recover(&mut Storage::default()).unwrap();
@@ -381,22 +386,10 @@ fn damaged_clear_rejects_the_live_writer_then_releases_its_temporary_lease() {
         &Storage::default(),
         &project,
     );
-    assert_eq!(
-        Pair::read(&dir)
-            .unwrap()
-            .project(&dir, slew_file::ProjectFormat::Lrs)
-            .unwrap(),
-        project
-    );
+    assert_eq!(Pair::read(&dir).unwrap().project(&dir).unwrap(), project);
     drop(owner);
     assert!(observer.clear_from_settings().is_err()); // Repaired since confirmation.
-    assert_eq!(
-        Pair::read(&dir)
-            .unwrap()
-            .project(&dir, slew_file::ProjectFormat::Lrs)
-            .unwrap(),
-        project
-    );
+    assert_eq!(Pair::read(&dir).unwrap().project(&dir).unwrap(), project);
     fs::write(&meta, b"damaged again").unwrap();
     observer.refresh();
     observer.clear_from_settings().unwrap();
@@ -495,7 +488,7 @@ fn owner_lock_io_error_preserves_storage_and_the_observed_checkpoint() {
 
 #[test]
 fn native_checkpoint_survives_source_removal_and_a_second_crash() {
-    use slew_file::{ProjectFormat, native::IdentityAssignments};
+    use slew_file::native::IdentityAssignments;
     let tmp = Temp::new();
     let dir = tmp.path("recovery");
     let source = tmp.path("board.lrs");
@@ -507,7 +500,7 @@ fn native_checkpoint_survives_source_removal_and_a_second_crash() {
     let before = slew_file::serialize_native(&p).unwrap();
     fs::write(&source, &before).unwrap();
     let mut disk = Storage::default();
-    let (mut p, _) = disk.load(&source).unwrap();
+    let mut p = disk.load(&source).unwrap();
     let save_checkpoint = |disk: &Storage, p: &Project| {
         let mut auto = Autosave::at(Some(dir.clone()));
         let now = Instant::now();
@@ -524,7 +517,6 @@ fn native_checkpoint_survives_source_removal_and_a_second_crash() {
     let mut restored = next.recover(&mut disk).unwrap();
     assert_eq!(p, restored);
     assert!(disk.path.is_none());
-    assert_eq!(disk.bound_format(), ProjectFormat::Lrs);
     restored.main_circuit_mut().circuit.label.text = "second".into();
     let now = Instant::now();
     for t in [now, now + Duration::from_secs(300)] {
@@ -533,13 +525,12 @@ fn native_checkpoint_survives_source_removal_and_a_second_crash() {
     drop(next);
     let mut last = Autosave::at(Some(dir.clone()));
     assert_eq!(last.recover(&mut disk).unwrap(), restored);
-    assert_eq!(disk.bound_format(), ProjectFormat::Lrs);
     let export = tmp.path("lossy.circ");
     assert!(
         disk.save(
             &restored,
             &export,
-            crate::storage::SaveMode::Selected(slew_file::ProjectFormat::Circ, None),
+            crate::storage::SaveMode::Selected(None),
             false
         )
         .is_err()
@@ -555,7 +546,7 @@ fn stage6_native_slot_reopens_and_uses_native_filename_on_next_checkpoint() {
     let mut writer = Autosave::at(Some(dir.clone()));
     write_checkpoint(&mut writer, &original);
     drop(writer);
-    let legacy_slot = dir.join(slot::DATA);
+    let legacy_slot = dir.join(slot::HISTORICAL_DATA);
     let native_slot = dir.join(slot::NATIVE_DATA);
     assert_eq!(
         slew_file::parse_native(&fs::read(&native_slot).unwrap()).unwrap(),
@@ -566,7 +557,6 @@ fn stage6_native_slot_reopens_and_uses_native_filename_on_next_checkpoint() {
     let mut disk = Storage::new();
     let mut edited = reader.recover(&mut disk).unwrap();
     assert_eq!(edited, original);
-    assert_eq!(disk.bound_format(), slew_file::ProjectFormat::Lrs);
     edited.main_circuit_mut().name = "edited".into();
     let now = Instant::now();
     for at in [now, now + Duration::from_secs(300)] {
@@ -589,11 +579,11 @@ fn ambiguous_recovery_payloads_are_preserved() {
     let tmp = Temp::new();
     let dir = tmp.path("recovery");
     fs::create_dir(&dir).unwrap();
-    fs::write(dir.join(slot::DATA), b"xml").unwrap();
+    fs::write(dir.join(slot::HISTORICAL_DATA), b"xml").unwrap();
     fs::write(dir.join(slot::NATIVE_DATA), b"json").unwrap();
     let mut auto = Autosave::at(Some(dir.clone()));
     assert!(auto.view().error.is_some());
     assert!(auto.clear_from_settings().is_err());
-    assert_eq!(fs::read(dir.join(slot::DATA)).unwrap(), b"xml");
+    assert_eq!(fs::read(dir.join(slot::HISTORICAL_DATA)).unwrap(), b"xml");
     assert_eq!(fs::read(dir.join(slot::NATIVE_DATA)).unwrap(), b"json");
 }

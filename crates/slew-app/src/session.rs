@@ -14,7 +14,7 @@ use slew_core::generation::{Analysis, Error};
 use slew_editor::{
     DocumentView, FileAction, MaxFrameRate,
     generation::{Reply, Request},
-    i18n::{tr, with_language},
+    i18n::with_language,
     pacing::Cadence,
 };
 use std::{
@@ -357,16 +357,11 @@ impl DesktopSession {
 
     fn title(&self, doc: &DocumentView) -> String {
         format!(
-            "Slew — {} · {}{}{}{}",
+            "Slew — {} · {}{}{}",
             doc.circuit_name,
             doc.display_title(),
-            match self.files.storage.bound_format() {
-                slew_file::ProjectFormat::Circ => tr(" · Legacy .circ"),
-                slew_file::ProjectFormat::Lrs if doc.untitled => ".lrs",
-                _ => "",
-            },
+            if doc.untitled { ".lrs" } else { "" },
             if doc.dirty { " *" } else { "" },
-            if doc.partial { tr(" (partial)") } else { "" }
         )
     }
 

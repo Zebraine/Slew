@@ -1,4 +1,4 @@
-//! Persistent metadata for live editor items that came from untagged legacy files.
+//! Persistent metadata for live editor items awaiting their first save.
 use super::*;
 
 #[derive(Default)]

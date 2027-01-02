@@ -7,7 +7,7 @@ fn instance(owner: u64, target: u64) -> Value {
 
 #[test]
 fn nested_instances_derive_the_target_interface_and_follow_core_wire_routing() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let ops = json!([
         {"op":"add_circuit","name":"child"},{"op":"add_circuit","name":"leaf"},
         {"op":"add_component","circuit":2,"kind":"Pin","position":[20,10],"properties":{"label":"A","bits":3}},
@@ -67,11 +67,13 @@ fn nested_instances_derive_the_target_interface_and_follow_core_wire_routing() {
     let reopened = f.snapshot();
     assert_eq!(reopened["partial"], false);
     let loaded = &reopened["circuits"][0]["components"][2];
+    let child = &reopened["circuits"][1];
+    assert_eq!(loaded["circuit_id"], child["id"]);
+    assert_eq!(child["agent_id"], edited["circuits"][1]["agent_id"]);
     for field in [
         "position",
         "ports",
         "interface_ports",
-        "circuit_id",
         "circuit_name",
         "font",
         "facing",
@@ -83,18 +85,26 @@ fn nested_instances_derive_the_target_interface_and_follow_core_wire_routing() {
         reopened["circuits"][1]["components"][1]["circuit_name"],
         "leaf"
     );
-    f.patch(json!([{"op":"remove_component","circuit":2,"id":reopened["circuits"][1]["components"][0]["id"]}]),false).unwrap();
+    f.patch(json!([{"op":"remove_component","circuit":child["id"],"id":reopened["circuits"][1]["components"][0]["id"]}]),false).unwrap();
     assert_eq!(
         f.snapshot()["circuits"][0]["components"][2]["ports"],
         json!([])
     );
-    f.patch(json!([{"op":"remove_component","circuit":1,"id":loaded["id"]},{"op":"remove_circuit","id":2},{"op":"remove_circuit","id":3}]),false).unwrap();
+    f.patch(
+        json!([
+            {"op":"remove_component","circuit":reopened["circuits"][0]["id"],"id":loaded["id"]},
+            {"op":"remove_circuit","id":child["id"]},
+            {"op":"remove_circuit","id":reopened["circuits"][2]["id"]}
+        ]),
+        false,
+    )
+    .unwrap();
     assert_eq!(f.snapshot()["circuits"].as_array().unwrap().len(), 1);
 }
 
 #[test]
 fn invalid_targets_recursion_and_direct_interface_edits_roll_back() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let result = f.patch(json!([{"op":"add_circuit","name":"child"},{"op":"add_circuit","name":"leaf"},instance(1,2),instance(2,3)]),false).unwrap();
     let id = &result["changes"][2]["id"];
     let before = f.snapshot();

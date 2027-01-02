@@ -1,4 +1,4 @@
-//! Component checks shared by the native codec and the legacy attribute writers.
+//! Component checks shared by the native codec and prospective edits.
 //! Keep diagnostics static until a codec needs to return an owned file error.
 use slew_core::{
     Arithmetic, Component, ControlPosition, Facing, Gate, GateSize, Kind, Latch, LatchEnable,
@@ -23,9 +23,7 @@ pub(crate) fn common(c: &Component) -> Check {
     Ok(())
 }
 
-/// Both codecs check the common bit width before the family checks below.
-/// The project validates native primitives and Frames. File schema, plugin
-/// definitions and format-specific export restrictions stay in their codecs.
+/// Check the common bit width before the family checks below.
 pub(crate) fn electrical(c: &Component) -> Check {
     match c.kind {
         Kind::Gate(_) => gates(c),

@@ -3,7 +3,16 @@ use crate::{Request, Result, Service, digest};
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf};
 
-const SOURCE: &str = r##"<project version="1.0" source="logisim-rs-plugin-v1"><lib name="w" desc="#Wiring"/><main name="top"/><circuit name="top"><comp lib="w" name="Pin" loc="(10,10)"/><comp lib="w" name="Probe" loc="(70,10)"/><wire from="(10,10)" to="(70,10)"/></circuit></project>"##;
+static SOURCE: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
+    use slew_core::{Component, Kind, Point, Project};
+    let mut p = Project::single("top", Default::default());
+    let c = &mut p.main_circuit_mut().circuit;
+    c.add_component(Component::new(Kind::Pin, Point::new(10, 10)));
+    c.add_component(Component::new(Kind::Probe, Point::new(70, 10)));
+    c.add_wire(Point::new(10, 10), Point::new(70, 10)).unwrap();
+    super::native_bytes(p)
+});
+
 struct Fixture {
     _temp: Temp,
     path: PathBuf,
@@ -11,10 +20,10 @@ struct Fixture {
     id: String,
 }
 impl Fixture {
-    fn new(xml: &str) -> Self {
+    fn new(bytes: &[u8]) -> Self {
         let temp = Temp::new();
-        let path = temp.0.join("project.circ");
-        fs::write(&path, xml).unwrap();
+        let path = temp.0.join("project.lrs");
+        fs::write(&path, bytes).unwrap();
         let mut cli = Service::default();
         let id = open(&mut cli, &path);
         Self {
@@ -35,13 +44,13 @@ impl Fixture {
         self.call("project_patch", json!({"ops":ops,"dry_run":dry}))
     }
     fn backup(&self) -> PathBuf {
-        self.path.with_extension("circ.bak")
+        self.path.with_extension("lrs.bak")
     }
 }
 
 #[test]
 fn all_ten_operations_preview_commit_save_and_reopen() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let first = f.snapshot();
     f.call("simulation_open", json!({})).unwrap();
     let probe = first["circuits"][0]["components"][1]["id"].clone();
@@ -77,7 +86,7 @@ fn all_ten_operations_preview_commit_save_and_reopen() {
         apply["changes"][5]["id"]
     );
     f.patch(json!([{"op":"remove_component","circuit":1,"id":probe},{"op":"remove_wire","circuit":2,"id":w}]),false).unwrap();
-    assert_eq!(fs::read(&f.path).unwrap(), SOURCE.as_bytes());
+    assert_eq!(fs::read(&f.path).unwrap(), *SOURCE);
     assert!(!f.backup().exists());
     let old = first["source_sha256"].clone();
     let saved = f
@@ -87,7 +96,7 @@ fn all_ten_operations_preview_commit_save_and_reopen() {
         )
         .unwrap();
     let bytes = fs::read(&f.path).unwrap();
-    assert_eq!(fs::read(f.backup()).unwrap(), SOURCE.as_bytes());
+    assert_eq!(fs::read(f.backup()).unwrap(), *SOURCE);
     assert_eq!(saved["source_sha256"], digest::sha256(&bytes));
     assert_ne!(saved["source_sha256"], old);
     assert_eq!(f.snapshot()["circuits"][0]["components"][0]["id"], 1);
@@ -114,7 +123,7 @@ fn all_ten_operations_preview_commit_save_and_reopen() {
 
 #[test]
 fn failure_of_each_operation_rolls_back_allocations_and_simulation() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let before = f.snapshot();
     f.call("simulation_open", json!({})).unwrap();
     for (op, code) in [
@@ -148,8 +157,8 @@ fn failure_of_each_operation_rolls_back_allocations_and_simulation() {
         (json!({"op":"remove_circuit","id":88}), "invalid_edit"),
         (json!({"op":"set_main_circuit","id":99}), "invalid_edit"),
         (
-            json!({"op":"update_component","id":1,"properties":{"label":"bad\u{0000}"}}),
-            "invalid_edit",
+            json!({"op":"update_component","id":1,"properties":{"label":"x".repeat(65537)}}),
+            "invalid_property",
         ),
         (
             json!({"op":"move_component","id":1,"position":["bad",5]}),
@@ -172,24 +181,8 @@ fn failure_of_each_operation_rolls_back_allocations_and_simulation() {
 }
 
 #[test]
-fn partial_stale_source_and_failed_backup_protect_bytes_and_session() {
-    let mut partial = Fixture::new(&SOURCE.replace("</project>", "<unknown/></project>"));
-    for (name, args) in [
-        ("project_patch", json!({"ops":[],"dry_run":true})),
-        ("project_patch", json!({"ops":[],"dry_run":false})),
-        (
-            "project_patch",
-            json!({"ops":[{"op":"add_component","kind":"ROM","circuit":1,"position":[120,0],"properties":{"contents":[[0,1]]}}],"dry_run":false}),
-        ),
-        ("project_save", json!({})),
-    ] {
-        assert_eq!(
-            partial.call(name, args).unwrap_err().code,
-            "partial_project"
-        );
-    }
-    assert!(!partial.backup().exists());
-    let mut f = Fixture::new(SOURCE);
+fn stale_source_and_failed_backup_protect_bytes_and_session() {
+    let mut f = Fixture::new(&SOURCE);
     let old = f.snapshot()["source_sha256"].clone();
     let ops = json!([{"op":"add_circuit","name":"local"}]);
     let wrong = "0".repeat(64);
@@ -219,13 +212,13 @@ fn partial_stale_source_and_failed_backup_protect_bytes_and_session() {
     );
     assert_eq!(fs::read(&f.path).unwrap(), b"external change");
     assert!(!f.backup().exists());
-    fs::write(&f.path, SOURCE).unwrap();
+    fs::write(&f.path, &*SOURCE).unwrap();
     fs::create_dir(f.backup()).unwrap();
     assert_eq!(
         f.call("project_save", json!({})).unwrap_err().code,
         "backup_failed"
     );
-    assert_eq!(fs::read(&f.path).unwrap(), SOURCE.as_bytes());
+    assert_eq!(fs::read(&f.path).unwrap(), *SOURCE);
     assert_eq!(f.snapshot(), edited);
     f.call("project_save", json!({"backup":false})).unwrap();
     assert!(f.backup().is_dir());
@@ -233,16 +226,19 @@ fn partial_stale_source_and_failed_backup_protect_bytes_and_session() {
 
 #[test]
 fn referenced_circuits_and_custom_port_bindings_survive_failed_transactions() {
-    let xml = r##"<project version="1.0" source="logisim-rs-plugin-v1">
-      <lib name="w" desc="#Wiring"/><main name="top"/>
-      <circuit name="top"><comp name="child" loc="(100,100)"/></circuit>
-      <circuit name="child"><appear>
-        <circ-port x="46" y="56" width="8" height="8" pin="10,10"/>
-        <circ-port x="76" y="56" width="8" height="8" pin="50,10"/>
-        <circ-anchor x="77" y="57" width="6" height="6" facing="east"/>
-      </appear><comp lib="w" name="Pin" loc="(10,10)"/>
-      <comp lib="w" name="Pin" loc="(50,10)"/></circuit></project>"##;
-    let mut f = Fixture::new(xml);
+    use slew_core::{Component, Kind, Point, Project};
+    let mut project = Project::single("top", Default::default());
+    let child = project.add("child".into()).unwrap();
+    let d = project.circuit_mut(child).unwrap();
+    for x in [10, 50] {
+        d.circuit
+            .add_component(Component::new(Kind::Pin, Point::new(x, 10)));
+    }
+    d.circuit.appearance = Some(d.editable_appearance());
+    let instance = project.instance(child, Point::new(100, 100)).unwrap();
+    project.main_circuit_mut().circuit.add_component(instance);
+    let bytes = super::native_bytes(project);
+    let mut f = Fixture::new(&bytes);
     let before = f.snapshot();
     assert_eq!(before["partial"], false);
     for (op, code) in [
@@ -250,10 +246,6 @@ fn referenced_circuits_and_custom_port_bindings_survive_failed_transactions() {
         (
             json!({"op":"update_component","circuit":1,"id":1,"properties":{"interface_ports":[]}}),
             "invalid_property",
-        ),
-        (
-            json!({"op":"move_component","circuit":2,"id":2,"position":[10,10]}),
-            "invalid_project",
         ),
     ] {
         let result = f.patch(
@@ -266,8 +258,8 @@ fn referenced_circuits_and_custom_port_bindings_survive_failed_transactions() {
         assert_eq!(error.details["op_index"], 1);
         assert_eq!(f.snapshot(), before);
     }
-    assert_eq!(fs::read_to_string(&f.path).unwrap(), xml);
-    let mut single = Fixture::new(SOURCE);
+    assert_eq!(fs::read(&f.path).unwrap(), bytes);
+    let mut single = Fixture::new(&SOURCE);
     assert_eq!(
         single
             .patch(json!([{"op":"remove_circuit","id":1}]), false)
@@ -281,7 +273,7 @@ fn referenced_circuits_and_custom_port_bindings_survive_failed_transactions() {
 #[test]
 fn replacement_symlinks_are_preserved_on_save_conflict() {
     use std::os::unix::fs::symlink;
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let other = f.path.with_extension("other");
     fs::rename(&f.path, &other).unwrap();
     symlink(&other, &f.path).unwrap();
@@ -290,7 +282,7 @@ fn replacement_symlinks_are_preserved_on_save_conflict() {
         "conflict"
     );
     assert_eq!(fs::read_link(&f.path).unwrap(), other);
-    assert_eq!(fs::read_to_string(&other).unwrap(), SOURCE);
+    assert_eq!(fs::read(&other).unwrap(), *SOURCE);
     assert!(!f.backup().exists());
     // A dangling directory entry is an existing destination for atomic creation.
     let missing = f.path.with_extension("missing");
@@ -305,18 +297,18 @@ fn replacement_symlinks_are_preserved_on_save_conflict() {
 
 #[test]
 fn ambiguous_ids_require_an_owner_and_offline_plugin_instances_can_move_or_be_removed() {
-    let mut fixture =
-        slew_file::parse(&SOURCE.replace("</project>", r#"<circuit name="other"/></project>"#))
-            .unwrap()
-            .document;
+    let mut fixture = slew_file::parse_native(&SOURCE).unwrap();
+    fixture.add("other".into()).unwrap();
     let guest = slew_plugin::Plugin::load(slew_plugin_fixtures::registers()).unwrap();
     let plugin = slew_core::Component::from_plugin(
         guest.manifest().components().remove(0),
         slew_core::Point::ZERO,
     );
-    fixture.circuits[0].circuit.wires.clear();
+    let c = &mut fixture.circuits[0].circuit;
+    c.agent_ids.items.remove(&c.wires[0].id);
+    c.wires.clear();
     fixture.circuits[1].circuit.add_component(plugin);
-    let mut f = Fixture::new(&slew_file::serialize(&fixture).unwrap());
+    let mut f = Fixture::new(&super::native_bytes(fixture));
     let orig = f.snapshot();
     for (op, code) in [
         (json!({"op":"remove_component","id":1}), "ambiguous_id"),
@@ -350,7 +342,7 @@ fn ambiguous_ids_require_an_owner_and_offline_plugin_instances_can_move_or_be_re
 
 #[test]
 fn supported_families_round_trip_and_reject_attributes_the_codec_cannot_persist() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let settings = [
         (
             "XOR Gate",
@@ -398,7 +390,7 @@ fn supported_families_round_trip_and_reject_attributes_the_codec_cannot_persist(
 
 #[test]
 fn wire_normalization_returns_surviving_ids_and_preserves_other_geometry() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let before = f.snapshot();
     let result = f
         .patch(
@@ -423,7 +415,7 @@ fn wire_normalization_returns_surviving_ids_and_preserves_other_geometry() {
 #[test]
 fn concurrent_sessions_cannot_overwrite_a_new_source_or_its_backup() {
     use std::{sync::Barrier, thread};
-    let f = Fixture::new(SOURCE);
+    let f = Fixture::new(&SOURCE);
     let barrier = Barrier::new(2);
     thread::scope(|scope| {
         let writers=["left","right"].map(|name| {
@@ -442,11 +434,10 @@ fn concurrent_sessions_cannot_overwrite_a_new_source_or_its_backup() {
             "conflict"
         );
     });
-    assert_eq!(fs::read(f.backup()).unwrap(), SOURCE.as_bytes());
+    assert_eq!(fs::read(f.backup()).unwrap(), *SOURCE);
     assert_eq!(
-        slew_file::parse(&fs::read_to_string(&f.path).unwrap())
+        slew_file::parse_native(&fs::read(&f.path).unwrap())
             .unwrap()
-            .document
             .circuits
             .len(),
         2
@@ -466,7 +457,7 @@ mod sequential;
 
 #[test]
 fn native_read_only_library_rejects_patch_batches_but_allows_local_edits() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let mut up = slew_core::Project::default();
     up.main_circuit_mut().circuit.agent_ids.circuit = Some(100);
     let mut editor = slew_editor::Editor::<()>::default();
@@ -480,7 +471,6 @@ fn native_read_only_library_rejects_patch_batches_but_allows_local_edits() {
     editor.import_circuit_library(source, &up, &[]).unwrap();
     let mut p = editor.session.project;
     p.main_circuit_mut().circuit.agent_ids.circuit = Some(2);
-    f.path.set_extension("lrs");
     fs::write(&f.path, slew_file::serialize_native(&p).unwrap()).unwrap();
     f.id = open(&mut f.cli, &f.path);
     let before = f.snapshot();

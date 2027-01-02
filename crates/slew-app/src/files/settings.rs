@@ -110,7 +110,6 @@ impl Files {
         if preferences.is_config_path(&target)
             || self.autosave.reserved(&target)
             || self.storage.path.as_ref() == Some(&target)
-            || self.storage.protected.as_ref() == Some(&target)
         {
             return Err("Choose a separate file for the settings export.".into());
         }

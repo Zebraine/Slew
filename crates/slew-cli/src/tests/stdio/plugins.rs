@@ -11,22 +11,23 @@ fn plugin_instance_lifecycle_matches_on_serial_and_parallel_servers() {
     ));
     fs::create_dir(&dir).unwrap();
     let root = dir.to_str().unwrap();
-    let source = r#"<project source="logisim-rs-plugin-v1" version="1.0"><main name="top"/><circuit name="top"/></project>"#;
+    let source =
+        super::memory_project::native(slew_core::Project::single("top", Default::default()));
     let setup =
         json!({"plugin":"org.slew.input","version":"1.0.0","path":"input.wasm","fallback":""});
     fs::write(dir.join("input.wasm"), slew_plugin_fixtures::keyboard()).unwrap();
-    fs::write(dir.join("cli.circ"), source).unwrap();
-    fs::write(dir.join("parallel.circ"), source).unwrap();
+    fs::write(dir.join("cli.lrs"), &source).unwrap();
+    fs::write(dir.join("parallel.lrs"), &source).unwrap();
     let mut cli = Client::start(&["--root", root, "serve"]);
     let mut parallel = Client::start(&["--root", root, "serve", "--jobs", "4"]);
     let open = |cli: &mut Client, parallel: &mut Client| {
-        cli.send(json!({"tool":"project_open","arguments":{"path":"cli.circ"}}));
+        cli.send(json!({"tool":"project_open","arguments":{"path":"cli.lrs"}}));
         let a = cli.read();
-        let b = parallel.tool("project_open", json!({"path":"parallel.circ"}));
-        assert_eq!(a["data"]["source_sha256"], disk_hash(&dir.join("cli.circ")));
+        let b = parallel.tool("project_open", json!({"path":"parallel.lrs"}));
+        assert_eq!(a["data"]["source_sha256"], disk_hash(&dir.join("cli.lrs")));
         assert_eq!(
             b["data"]["source_sha256"],
-            disk_hash(&dir.join("parallel.circ"))
+            disk_hash(&dir.join("parallel.lrs"))
         );
         (
             a["data"]["session_id"].clone(),
@@ -63,15 +64,15 @@ fn plugin_instance_lifecycle_matches_on_serial_and_parallel_servers() {
         let parallel_data = &b["data"];
         assert_equivalent_circuits(&a["data"]["circuits"], &parallel_data["circuits"]);
         assert_eq!(a["data"]["plugin_sources"], parallel_data["plugin_sources"]);
-        assert_eq!(a["data"]["source_sha256"], disk_hash(&dir.join("cli.circ")));
+        assert_eq!(a["data"]["source_sha256"], disk_hash(&dir.join("cli.lrs")));
         assert_eq!(
             parallel_data["source_sha256"],
-            disk_hash(&dir.join("parallel.circ"))
+            disk_hash(&dir.join("parallel.lrs"))
         );
         a["data"].clone()
     };
     let save = |cli: &mut Client, parallel: &mut Client, ca: &Value, mb: &Value, sha: &Value| {
-        let parallel_sha = disk_hash(&dir.join("parallel.circ"));
+        let parallel_sha = disk_hash(&dir.join("parallel.lrs"));
         cli.send(
             json!({"tool":"project_save","arguments":{"session":ca,"guard":{"source_sha256":sha}}}),
         );
@@ -82,12 +83,12 @@ fn plugin_instance_lifecycle_matches_on_serial_and_parallel_servers() {
         );
         assert_eq!(a["data"]["saved"], true);
         assert_eq!(b["ok"], true);
-        assert_eq!(a["data"]["source_sha256"], disk_hash(&dir.join("cli.circ")));
+        assert_eq!(a["data"]["source_sha256"], disk_hash(&dir.join("cli.lrs")));
         assert_eq!(
             b["data"]["source_sha256"],
-            disk_hash(&dir.join("parallel.circ"))
+            disk_hash(&dir.join("parallel.lrs"))
         );
-        assert_equivalent_files(&dir.join("cli.circ"), &dir.join("parallel.circ"));
+        assert_equivalent_files(&dir.join("cli.lrs"), &dir.join("parallel.lrs"));
         a["data"]["source_sha256"].clone()
     };
     let added = patch(
@@ -119,8 +120,8 @@ fn plugin_instance_lifecycle_matches_on_serial_and_parallel_servers() {
     );
     let pre = snapshot(&mut cli, &mut parallel, &ca, &mb);
     let sha = save(&mut cli, &mut parallel, &ca, &mb, &pre["source_sha256"]);
-    for name in ["cli.circ.bak", "parallel.circ.bak"] {
-        assert_eq!(fs::read(dir.join(name)).unwrap(), source.as_bytes());
+    for name in ["cli.lrs.bak", "parallel.lrs.bak"] {
+        assert_eq!(fs::read(dir.join(name)).unwrap(), source);
     }
     cli.send(json!({"tool":"project_close","arguments":{"session":ca}}));
     assert_eq!(cli.read()["data"]["closed"], true);
@@ -137,7 +138,7 @@ fn plugin_instance_lifecycle_matches_on_serial_and_parallel_servers() {
     assert_eq!(c["label"], "Keyboard A");
     assert_eq!(c["plugin"]["properties"]["capacity"], "8");
     assert_eq!(c["tool"]["id"], "keyboard");
-    let saved_bytes = ["cli.circ", "parallel.circ"].map(|name| fs::read(dir.join(name)).unwrap());
+    let saved_bytes = ["cli.lrs", "parallel.lrs"].map(|name| fs::read(dir.join(name)).unwrap());
     patch(
         &mut cli,
         &mut parallel,
@@ -150,7 +151,7 @@ fn plugin_instance_lifecycle_matches_on_serial_and_parallel_servers() {
     let removed = snapshot(&mut cli, &mut parallel, &ca, &mb);
     assert_eq!(removed["circuits"][0]["components"], json!([]));
     assert_eq!(removed["plugin_sources"], json!([setup]));
-    for (name, expected) in ["cli.circ.bak", "parallel.circ.bak"]
+    for (name, expected) in ["cli.lrs.bak", "parallel.lrs.bak"]
         .into_iter()
         .zip(saved_bytes)
     {

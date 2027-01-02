@@ -114,10 +114,7 @@ pub fn patch(
     dry_run: bool,
 ) -> Result<Value> {
     let path = path.canonicalize().map_err(io::file_error)?;
-    if path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("circ"))
-    {
+    if slew_file::is_project_path(&path) {
         return Err(Error::invalid("Expected a preferences file."));
     }
     let bytes = io::read(&path)?;

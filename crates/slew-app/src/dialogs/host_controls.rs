@@ -38,7 +38,6 @@ impl Ring {
             _ if library_confirmation => Some(Stop::Respond(Response::Cancel)),
             d if d.picker().is_some() => None,
             HostDialog::Unsaved
-            | HostDialog::ConfirmLegacy(_)
             | HostDialog::Replace(_)
             | HostDialog::ReplaceImage(_)
             | HostDialog::ReplaceSettings(_)

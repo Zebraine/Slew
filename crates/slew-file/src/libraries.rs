@@ -344,6 +344,9 @@ fn stem(path: &Path) -> Option<&str> {
 }
 
 fn load(path: &Path) -> Result<(Project, Vec<u8>, Vec<PluginSource>)> {
+    if !crate::is_project_path(path) {
+        return Err(Error("Choose a .lrs project file.".into()));
+    }
     let bytes = read(path, MAX_BYTES).map_err(|e| Error(e.to_string()))?;
     let mut project = parse_native(&bytes)?;
     let recorded = project.plugin_sources.clone();

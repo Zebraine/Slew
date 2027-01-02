@@ -24,9 +24,9 @@ fn receive(h: &mut Harness, wake: &mpsc::Receiver<()>) {
 }
 
 fn example(dir: &Temp, name: &str) -> PathBuf {
-    let path = dir.path(&format!("{name}.circ"));
+    let path = dir.path(&format!("{name}.lrs"));
     let project = Project::single(name, Circuit::default());
-    fs::write(&path, slew_file::serialize(&project).unwrap()).unwrap();
+    fs::write(&path, crate::test_support::native_bytes(&project)).unwrap();
     path
 }
 
@@ -105,7 +105,7 @@ fn open_errors_and_missing_modules_follow_the_normal_dialog_flow() {
     let temp = Temp::new();
     let mut h = Harness::default();
     let wake = start(&mut h);
-    let path = temp.path("project.circ");
+    let path = temp.path("project.lrs");
     h.ws.recent = vec![path.display().to_string()];
     h.files
         .request(FileAction::OpenRecent(0), &mut h.ws, &mut h.sim);
@@ -116,7 +116,7 @@ fn open_errors_and_missing_modules_follow_the_normal_dialog_flow() {
     ));
     assert!(h.ws.recent().is_empty() && !h.files.take_replacement());
     let (project, bytes) = fixture("test.async", 1);
-    fs::write(&path, slew_file::serialize(&project).unwrap()).unwrap();
+    fs::write(&path, crate::test_support::native_bytes(&project)).unwrap();
     h.files.load(&path, &mut h.ws, &mut h.sim);
     receive(&mut h, &wake);
     let dialog = h.files.dialog.take().unwrap();
@@ -129,38 +129,4 @@ fn open_errors_and_missing_modules_follow_the_normal_dialog_flow() {
     receive(&mut h, &wake);
     assert!(h.ws.plugin_dependencies().next().unwrap().1);
     assert!(!h.files.busy() && !h.files.present(&h.ws).dirty);
-}
-
-#[test]
-fn library_and_its_relative_dependencies_commit_together() {
-    let dir = Temp::new();
-    let mut h = Harness::default();
-    let wake = start(&mut h);
-    let path = dir.path("library.circ");
-    let (project, bytes) = fixture("test.library", 1);
-    fs::write(&path, slew_file::serialize(&project).unwrap()).unwrap();
-    fs::write(dir.path("missing.wasm"), bytes).unwrap();
-    let before = h.ws.project().clone();
-    let registry = h.files.plugins.clone();
-    for cancel in [true, false] {
-        h.files
-            .request(FileAction::ImportLibrary, &mut h.ws, &mut h.sim);
-        let picker = h.files.dialog.take().unwrap();
-        h.files
-            .respond(picker, Response::Pick(path.clone()), &mut h.ws, &mut h.sim);
-        assert!(h.files.loading() && registry.same(&h.files.plugins));
-        assert_eq!(h.ws.project(), &before);
-        if cancel {
-            wake.recv_timeout(TIMEOUT).unwrap();
-            h.files.cancel_load();
-            assert!(registry.same(&h.files.plugins));
-            assert_eq!(h.ws.project(), &before);
-        } else {
-            receive(&mut h, &wake);
-            assert!(!h.files.busy() && h.files.present(&h.ws).dirty);
-            assert_eq!(h.ws.project().circuits.len(), 2);
-            assert!(h.ws.plugin_dependencies().next().unwrap().1);
-            assert!(!h.files.take_replacement());
-        }
-    }
 }

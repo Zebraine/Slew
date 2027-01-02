@@ -42,6 +42,19 @@ fn library(id: u128) -> Vec<u8> {
 }
 
 #[test]
+fn library_inspection_requires_a_native_project_path() {
+    let tmp = Temp::new();
+    let path = tmp.0.join("logic.circ");
+    fs::write(&path, library(1)).unwrap();
+    assert!(
+        inspect_circuit_library(&path)
+            .unwrap_err()
+            .to_string()
+            .contains(".lrs")
+    );
+}
+
+#[test]
 fn circuit_precedence_offline_and_relative_module_base() {
     let tmp = Temp::new();
     let dirs = ["local", "user", "extra", "bundle", "offline"].map(|name| tmp.0.join(name));

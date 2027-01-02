@@ -5,12 +5,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use slew_core::{Component, Facing, FrameOptions, GateSize, Kind, ParityOutput, Point, Project};
 
-// Native-only fields are checked by the schema and the native batch writer.
-// The legacy XML codec cannot represent these components.
 pub(super) fn validate_component(c: &Component, project: &Project) -> Result<()> {
-    if c.kind == Kind::Frame || c.requires_v4() {
-        return validate_annotation_at(c, c.position);
-    }
+    validate_annotation_at(c, c.position)?;
     slew_file::validate_component(c, project).map_err(|e| Error::new("invalid_edit", e))
 }
 

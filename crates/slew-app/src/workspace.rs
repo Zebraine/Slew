@@ -49,7 +49,6 @@ pub struct WorkspaceState {
     pub host: crate::dialogs::HostInfo,
     pub retry_settings: bool,
     pub recent: Vec<String>,
-    pub groups: Vec<slew_editor::libraries::LibraryGroup>,
     pub layout: WorkspaceLayout,
     pub memory: slew_editor::memory::MemoryEditor,
     pub editor: Editor,
@@ -148,7 +147,6 @@ impl WorkspaceState {
         self.file_actions.clear();
         self.host.available_libraries.clear();
         self.host.fallback_sources.clear();
-        self.groups.clear();
         self.memory = Default::default();
         self.version += 1;
     }

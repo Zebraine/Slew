@@ -33,9 +33,6 @@ impl Navigation {
     pub fn reveal(&mut self, m: &WorkspaceState) {
         self.focused = None;
         let active = m.editor.session.context.active;
-        if let Some(lib) = m.groups.iter().find(|g| g.circuits.contains(&active)) {
-            self.toggled.insert(format!("lib/{}", lib.circuits[0]));
-        }
         if let Some(banner) = m.library_banner() {
             self.toggled.insert(format!("native/{}", banner.library_id));
         }
@@ -82,11 +79,6 @@ impl Navigation {
         let tab = LayoutTab::Circuits;
         if !matches(&name, &self.query(tab).to_lowercase()) {
             self.set_query(tab, String::new());
-        }
-        if let Some(lib) = m.groups.iter().find(|g| g.circuits.contains(&id)) {
-            let k = format!("lib/{}", lib.circuits[0]);
-            self.toggled.remove(&format!("search/{k}"));
-            self.toggled.insert(k);
         }
         self.reveal.set(Some(id));
         self.error = None;

@@ -39,9 +39,7 @@ pub(super) enum Dialog {
         bytes: Vec<u8>,
     },
     Unsaved(super::NextDocument),
-    ConfirmLegacy(PathBuf),
     Replace {
-        format: slew_file::ProjectFormat,
         path: PathBuf,
         bytes: Vec<u8>,
     },
@@ -142,7 +140,6 @@ impl Dialog {
                 target: target.clone(),
             },
             Self::Unsaved(_) => H::Unsaved,
-            Self::ConfirmLegacy(path) => H::ConfirmLegacy(path.clone()),
             Self::Replace { path, .. } => H::Replace(path.clone()),
             Self::ExportPreview(saved) => {
                 H::ExportPreview(saved.take().unwrap_or_else(|| Box::new(preview())))

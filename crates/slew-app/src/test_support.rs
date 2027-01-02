@@ -39,10 +39,21 @@ impl Drop for Temp {
         fs::remove_dir_all(&self.0).unwrap();
     }
 }
+pub fn native_bytes(project: &slew_core::Project) -> Vec<u8> {
+    let mut p = project.clone();
+    for d in &mut p.circuits {
+        d.circuit.agent_ids.circuit.get_or_insert(d.id.into());
+    }
+    slew_file::native::IdentityAssignments::default()
+        .complete(&mut p)
+        .unwrap();
+    slew_file::serialize_native(&p).unwrap()
+}
+
 impl crate::storage::Storage {
-    pub fn open_legacy_fixture(&mut self, project: &slew_core::Project, path: &std::path::Path) {
-        fs::write(path, slew_file::serialize(project).unwrap()).unwrap();
-        self.load(path).unwrap();
+    pub fn save_native_fixture(&mut self, project: &slew_core::Project, path: &std::path::Path) {
+        self.save(project, path, SaveMode::Selected(None), false)
+            .unwrap();
     }
 }
 

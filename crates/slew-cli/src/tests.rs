@@ -1,4 +1,16 @@
 use super::*;
+
+fn native_bytes(mut project: slew_core::Project) -> Vec<u8> {
+    // Keep numeric circuit references deterministic across fixture opens.
+    for d in &mut project.circuits {
+        d.circuit.agent_ids.circuit.get_or_insert(d.id.into());
+    }
+    slew_file::native::IdentityAssignments::default()
+        .complete(&mut project)
+        .unwrap();
+    slew_file::serialize_native(&project).unwrap()
+}
+
 #[test]
 fn source_hash_handles_single_and_multiple_padding_blocks() {
     for (input, expected) in [
@@ -150,7 +162,7 @@ fn settings_patch_validates_the_entire_transaction_before_writing() {
     use std::fs;
     let temp = Temp::new();
     let path = temp.0.join("prefs.json");
-    let bytes=serde_json::to_vec(&json!({"version":16,"recent":[temp.0.join("local.circ")],"plugins":{"fallback_directory":temp.0}})).unwrap();
+    let bytes=serde_json::to_vec(&json!({"version":16,"recent":[temp.0.join("local.lrs")],"plugins":{"fallback_directory":temp.0}})).unwrap();
     fs::write(&path, &bytes).unwrap();
     let hash = digest::sha256(&bytes);
     let edit = |key: &str, value: Value| Operation {
@@ -259,13 +271,22 @@ fn open(service: &mut Service, path: &std::path::Path) -> String {
 fn snapshots_and_settled_signals_share_ids_and_never_write_the_source() {
     use std::fs;
     let temp = Temp::new();
-    let path = temp.0.join("demo.circ");
-    let xml = r##"<project version="1.0" source="logisim-rs-plugin-v1"><lib name="w" desc="#Wiring"/><main name="main"/><circuit name="main">
-    <comp lib="w" name="Constant" loc="(0,0)"><a name="value" val="1"/></comp>
-    <comp lib="w" name="Probe" loc="(60,0)"><a name="label" val="sense"/></comp>
-    <wire from="(0,0)" to="(60,0)"/><comp lib="w" name="Pin" loc="(0,40)"><a name="label" val="input"/></comp>
-    </circuit><circuit name="child"/></project>"##;
-    fs::write(&path, xml).unwrap();
+    let path = temp.0.join("demo.lrs");
+    use slew_core::{Component, Kind, Point, Project};
+    let mut p = Project::default();
+    p.add("child".into()).unwrap();
+    let c = &mut p.main_circuit_mut().circuit;
+    let mut one = Component::new(Kind::Constant, Point::ZERO);
+    one.constant = 1;
+    c.add_component(one);
+    for (kind, x, y, label) in [(Kind::Probe, 60, 0, "sense"), (Kind::Pin, 0, 40, "input")] {
+        let mut part = Component::new(kind, Point::new(x, y));
+        part.label = label.into();
+        c.add_component(part);
+    }
+    c.add_wire(Point::ZERO, Point::new(60, 0)).unwrap();
+    let bytes = native_bytes(p);
+    fs::write(&path, &bytes).unwrap();
     let mut s = Service::default();
     let session = open(&mut s, &path);
     let state = || Request::SimulationState {
@@ -282,7 +303,7 @@ fn snapshots_and_settled_signals_share_ids_and_never_write_the_source() {
     assert_eq!(s.call(state()).unwrap_err().code, "simulation_not_open");
     let snapshot = s.call(snap()).unwrap();
     assert_eq!(snapshot, s.call(snap()).unwrap());
-    assert_eq!(snapshot["source_sha256"], digest::sha256(xml.as_bytes()));
+    assert_eq!(snapshot["source_sha256"], digest::sha256(&bytes));
     assert_eq!(snapshot["circuits"].as_array().unwrap().len(), 2);
     assert_eq!(
         snapshot["circuits"][0]["interface_ports"][0]["label"],
@@ -315,7 +336,7 @@ fn snapshots_and_settled_signals_share_ids_and_never_write_the_source() {
     assert_eq!(s.call(state()).unwrap_err().code, "unknown_session");
     assert_eq!(s.call(snap()).unwrap_err().code, "unknown_session");
     assert_ne!(session, open(&mut s, &path));
-    assert_eq!(fs::read_to_string(&path).unwrap(), xml);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
     assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 1);
 }
 
@@ -324,31 +345,32 @@ fn course_modules_are_loaded_only_from_recorded_and_matching_paths() {
     use std::{fs, path::Path};
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let real = repo.join("examples/single-cycle.lrs");
-    // A public local board can still be exported with the old plugin identity.
     let register = fs::read(repo.join("examples/register-file.lrs")).unwrap();
     let mut local = slew_file::parse_native(&register).unwrap();
     let mut file = slew_file::parse_native(&fs::read(&real).unwrap()).unwrap();
     let temp = Temp::new();
-    let legacy = temp.0.join("export.circ");
+    let local_path = temp.0.join("local.lrs");
     local.plugin_sources[0].path = "course.wasm".into();
     fs::copy(
         repo.join("plugins/course/course.wasm"),
         temp.0.join("course.wasm"),
     )
     .unwrap();
-    let xml = slew_file::ProjectFormat::Circ.export(&local).unwrap();
-    fs::write(&legacy, &xml).unwrap();
-    let archive = temp.0.join("old-identity.circ");
-    let old = String::from_utf8(xml)
-        .unwrap()
-        .replace("org.slew.course", "org.logisim-rs.course");
-    fs::write(&archive, old).unwrap();
+    fs::write(&local_path, slew_file::serialize_native(&local).unwrap()).unwrap();
+    let archive = temp.0.join("old-identity.lrs");
+    local.plugin_sources[0].plugin = "org.logisim-rs.course".into();
+    for c in &mut local.main_circuit_mut().circuit.components {
+        if let Some(plugin) = &mut c.plugin {
+            plugin.plugin = "org.logisim-rs.course".into();
+        }
+    }
+    fs::write(&archive, slew_file::serialize_native(&local).unwrap()).unwrap();
     let altered = temp.0.join("copy.lrs");
     fs::write(temp.0.join("wrong.wasm"), slew_plugin_fixtures::keyboard()).unwrap();
     for (path, substitute, expected) in [
         (&real, None, "loaded"),
-        (&legacy, None, "loaded"),
-        // The legacy XML records a different plugin identity at the same module path.
+        (&local_path, None, "loaded"),
+        // The archive records a different plugin identity at the same module path.
         (&archive, None, "missing"),
         (&altered, Some("missing.wasm"), "missing"),
         (&altered, Some("wrong.wasm"), "missing"),
@@ -393,7 +415,7 @@ fn course_modules_are_loaded_only_from_recorded_and_matching_paths() {
 #[test]
 fn parse_problems_are_reported_and_sessions_are_process_local() {
     let temp = Temp::new();
-    let path = temp.0.join("problem.circ");
+    let path = temp.0.join("problem.lrs");
     let mut s = Service::default();
     assert_eq!(
         s.call(Request::ProjectOpen { path: path.clone() })
@@ -408,21 +430,8 @@ fn parse_problems_are_reported_and_sessions_are_process_local() {
             .code,
         "invalid_project"
     );
-    std::fs::write(
-        &path,
-        r##"<project version="1.0"><main name="main"/><circuit name="main"/></project>"##,
-    )
-    .unwrap();
+    std::fs::write(&path, native_bytes(slew_core::Project::default())).unwrap();
     let session = open(&mut s, &path);
-    assert_eq!(
-        s.call(Request::ProjectSnapshot {
-            circuit: None,
-            query: Default::default(),
-            session: session.clone()
-        })
-        .unwrap()["partial"],
-        true
-    );
     assert_eq!(
         Service::default()
             .call(Request::ProjectSnapshot {
@@ -461,8 +470,15 @@ mod routing;
 #[test]
 fn repeat_open_and_save_retain_the_initialized_observations() {
     let temp = Temp::new();
-    let path = temp.0.join("clock.circ");
-    std::fs::write(&path, r##"<project source="logisim-rs-plugin-v1" version="1.0"><lib name="w" desc="#Wiring"/><main name="top"/><circuit name="top"><comp lib="w" name="Clock" loc="(20,20)"/></circuit></project>"##).unwrap();
+    let path = temp.0.join("clock.lrs");
+    let mut p = slew_core::Project::single("top", Default::default());
+    p.main_circuit_mut()
+        .circuit
+        .add_component(slew_core::Component::new(
+            slew_core::Kind::Clock,
+            slew_core::Point::new(20, 20),
+        ));
+    std::fs::write(&path, native_bytes(p)).unwrap();
     let mut service = Service::default();
     let session = open(&mut service, &path);
     let mut call = |name: &str, mut args: Value| {

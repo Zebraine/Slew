@@ -3,7 +3,7 @@ use serde_json::json;
 
 #[test]
 fn persistent_references_find_components_wires_circuits_and_subcircuit_targets() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let before = f.snapshot();
     let top = &before["circuits"][0];
     let pin = &top["components"][0]["agent_id"];
@@ -44,7 +44,7 @@ fn persistent_references_find_components_wires_circuits_and_subcircuit_targets()
 
 #[test]
 fn invalid_references_report_the_operation_and_roll_back() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let before = f.snapshot();
     let top = &before["circuits"][0];
     for (name, extra, tag) in [
@@ -121,7 +121,7 @@ fn invalid_references_report_the_operation_and_roll_back() {
 
 #[test]
 fn wire_changes_report_survivors_after_merging_splitting_and_duplicate_adds() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let wire =
         |left, right| json!({"op":"add_raw_wire","circuit":1,"from":[left,100],"to":[right,100]});
     let old = f.patch(json!([wire(200, 300)]), false).unwrap()["changes"][0].clone();
@@ -182,7 +182,7 @@ fn wire_changes_report_survivors_after_merging_splitting_and_duplicate_adds() {
 
 #[test]
 fn duplicate_document_reference_rejects_even_a_scoped_edit() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let top = f.snapshot()["circuits"][0].clone();
     let session = f.cli.sessions.get_mut(&f.id).unwrap();
     let circuit = &mut std::sync::Arc::make_mut(&mut session.project)
@@ -208,7 +208,7 @@ fn duplicate_document_reference_rejects_even_a_scoped_edit() {
 
 #[test]
 fn wire_added_then_removed_with_its_circuit_has_no_surviving_segments() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let ops = json!([
         {"op":"add_circuit","name":"temporary"},
         {"op":"add_raw_wire","circuit":2,"from":[10,10],"to":[50,10]},

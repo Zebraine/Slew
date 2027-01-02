@@ -1284,7 +1284,7 @@ class _Inventory(TypedDict, total=False):
 
 
 class _ProjectSnapshot(_Session, _Seed, _Inventory):
-    """All definitions and sources in memory. Check partial and warnings before editing."""
+    """All definitions and sources in memory."""
 
     schema: int
     main: int
@@ -4010,7 +4010,7 @@ class ConvertResult(_Baseline):
     """Independent destination and digest. The original session keeps its binding."""
 
     path: str
-    format: Literal["lrs", "circ"]
+    format: Literal["lrs"]
     sha256: str
 
 
@@ -5845,7 +5845,7 @@ class Client(AbstractContextManager["Client"]):
         )
 
     def open(self, path: File) -> Project:
-        """Open an existing project. Review info for import warnings before editing."""
+        """Open an existing binary .lrs project."""
         return Project(self, cast(ProjectInfo, self.call("project_open", path=path)))
 
 
@@ -6524,7 +6524,7 @@ class Project(AbstractContextManager["Project"]):
         guard: Guard | None = None,
         backup: bool = True,
     ) -> ConvertResult:
-        """Write a separate copy while keeping the current session binding."""
+        """Write a separate .lrs copy with rebased dependencies and keep the current session binding."""
         return cast(
             ConvertResult,
             self.call(

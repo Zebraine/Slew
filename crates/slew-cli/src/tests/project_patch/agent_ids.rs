@@ -14,10 +14,10 @@ fn tags(circuit: &Value, group: &str) -> BTreeSet<String> {
 
 #[test]
 fn session_ids_are_stable_through_previews_rollback_moves_updates_and_wire_splits() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let initial = f.snapshot();
     assert_eq!(f.snapshot(), initial);
-    assert_eq!(fs::read(&f.path).unwrap(), SOURCE.as_bytes());
+    assert_eq!(fs::read(&f.path).unwrap(), *SOURCE);
     let before = &initial["circuits"][0];
     assert!(
         AgentIdKind::Circuit
@@ -61,7 +61,7 @@ fn session_ids_are_stable_through_previews_rollback_moves_updates_and_wire_split
     let wires = tags(top, "wires");
     assert!(wires.contains(wire));
     assert_eq!(wires.len(), 2);
-    assert_eq!(fs::read(&f.path).unwrap(), SOURCE.as_bytes());
+    assert_eq!(fs::read(&f.path).unwrap(), *SOURCE);
     let remove_id = &top["wires"][0]["id"];
     let removed = &top["wires"][0]["agent_id"];
     f.patch(json!([{"op":"remove_wire","id":remove_id},
@@ -82,49 +82,4 @@ fn session_ids_are_stable_through_previews_rollback_moves_updates_and_wire_split
         new["circuits"][0]["components"][0]["agent_id"],
         before["components"][0]["agent_id"]
     );
-}
-
-#[test]
-fn repair_only_id_warnings_allow_explicit_save_but_omissions_still_protect_source() {
-    let known = "c-0123456789abcdef0123456789abcdef";
-    let xml = SOURCE
-        .replace(
-            r#"loc="(10,10)""#,
-            &format!(r#"loc="(10,10)" agent-id="{known}""#),
-        )
-        .replace(
-            r#"loc="(70,10)""#,
-            &format!(r#"loc="(70,10)" agent-id="{known}""#),
-        )
-        .replace("<wire ", r#"<wire agent-id="bad" "#);
-    let mut f = Fixture::new(&xml);
-    let snapshot = f.snapshot();
-    let warnings = snapshot["warnings"].to_string();
-    assert!(warnings.contains("Invalid agent-id") && warnings.contains("Duplicate agent-id"));
-    assert_eq!(snapshot["partial"], false);
-    let top = &snapshot["circuits"][0];
-    assert_eq!(top["components"][0]["agent_id"], known);
-    assert_eq!(tags(top, "components").len(), 2);
-    let wire = top["wires"][0]["agent_id"].as_str().unwrap();
-    assert!(AgentIdKind::Wire.decode(wire).is_some());
-    assert_eq!(fs::read(&f.path).unwrap(), xml.as_bytes());
-    f.call("project_save", json!({})).unwrap();
-    assert_eq!(fs::read(f.backup()).unwrap(), xml.as_bytes());
-    f.id = super::open(&mut f.cli, &f.path);
-    let clean = f.snapshot();
-    assert_eq!(clean["warnings"], json!([]));
-    assert_eq!(
-        tags(&clean["circuits"][0], "components"),
-        tags(top, "components")
-    );
-    assert_eq!(clean["circuits"][0]["wires"][0]["agent_id"], wire);
-    let partial = xml.replace("</project>", "<unknown/></project>");
-    let mut f = Fixture::new(&partial);
-    assert_eq!(f.snapshot()["partial"], true);
-    assert_eq!(
-        f.call("project_save", json!({})).unwrap_err().code,
-        "partial_project"
-    );
-    assert_eq!(fs::read(&f.path).unwrap(), partial.as_bytes());
-    assert!(!f.backup().exists());
 }

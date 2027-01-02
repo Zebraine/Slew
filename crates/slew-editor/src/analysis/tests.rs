@@ -12,11 +12,11 @@ fn only_live_requests_load_the_generator_and_failures_preserve_drafts() {
     let mut generator = Generator::default();
     generator.draft = "unapplied".into();
     let memory = Memory::default();
-    assert!(!controller.request(&project, main, false, &memory, &mut generator));
+    assert!(!controller.request(&project, main, &memory, &mut generator));
     let (stale, id) = controller.take_analysis_request().unwrap();
     assert_eq!(id, main);
     assert!(controller.take_analysis_request().is_none());
-    assert!(!controller.request(&project, main, false, &memory, &mut generator));
+    assert!(!controller.request(&project, main, &memory, &mut generator));
     let (serial, _) = controller.take_analysis_request().unwrap();
     assert!(!controller.receive(&project, &mut generator, stale, Ok(Analysis::expressions())));
     assert!(controller.analysis_pending(serial));
@@ -31,10 +31,8 @@ fn only_live_requests_load_the_generator_and_failures_preserve_drafts() {
     ));
     assert!(controller.error().is_some());
     assert_eq!(generator.draft, "unapplied");
-    assert!(!controller.request(&project, main, true, &memory, &mut generator));
-    assert!(controller.take_analysis_request().is_none());
     let empty = project.add("empty".into()).unwrap();
-    assert!(controller.request(&project, empty, false, &memory, &mut generator));
+    assert!(controller.request(&project, empty, &memory, &mut generator));
     assert!(!controller.open());
     assert_eq!(generator.target.unwrap().id(), empty);
     assert!(!generator.replace_target);

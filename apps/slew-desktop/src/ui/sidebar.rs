@@ -449,29 +449,26 @@ fn project(s: &State, t: Theme, width: f32) -> El {
         }
         heading
     };
-    if !view.local.is_empty() || !view.snapshots.is_empty() {
+    if !view.local.is_empty() {
         p = p.child(section(t, tr("Project Circuits")).key("projectHeading"));
         for c in view.local {
             p = p.child(circuit(c));
         }
     }
-    for (libraries, groups) in [(false, view.snapshots), (true, view.libraries)] {
-        let show_heading =
-            libraries && ((tab == LayoutTab::Circuits && q.is_empty()) || !groups.is_empty());
-        if show_heading {
-            p = p.child(shelf_heading(
-                "librariesHeading",
-                "Libraries",
-                tab == LayoutTab::Circuits,
-            ));
-        }
-        for g in groups {
-            let (header, open) = group(&g.key, g.name, g.circuits.len(), None);
-            p = p.child(header);
-            if open {
-                for c in g.circuits {
-                    p = p.child(circuit(c));
-                }
+    let show_heading = (tab == LayoutTab::Circuits && q.is_empty()) || !view.libraries.is_empty();
+    if show_heading {
+        p = p.child(shelf_heading(
+            "librariesHeading",
+            "Libraries",
+            tab == LayoutTab::Circuits,
+        ));
+    }
+    for g in view.libraries {
+        let (header, open) = group(&g.key, g.name, g.circuits.len(), None);
+        p = p.child(header);
+        if open {
+            for c in g.circuits {
+                p = p.child(circuit(c));
             }
         }
     }

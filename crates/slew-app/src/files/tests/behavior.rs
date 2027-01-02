@@ -3,49 +3,6 @@ use slew_core::{Circuit, Component, Kind, Point, Project};
 use slew_sim::ProjectSimulator as Simulator;
 
 #[test]
-fn library_picker_is_additive_and_failure_or_cancel_keeps_document_baseline() {
-    let temp = crate::tests::support::Temp::new();
-    let current = temp.path("current.circ");
-    let library = temp.path("File.circ");
-    let source = slew_file::serialize(&Project::default()).unwrap();
-    std::fs::write(&library, &source).unwrap();
-    let mut files = Files::default();
-    let mut workspace = Workspace::default();
-    let mut sim = Simulator::default();
-    files
-        .storage
-        .open_legacy_fixture(workspace.project(), &current);
-    let bytes = std::fs::read(&current).unwrap();
-    for cancel in [true, false] {
-        files.request(FileAction::ImportLibrary, &mut workspace, &mut sim);
-        let dialog = files.dialog.take().unwrap();
-        assert!(matches!(&dialog, Dialog::Picker(p) if p.mode == Mode::Library));
-        let response = if cancel {
-            Response::Cancel
-        } else {
-            Response::Pick(temp.path("missing.circ"))
-        };
-        files.respond(dialog, response, &mut workspace, &mut sim);
-        assert!(!files.storage.dirty(workspace.project()));
-        files.dialog = None;
-    }
-    files.request(FileAction::ImportLibrary, &mut workspace, &mut sim);
-    let dialog = files.dialog.take().unwrap();
-    files.respond(
-        dialog,
-        Response::Pick(library.clone()),
-        &mut workspace,
-        &mut sim,
-    );
-    assert!(!files.busy());
-    assert!(files.storage.dirty(workspace.project()));
-    assert_eq!(files.storage.path, Some(current.clone()));
-    assert_eq!(workspace.project().circuits.len(), 2);
-    assert_eq!(std::fs::read(&current).unwrap(), bytes);
-    assert_eq!(std::fs::read_to_string(library).unwrap(), source);
-}
-
-#[test]
 fn cancelling_save_before_new_preserves_document_and_clears_deferred_action() {
     let mut files = Files::default();
     let mut workspace = Workspace::default();
@@ -75,10 +32,10 @@ fn cancelling_save_before_new_preserves_document_and_clears_deferred_action() {
 #[test]
 fn recent_navigation_keeps_the_chosen_target_through_dirty_save_as() {
     let temp = crate::tests::support::Temp::new();
-    let target = temp.path("target.circ");
+    let target = temp.path("target.lrs");
     let copy = temp.path("copy.lrs");
     let project = Project::single("remembered", Circuit::default());
-    std::fs::write(&target, slew_file::serialize(&project).unwrap()).unwrap();
+    std::fs::write(&target, crate::test_support::native_bytes(&project)).unwrap();
     let mut ws = Workspace::default();
     let mut sim = Simulator::default();
     let mut files = Files::default();
@@ -106,11 +63,11 @@ fn recent_navigation_keeps_the_chosen_target_through_dirty_save_as() {
 #[test]
 fn startup_honors_cli_and_reopen_and_removes_only_the_failed_entry() {
     let temp = crate::tests::support::Temp::new();
-    let good = temp.path("document.circ");
-    let bad = temp.path("missing.circ");
+    let good = temp.path("document.lrs");
+    let bad = temp.path("missing.lrs");
     std::fs::write(
         &good,
-        slew_file::serialize(&Project::single("opened", Circuit::default())).unwrap(),
+        crate::test_support::native_bytes(&Project::single("opened", Circuit::default())),
     )
     .unwrap();
     let mut ws = Workspace::default();
@@ -151,8 +108,8 @@ fn main_circuit_edits_and_navigation_preserve_input_and_track_the_file_baseline(
         .main_circuit_mut()
         .circuit
         .add_component(Component::new(Kind::Pin, Point::ZERO));
-    let path = h.config_dir.path("overview.circ");
-    h.files.storage.open_legacy_fixture(&project, &path);
+    let path = h.config_dir.path("overview.lrs");
+    h.files.storage.save_native_fixture(&project, &path);
     h.ws.replace_project(project);
     select(&mut h.ws, child, false);
     assert_eq!(h.ws.active_circuit(), child);
@@ -206,16 +163,11 @@ fn dark_artwork_preference_preserves_saved_project_bytes_on_reopen() {
     let instance = project.instance(child, Point::new(220, 160)).unwrap();
     project.main_circuit_mut().circuit.add_component(instance);
 
-    let path = temp.path("artwork.circ");
+    let path = temp.path("artwork.lrs");
     let mut h = super::Harness::default();
     h.files
         .storage
-        .save(
-            &project,
-            &path,
-            SaveMode::Selected(ProjectFormat::Circ, None),
-            false,
-        )
+        .save(&project, &path, SaveMode::Selected(None), false)
         .unwrap();
     let original = std::fs::read(&path).unwrap();
     assert!(h.files.load(&path, &mut h.ws, &mut h.sim));
@@ -256,16 +208,15 @@ fn memory_import_clears_trailing_words_and_rejects_a_closed_target() {
         (contents.get(1), contents.get(4), contents.get(15)),
         (0xab, 0xcd, 0)
     );
-    let source = temp.path("saved.circ");
+    let source = temp.path("saved.lrs");
     let mut storage = crate::storage::Storage::new();
-    storage.open_legacy_fixture(workspace.project(), &source);
+    storage.save_native_fixture(workspace.project(), &source);
     let target = workspace.editor.memory_import_target().unwrap();
     workspace.editor.memory_target = None;
     std::fs::write(&path, "v2.0 raw\nFF").unwrap();
     assert!(crate::memory_import::load(&path, &target, &mut workspace, &mut sim).is_err());
     assert!(!storage.dirty(workspace.project()));
-    let (loaded, warnings) = storage.load(&source).unwrap();
-    assert!(warnings.is_empty());
+    let loaded = storage.load(&source).unwrap();
     assert_eq!(
         &loaded.main_circuit().circuit.components,
         &workspace.circuit().components

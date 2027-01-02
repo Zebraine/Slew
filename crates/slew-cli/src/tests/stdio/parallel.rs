@@ -11,7 +11,7 @@ fn failed_open_releases_reservation_and_close_frees_the_sixty_fourth_slot() {
     assert_eq!(
         tool_error(&c.tool(
             "project_open",
-            json!({"path":path.with_extension("missing")})
+            json!({"path":path.with_extension("missing.lrs")})
         ))["code"],
         "not_found"
     );
@@ -118,7 +118,9 @@ fn parallel_cli_publishes_ids_promptly_then_drains_in_line_order() {
     cli.send(json!({"tool":"simulation_checkpoint","arguments":{"session":first}}));
     writeln!(cli.process.stdin.as_mut().unwrap(), "bad-json").unwrap();
     cli.send(json!({"tool":"simulation_batch","arguments":{"session":second,"cases":[{"steps":[{"tick":{}}]}]}}));
-    cli.send(json!({"tool":"project_open","arguments":{"path":path.with_extension("missing")}}));
+    cli.send(
+        json!({"tool":"project_open","arguments":{"path":path.with_extension("missing.lrs")}}),
+    );
     cli.send(json!({"tool":"settings_catalog","arguments":{}}));
     for _ in 0..36 {
         for session in [&second, &first] {

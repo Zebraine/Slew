@@ -24,19 +24,6 @@ pub(super) fn conflict(field: &str, expected: impl Serialize, actual: impl Seria
 
 impl Session {
     pub(super) fn check_guard(&self, guard: &Guard, allow_destination: bool) -> Result<()> {
-        if self.partial {
-            let mut error = Error::new(
-                "partial_project",
-                "This import reported omissions. Patching and saving are disabled.",
-            );
-            error.details["warnings"] = json!(self.warnings);
-            return Err(error);
-        }
-        self.check_baseline(guard, allow_destination)
-    }
-
-    // Restoring an in-memory snapshot can also preserve a partial import.
-    pub(super) fn check_baseline(&self, guard: &Guard, allow_destination: bool) -> Result<()> {
         if let Some(hash) = &guard.destination_sha256 {
             if !allow_destination {
                 return Err(Error::invalid(

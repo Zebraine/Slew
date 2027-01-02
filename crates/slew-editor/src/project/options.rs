@@ -1,5 +1,4 @@
 //! Read-only overview of the live project and its session-local dependencies.
-use crate::libraries::LibraryGroup;
 use slew_core::{
     Project,
     plugin::{PluginSource, api::presentation::Library},
@@ -8,20 +7,23 @@ use slew_core::{
 #[derive(Clone, Copy)]
 pub struct ProjectOptions<'a> {
     pub project: &'a Project,
-    pub libraries: &'a [LibraryGroup],
     pub plugins: &'a [Library],
     pub fallback_sources: &'a [PluginSource],
 }
 impl<'a> ProjectOptions<'a> {
-    pub fn imported_library_counts(self) -> impl Iterator<Item = (&'a str, usize)> {
-        // The palette retains group IDs for redo. Only extant definitions belong in the overview.
-        self.libraries.iter().filter_map(move |group| {
-            let count = group
+    pub fn library_counts(self) -> impl Iterator<Item = (&'a str, usize)> {
+        self.project.circuit_libraries.iter().map(move |source| {
+            let count = self
+                .project
                 .circuits
                 .iter()
-                .filter(|id| self.project.circuit(**id).is_some())
+                .filter(|d| {
+                    d.library_origin
+                        .as_ref()
+                        .is_some_and(|o| o.library_id == source.id && !o.transitive)
+                })
                 .count();
-            (count > 0).then_some((group.name.as_str(), count))
+            (source.name.as_str(), count)
         })
     }
 
@@ -38,7 +40,7 @@ impl<'a> ProjectOptions<'a> {
             ("Components", components),
             ("Wires", wires),
             ("Plugins", project.plugin_sources.len()),
-            ("Libraries", self.imported_library_counts().count()),
+            ("Libraries", project.circuit_libraries.len()),
         ]
     }
     /// Document dependencies paired with their current catalogue status (matching ID and version).

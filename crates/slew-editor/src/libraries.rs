@@ -1,33 +1,17 @@
-//! Native snapshot transactions and legacy editable library groups.
+//! Native snapshot transactions.
 mod removal;
 mod update;
-use crate::{EditSession, Editor, editor::ProjectObserver};
+use crate::{Editor, editor::ProjectObserver};
 pub use removal::*;
 use slew_core::{
     AgentIdKind as Tag, CircuitDefinition, CircuitLibrarySource, CircuitOrigin, Id, Kind,
-    LibraryImport, MAX_CIRCUIT_ITEMS, MAX_PROJECT_ITEMS, Project,
+    MAX_CIRCUIT_ITEMS, MAX_PROJECT_ITEMS, Project,
 };
 use std::collections::{BTreeMap, BTreeSet};
 pub use update::*;
 
 #[cfg(test)]
 mod tests;
-
-pub struct LibraryGroup {
-    pub name: String,
-    pub circuits: Vec<Id>,
-}
-
-impl LibraryGroup {
-    /// Install a prepared snapshot. The caller records it as one transaction.
-    pub fn install(session: &mut EditSession, import: LibraryImport) -> Self {
-        session.replace_project(import.project);
-        Self {
-            name: import.name,
-            circuits: import.circuits,
-        }
-    }
-}
 
 pub const READ_ONLY: &str = "Library circuits are read-only. Detach this circuit to edit it.";
 

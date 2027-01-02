@@ -249,7 +249,7 @@ fn wiring_checks_only_active_branches_and_preserves_distinct_diagnostics() {
 }
 
 #[test]
-fn native_extensions_keep_project_level_validation_and_legacy_rejection() {
+fn native_extensions_keep_project_level_validation() {
     for kind in [
         Kind::HexDisplay,
         Kind::LedBar,
@@ -278,7 +278,6 @@ fn native_extensions_keep_project_level_validation_and_legacy_rejection() {
         let bytes = serialize_native(&project).unwrap();
         assert_eq!(bytes[5], if kind == Kind::Frame { 3 } else { 4 });
         assert_eq!(parse_native(&bytes).unwrap(), project);
-        assert!(crate::serialize(&project).is_err());
         let c = &mut project.main_circuit_mut().circuit.components[0];
         match kind {
             Kind::HexDisplay => c.io.hex_digits += 1,

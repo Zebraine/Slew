@@ -14,8 +14,8 @@ fn missing_and_invalid_confirm_keep_static_definitions_and_valid_plugins_running
     project.plugin_sources.extend(b.plugin_sources);
     fs::write(temp.path("a.wasm"), a).unwrap();
     fs::write(temp.path("b.wasm"), &bytes_b).unwrap();
-    let path = temp.path("circuit.circ");
-    let original = slew_file::serialize(&project).unwrap();
+    let path = temp.path("circuit.lrs");
+    let original = crate::test_support::native_bytes(&project);
     fs::write(&path, &original).unwrap();
     for replacement in ["", "still-missing.wasm", "a.wasm", "b.wasm"] {
         let mut files = Files::default();
@@ -75,15 +75,15 @@ fn missing_and_invalid_confirm_keep_static_definitions_and_valid_plugins_running
             assert!(presented.plugin_errors.contains_key(&c.components[1].id));
         }
         assert_eq!(workspace.project().circuits, before.circuits);
-        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert_eq!(fs::read(&path).unwrap(), original);
     }
 }
 #[test]
 fn browse_cancel_keeps_resolution_and_new_clears_old_catalogue() {
     let temp = Temp::new();
     let (project, _) = fixture("test.a", 1);
-    let path = temp.path("circuit.circ");
-    fs::write(&path, slew_file::serialize(&project).unwrap()).unwrap();
+    let path = temp.path("circuit.lrs");
+    fs::write(&path, crate::test_support::native_bytes(&project)).unwrap();
     let mut files = Files::default();
     let mut workspace = Workspace::default();
     let mut sim = Simulator::default();
@@ -135,8 +135,8 @@ fn reopening_a_project_checks_the_module_at_its_recorded_path() {
 fn project_options_repairs_only_on_confirm_and_records_one_undoable_source_edit() {
     let temp = Temp::new();
     let (project, wasm) = fixture("test.repair", 1);
-    let path = temp.path("project.circ");
-    let original = slew_file::serialize(&project).unwrap();
+    let path = temp.path("project.lrs");
+    let original = crate::test_support::native_bytes(&project);
     fs::write(&path, &original).unwrap();
     let candidate = temp.path("candidate.wasm");
     fs::write(&candidate, wasm).unwrap();
@@ -165,7 +165,7 @@ fn project_options_repairs_only_on_confirm_and_records_one_undoable_source_edit(
     assert!(!h.ws.plugin_dependencies().next().unwrap().1);
     assert!(!h.files.present(&h.ws).dirty);
     assert_eq!(h.sim.plugin_failures().len(), 1);
-    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    assert_eq!(fs::read(&path).unwrap(), original);
 
     repair(&mut h);
     h.respond(Response::ConfirmPlugins);
@@ -188,7 +188,7 @@ fn project_options_repairs_only_on_confirm_and_records_one_undoable_source_edit(
             .number(),
         Some(1)
     );
-    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    assert_eq!(fs::read(&path).unwrap(), original);
 
     let active = h.files.plugins.clone();
     h.files
@@ -204,8 +204,8 @@ fn project_options_repairs_only_on_confirm_and_records_one_undoable_source_edit(
 fn reappearing_recorded_module_resolves_without_an_empty_dialog_or_a_document_edit() {
     let temp = Temp::new();
     let (project, wasm) = fixture("test.reappeared", 0);
-    let path = temp.path("project.circ");
-    fs::write(&path, slew_file::serialize(&project).unwrap()).unwrap();
+    let path = temp.path("project.lrs");
+    fs::write(&path, crate::test_support::native_bytes(&project)).unwrap();
     let mut h = super::Harness::default();
     assert!(h.files.load(&path, &mut h.ws, &mut h.sim));
     h.respond(Response::Cancel);
@@ -223,8 +223,8 @@ fn reappearing_recorded_module_resolves_without_an_empty_dialog_or_a_document_ed
 fn host_directory_loads_without_an_edit_and_only_confirmation_relocates() {
     let temp = Temp::new();
     let (project, wasm) = fixture("test.fallback", 1);
-    let original = slew_file::serialize(&project).unwrap();
-    let path = temp.path("project.circ");
+    let original = crate::test_support::native_bytes(&project);
+    let path = temp.path("project.lrs");
     fs::write(&path, &original).unwrap();
     let dir = temp.path("modules");
     fs::create_dir(&dir).unwrap();
@@ -252,7 +252,7 @@ fn host_directory_loads_without_an_edit_and_only_confirmation_relocates() {
             assert!(!h.files.present(&h.ws).dirty);
         }
     }
-    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    assert_eq!(fs::read(&path).unwrap(), original);
     assert!(h.files.present(&h.ws).dirty && !h.ws.needs_plugin_resolution());
     assert_eq!(
         Path::new(&h.ws.project().plugin_sources[0].path),

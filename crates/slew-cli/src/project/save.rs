@@ -81,7 +81,7 @@ fn original(path: &Path, field: &str, expected: Option<&str>) -> Result<Option<V
 impl Session {
     pub fn save(&mut self, id: &str, guard: &Guard, with_backup: bool) -> Result<Value> {
         self.check_guard(guard, self.sha256.is_none())?;
-        let bytes = super::saveable(&self.project, &self.path)?;
+        let bytes = super::saveable(&self.project)?;
         let next = self.next_revision()?;
         let _guard = lock_target(&self.path).map_err(write_error)?;
         let original = if let Some(hash) = &self.sha256 {
@@ -125,21 +125,12 @@ impl Session {
         Ok(result)
     }
 
-    pub fn convert(
-        &self,
-        id: &str,
-        target: &Path,
-        format: slew_file::ProjectFormat,
-        guard: &Guard,
-        backup: bool,
-    ) -> Result<Value> {
+    pub fn convert(&self, id: &str, target: &Path, guard: &Guard, backup: bool) -> Result<Value> {
         self.check_guard(guard, true)?;
         let path = destination(target)?;
         let parent = path.parent().expect("absolute destination");
-        if path == self.path || slew_file::ProjectFormat::from_extension(&path) != Some(format) {
-            return Err(Error::invalid(
-                "Choose a separate destination with the requested extension.",
-            ));
+        if path == self.path || !slew_file::is_project_path(&path) {
+            return Err(Error::invalid("Choose a separate .lrs destination."));
         }
         if let Some(hash) = &self.sha256 {
             original(&self.path, "source_sha256", Some(hash))?;
@@ -167,8 +158,7 @@ impl Session {
             }
             slew_file::rebase_portable_plugin_sources(&mut portable, from, parent);
         }
-        let bytes = format
-            .export(&portable)
+        let bytes = slew_file::serialize_native(&portable)
             .map_err(|e| Error::new("invalid_project", format!("{}: {e}", path.display())))?;
         slew_preferences::storage::write_project_copy(
             &path,
@@ -185,7 +175,8 @@ impl Session {
                 e
             }
         })?;
-        let mut result = json!({"session_id":id,"path":path,"format":format.extension(),"sha256":digest::sha256(&bytes)});
+        let mut result =
+            json!({"session_id":id,"path":path,"format":"lrs","sha256":digest::sha256(&bytes)});
         self.metadata(&mut result);
         Ok(result)
     }

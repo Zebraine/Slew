@@ -3,7 +3,6 @@
 *.toml text eol=lf
 *.md text eol=lf
 *.yml text eol=lf
-*.circ text eol=lf
 *.py text eol=lf
 *.pyi text eol=lf
 *.json text eol=lf
@@ -12,5 +11,6 @@
 Cargo.lock text eol=lf
 *.wasm binary
 *.lrs binary
+*.lrsb binary
 *.png binary
 *.jar binary

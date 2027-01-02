@@ -15,9 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("Assembled {} words", words.len());
         }
         Some("generate") if args.len() == 5 => {
-            if slew_file::ProjectFormat::from_extension(Path::new(&args[4]))
-                != Some(slew_file::ProjectFormat::Lrs)
-            {
+            if !slew_file::is_project_path(Path::new(&args[4])) {
                 return Err("Choose an .lrs output file".into());
             }
             let image = slew_file::parse_hex(&std::fs::read_to_string(&args[1])?, 16, 32)

@@ -148,7 +148,7 @@ impl Autosave {
         if meta.source.as_ref().is_some_and(|p| self.reserved(p)) {
             return Err("Invalid recovery metadata.".into());
         }
-        let project = pair.project(self.dir()?, meta.codec())?;
+        let project = pair.project(self.dir()?)?;
         Ok((meta, project))
     }
 
@@ -165,7 +165,7 @@ impl Autosave {
         let pair = replacement.as_ref().unwrap_or(&self.observed);
         pair.verify(dir)?;
         let (meta, project) = self.inspect(pair)?;
-        *storage = Storage::recovered(meta.source.as_deref(), meta.source_fnv1a64, meta.codec())?;
+        *storage = Storage::recovered(meta.source.as_deref(), meta.source_fnv1a64)?;
         storage.library_base = Some(dir.to_owned());
         if let Some(pair) = replacement {
             self.observed = pair;
@@ -192,7 +192,7 @@ impl Autosave {
             let base = dir.canonicalize().unwrap_or_else(|_| dir.clone());
             path == base.with_file_name(slot::LOCK)
                 || path == base.with_file_name(slot::OWNER)
-                || [slot::DATA, slot::NATIVE_DATA, slot::META]
+                || [slot::HISTORICAL_DATA, slot::NATIVE_DATA, slot::META]
                     .iter()
                     .any(|name| path == base.join(name))
         })
@@ -219,7 +219,6 @@ impl Autosave {
         if !options.valid_interval()
             || !options.autosave
             || !dirty
-            || storage.protected.is_some()
             || (self.owned.is_none() && !self.observed.empty())
         {
             self.next_due = None;
@@ -266,14 +265,10 @@ impl Autosave {
             None
         };
         let mut portable = storage.portable(project, &dir);
-        let bytes = storage.encode(storage.bound_format(), &mut portable)?;
-        let meta = self.observed.write(
-            &dir,
-            bytes,
-            storage.path.clone(),
-            storage.source_checksum(),
-            storage.bound_format(),
-        )?;
+        let bytes = storage.encode(&mut portable)?;
+        let meta =
+            self.observed
+                .write(&dir, bytes, storage.path.clone(), storage.source_checksum())?;
         if let Some(lease) = lease {
             self.owned = Some(lease);
         }

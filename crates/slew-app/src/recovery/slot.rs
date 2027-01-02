@@ -11,7 +11,7 @@ use std::{
 
 pub(crate) const CHANGED: &str = "The recovery snapshot changed in another window.";
 
-pub(super) const DATA: &str = "current.circ";
+pub(super) const HISTORICAL_DATA: &str = "current.circ";
 pub(super) const NATIVE_DATA: &str = "current.lrs";
 pub(super) const META: &str = "current.json";
 pub(super) const LOCK: &str = ".recovery.lock";
@@ -49,7 +49,7 @@ pub(crate) fn checksum(bytes: &[u8]) -> u64 {
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Metadata {
     format: u8,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default)]
     native: bool,
     #[serde(deserialize_with = "source_path")]
     pub source: Option<PathBuf>,
@@ -58,16 +58,6 @@ pub(super) struct Metadata {
     version: String,
     circ_fnv1a64: u64,
     pub source_fnv1a64: Option<u64>,
-}
-
-impl Metadata {
-    pub fn codec(&self) -> slew_file::ProjectFormat {
-        if self.native {
-            slew_file::ProjectFormat::Lrs
-        } else {
-            slew_file::ProjectFormat::Circ
-        }
-    }
 }
 
 // Unlike a missing field, JSON null explicitly identifies an untitled document.
@@ -131,13 +121,13 @@ impl Pair {
         let native = Entry::read(&dir.join(NATIVE_DATA), slew_file::MAX_BYTES)?;
         let native_filename = native != Entry::Missing;
         let data = if native_filename {
-            match fs::symlink_metadata(dir.join(DATA)) {
+            match fs::symlink_metadata(dir.join(HISTORICAL_DATA)) {
                 Ok(_) => return Err(slew_editor::i18n::tr("Both recovery project files exist. Preserve both before choosing a recovery copy.").into()),
                 Err(e) if e.kind() == ErrorKind::NotFound => native,
                 Err(e) => return Err(e.to_string()),
             }
         } else {
-            Entry::read(&dir.join(DATA), slew_file::MAX_BYTES)?
+            Entry::read(&dir.join(HISTORICAL_DATA), slew_file::MAX_BYTES)?
         };
         Ok(Self {
             native_filename,
@@ -145,20 +135,12 @@ impl Pair {
             meta: Entry::read(&dir.join(META), 64 * 1024)?,
         })
     }
-    pub fn project(
-        &self,
-        dir: &Path,
-        format: slew_file::ProjectFormat,
-    ) -> Result<slew_core::Project> {
+    pub fn project(&self, dir: &Path) -> Result<slew_core::Project> {
         let bytes = self.data.bytes()?.ok_or("Recovery circuit is missing.")?;
-        let mut import = format
-            .parse(bytes)
+        let mut project = slew_file::parse_native(bytes)
             .map_err(|e| slew_editor::tf!("Invalid recovery circuit: {}", e))?;
-        if !import.warnings.is_empty() {
-            return Err("The recovery circuit contains unsupported content.".into());
-        }
-        crate::plugins::absolutize(&mut import.document, dir);
-        Ok(import.document)
+        crate::plugins::absolutize(&mut project, dir);
+        Ok(project)
     }
     pub fn unreadable(&self) -> bool {
         self.read_error().is_some()
@@ -180,11 +162,11 @@ impl Pair {
                 .map_err(|_| "Invalid recovery metadata.")?;
         let data = self.data.bytes()?.ok_or("Recovery circuit is missing.")?;
         if meta.format != 1
-            || (self.native_filename && !meta.native)
+            || !meta.native
             || meta
                 .source
                 .as_ref()
-                .is_some_and(|p| slew_file::ProjectFormat::binding(p) != meta.codec())
+                .is_some_and(|p| !slew_file::is_project_path(p))
             || meta.app != "slew"
             || meta.version.is_empty()
             || meta.source.as_ref().is_some_and(|p| !p.is_absolute())
@@ -213,11 +195,10 @@ impl Pair {
         payload: Vec<u8>,
         source: Option<PathBuf>,
         original: Option<u64>,
-        codec: slew_file::ProjectFormat,
     ) -> Result<Metadata> {
         let meta = Metadata {
             format: 1,
-            native: codec == slew_file::ProjectFormat::Lrs,
+            native: true,
             source,
             source_fnv1a64: original,
             saved_at: SystemTime::now()
@@ -232,7 +213,7 @@ impl Pair {
         if record.len() > 64 * 1024 {
             return Err("Recovery metadata is too large.".into());
         }
-        self.replace(dir, payload, record, meta.native, storage::atomic_write)?;
+        self.replace(dir, payload, record, storage::atomic_write)?;
         Ok(meta)
     }
     fn replace(
@@ -240,7 +221,6 @@ impl Pair {
         dir: &Path,
         payload: Vec<u8>,
         record: Vec<u8>,
-        native_filename: bool,
         write_record: impl FnOnce(&Path, &[u8], Option<&[u8]>) -> Result<()>,
     ) -> Result<()> {
         let _lock = Self::lock(dir)?;
@@ -249,16 +229,15 @@ impl Pair {
         if !current.empty() && current != *self {
             return Err(CHANGED.into());
         }
-        let data = dir.join(if native_filename { NATIVE_DATA } else { DATA });
+        let data = dir.join(NATIVE_DATA);
         let old_data = current.data.bytes()?;
         let old_meta = current.meta.bytes()?;
-        if old_data.is_some() && current.native_filename != native_filename {
+        if old_data.is_some() && !current.native_filename {
             // Stage 6 stored native payloads under current.circ. Rename the verified
             // payload under the lease; the old commit record still matches its bytes.
-            if current.native_filename || !current.metadata()?.native {
-                return Err(CHANGED.into());
-            }
-            fs::rename(dir.join(DATA), &data).map_err(|e| e.to_string())?;
+            current.metadata()?;
+            current.project(dir)?;
+            fs::rename(dir.join(HISTORICAL_DATA), &data).map_err(|e| e.to_string())?;
             self.native_filename = true;
         }
         storage::atomic_write(&data, &payload, old_data)?;
@@ -271,7 +250,7 @@ impl Pair {
             return Err(e);
         }
         *self = Self {
-            native_filename,
+            native_filename: true,
             data: Entry::Bytes(payload),
             meta: Entry::Bytes(record),
         };
@@ -291,7 +270,7 @@ impl Pair {
         let data = dir.join(if current.native_filename {
             NATIVE_DATA
         } else {
-            DATA
+            HISTORICAL_DATA
         });
         match (&current.meta, &current.data) {
             (Entry::Missing, _) => remove(&data)?,

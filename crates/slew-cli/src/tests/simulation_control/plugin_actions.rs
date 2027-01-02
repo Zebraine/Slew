@@ -145,7 +145,7 @@ fn w8_paused_actions_keep_outputs_pending_and_guest_errors_can_be_reset() {
     let mut s = Session::new(&project);
     // First materialize the legacy objects' agent IDs so explicit saves can be compared byte for byte.
     let saved = s.call("project_save", json!({})).unwrap();
-    let path = s.temp.0.join("test.circ");
+    let path = s.temp.0.join("test.lrs");
     let bytes = std::fs::read(&path).unwrap();
     let snapshot = s.call("project_snapshot", json!({})).unwrap();
     let rf = &snapshot["circuits"][0]["components"][0];

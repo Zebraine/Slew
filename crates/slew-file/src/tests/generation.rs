@@ -36,11 +36,11 @@ fn generated_circuits_save_as_ordinary_components_and_preserve_geometry() {
         let instance = document.instance(id, Point::new(400, 300)).unwrap();
         let expected_ports = instance.ports();
         document.main_circuit_mut().circuit.add_component(instance);
-        let xml = serialize(&document).unwrap();
-        let parsed = parse(&xml).unwrap();
-        assert!(parsed.warnings.is_empty(), "{:?}", parsed.warnings);
-        assert_eq!(serialize(&parsed.document).unwrap(), xml);
-        let loaded = &parsed.document.named("adder").unwrap().circuit;
+        let bytes = super::encode(document.clone()).unwrap();
+        let parsed = parse_native(&bytes).unwrap();
+
+        assert_eq!(serialize_native(&parsed).unwrap(), bytes);
+        let loaded = &parsed.named("adder").unwrap().circuit;
         assert_eq!(loaded.components.len(), circuit.components.len());
         for (original, restored) in circuit.components.iter().zip(&loaded.components) {
             assert_eq!(original.kind, restored.kind);
@@ -52,7 +52,7 @@ fn generated_circuits_save_as_ordinary_components_and_preserve_geometry() {
             loaded.wires.iter().map(|w| (w.a, w.b)).collect::<Vec<_>>()
         );
         assert_eq!(
-            parsed.document.main_circuit().circuit.components[0].ports(),
+            parsed.main_circuit().circuit.components[0].ports(),
             expected_ports
         );
     }
@@ -68,11 +68,11 @@ fn expression_only_generation_saves_thirty_two_inputs_without_analysis_metadata(
     a.add_output("Y".into()).unwrap();
     a.apply_expression(0, &a.inputs().join(" ^ ")).unwrap();
     let document = Document::single("xor32", a.generate().unwrap());
-    let xml = serialize(&document).unwrap();
-    let loaded = parse(&xml).unwrap();
-    assert!(loaded.warnings.is_empty());
-    assert_eq!(serialize(&loaded.document).unwrap(), xml);
-    let circuit = &loaded.document.main_circuit().circuit;
+    let bytes = super::encode(document.clone()).unwrap();
+    let loaded = parse_native(&bytes).unwrap();
+
+    assert_eq!(serialize_native(&loaded).unwrap(), bytes);
+    let circuit = &loaded.main_circuit().circuit;
     assert_eq!(
         circuit
             .components
@@ -112,14 +112,18 @@ fn generated_multi_input_gates_roundtrip_with_parity_and_port_geometry() {
             })
             .unwrap();
         let document = Document::single("multi", c);
-        let xml = serialize(&document).unwrap();
-        assert!(xml.contains("name=\"inputs\" val=\"8\""));
-        if basis == GateBasis::Standard {
-            assert!(xml.contains("name=\"xor\" val=\"odd\""));
-        }
-        let loaded = parse(&xml).unwrap();
-        assert!(loaded.warnings.is_empty());
-        assert_eq!(serialize(&loaded.document).unwrap(), xml);
+        let bytes = super::encode(document.clone()).unwrap();
+        assert!(
+            document
+                .main_circuit()
+                .circuit
+                .components
+                .iter()
+                .any(|c| c.input_count() == 8)
+        );
+        let loaded = parse_native(&bytes).unwrap();
+
+        assert_eq!(serialize_native(&loaded).unwrap(), bytes);
         let geometry = |p: &Document| {
             p.main_circuit()
                 .circuit
@@ -128,6 +132,6 @@ fn generated_multi_input_gates_roundtrip_with_parity_and_port_geometry() {
                 .map(|c| (c.kind, c.ports(), c.gate_options))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(geometry(&loaded.document), geometry(&document));
+        assert_eq!(geometry(&loaded), geometry(&document));
     }
 }

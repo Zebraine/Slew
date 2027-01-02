@@ -81,7 +81,7 @@ fn settings_export_confirms_exact_bytes_and_preserves_protected_destinations() {
     for reserved in [
         temp.path("current.json"),
         h.config_dir.path("preferences.json"),
-        temp.path("wrong.circ"),
+        temp.path("wrong.lrs"),
         temp.path("missing/target.json"),
     ] {
         h.pick_settings(export, &reserved);

@@ -5,7 +5,7 @@ use std::fs;
 
 #[test]
 fn counter_width_and_max_are_validated_together_without_overwriting_other_settings() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let added = f.patch(json!([{"op":"add_component","kind":"Counter","circuit":1,
         "position":[200,100],"properties":{"counter_max":240,"counter_overflow":"stay","label":"PC"}}]),false).unwrap();
     let id = &added["changes"][0]["id"];
@@ -42,7 +42,7 @@ fn counter_width_and_max_are_validated_together_without_overwriting_other_settin
 
 #[test]
 fn flip_flop_layout_edit_keeps_the_inverted_output_connected_on_reopen() {
-    let mut f = Fixture::new(SOURCE);
+    let mut f = Fixture::new(&SOURCE);
     let added = f
         .patch(
             json!([
@@ -60,9 +60,8 @@ fn flip_flop_layout_edit_keeps_the_inverted_output_connected_on_reopen() {
     )
     .unwrap();
     f.call("project_save", json!({})).unwrap();
-    let imported = slew_file::parse(&fs::read_to_string(&f.path).unwrap()).unwrap();
-    assert!(imported.warnings.is_empty());
-    let circuit = &imported.document.main_circuit().circuit;
+    let imported = slew_file::parse_native(&fs::read(&f.path).unwrap()).unwrap();
+    let circuit = &imported.main_circuit().circuit;
     let q_bar = circuit.components[2].ports()[1];
     assert_eq!(q_bar, Point::new(200, 220));
     let far_end = Point::new(300, 240);

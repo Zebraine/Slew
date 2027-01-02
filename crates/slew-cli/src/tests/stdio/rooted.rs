@@ -2,7 +2,9 @@ use super::{BIN, Client, tool_error};
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf, process::Command};
 
-const PROJECT: &str = r#"<project source="logisim-rs-plugin-v1" version="1.0"><main name="top"/><circuit name="top"/></project>"#;
+static PROJECT: std::sync::LazyLock<Vec<u8>> = std::sync::LazyLock::new(|| {
+    super::memory_project::native(slew_core::Project::single("top", Default::default()))
+});
 
 struct Fixture(PathBuf);
 impl Fixture {
@@ -12,7 +14,7 @@ impl Fixture {
         let root = path.join("work");
         fs::create_dir(&path).unwrap();
         fs::create_dir(&root).unwrap();
-        fs::write(root.join("top.circ"), PROJECT).unwrap();
+        fs::write(root.join("top.lrs"), &*PROJECT).unwrap();
         fs::write(root.join("prefs.json"), r#"{"version":16}"#).unwrap();
         Self(path)
     }
@@ -30,7 +32,7 @@ fn cli_root_applies_to_config_files_and_service_paths() {
     fs::write(fixture.0.join("outside.json"), "invalid json").unwrap();
     for (args, error) in [
         (vec!["config", "get", "prefs.json"], None),
-        (vec!["inspect", "metrics", "top.circ"], None),
+        (vec!["inspect", "metrics", "top.lrs"], None),
         (
             vec![
                 "config",
@@ -103,13 +105,11 @@ fn config_preview_and_apply_share_a_revision() {
 }
 
 #[test]
-fn convert_selects_the_output_format_and_requires_the_destination_hash() {
+fn convert_restricts_paths_and_requires_the_destination_hash() {
     let fixture = Fixture::new();
     let work = fixture.0.join("work");
     let root = work.to_str().unwrap();
-    let args = [
-        "--root", root, "convert", "top.circ", "--output", "copy.lrs",
-    ];
+    let args = ["--root", root, "convert", "top.lrs", "--output", "copy.lrs"];
     let first = super::command(&args);
     assert!(
         fs::read(work.join("copy.lrs"))
@@ -134,17 +134,23 @@ fn convert_selects_the_output_format_and_requires_the_destination_hash() {
         .concat(),
     );
     assert!(!work.join("copy.lrs.bak").exists());
-    super::command(&[
-        "--root",
-        root,
-        "convert",
-        "copy.lrs",
-        "--output",
-        "export.circ",
-    ]);
-    let xml = fs::read_to_string(work.join("export.circ")).unwrap();
-    assert!(slew_file::parse(&xml).unwrap().warnings.is_empty());
-    assert_eq!(fs::read_to_string(work.join("top.circ")).unwrap(), PROJECT);
+    for (input, output) in [
+        ("top.lrs", "export.circ"),
+        ("top.lrs", "export.txt"),
+        ("old.circ", "export.lrs"),
+    ] {
+        let result = Command::new(BIN)
+            .args(["--root", root, "convert", input, "--output", output])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&result.stdout).unwrap()["error"]["code"],
+            "invalid_arguments"
+        );
+        assert!(!work.join(output).exists());
+    }
+    assert_eq!(fs::read(work.join("top.lrs")).unwrap(), *PROJECT);
 }
 
 #[test]
@@ -152,7 +158,7 @@ fn rooted_serve_returns_domain_errors_and_preserves_the_source() {
     let fixture = Fixture::new();
     let root = fixture.0.join("work");
     let mut parallel = Client::start(&["--root", root.to_str().unwrap(), "serve", "--jobs", "4"]);
-    let opened = parallel.tool("project_open", json!({"path":"top.circ"}));
+    let opened = parallel.tool("project_open", json!({"path":"top.lrs"}));
     assert_eq!(opened["ok"], true);
     let session = &opened["data"]["session_id"];
     let args = json!({"session":session});
@@ -174,31 +180,18 @@ fn rooted_serve_returns_domain_errors_and_preserves_the_source() {
         }),
     ));
     assert_eq!(error["code"], "conflict");
-    fs::create_dir(root.join("top.circ.bak")).unwrap();
+    fs::create_dir(root.join("top.lrs.bak")).unwrap();
     assert_eq!(
         tool_error(&parallel.tool("project_save", args.clone()))["code"],
         "backup_failed"
     );
-    assert_eq!(fs::read(root.join("top.circ")).unwrap(), PROJECT.as_bytes());
-    fs::remove_file(root.join("top.circ")).unwrap();
+    assert_eq!(fs::read(root.join("top.lrs")).unwrap(), *PROJECT);
+    fs::remove_file(root.join("top.lrs")).unwrap();
     assert_eq!(
         tool_error(&parallel.tool("project_save", args))["code"],
         "conflict"
     );
 
-    let partial = PROJECT.replace("</project>", "<unknown/></project>");
-    fs::write(root.join("partial.circ"), &partial).unwrap();
-    let opened = parallel.tool("project_open", json!({"path":"partial.circ"}));
-    let session = &opened["data"]["session_id"];
-    assert_eq!(
-        tool_error(&parallel.tool("project_save", json!({"session":session})))["code"],
-        "partial_project"
-    );
-    assert_eq!(
-        fs::read(root.join("partial.circ")).unwrap(),
-        partial.as_bytes()
-    );
-    assert!(!root.join("partial.circ.lock").exists());
     parallel.finish();
 }
 
@@ -208,7 +201,7 @@ fn two_sessions_saving_one_source_keep_the_winning_project_and_original_backup()
     let root = fixture.0.join("work");
     let mut c = Client::start(&["--root", root.to_str().unwrap(), "serve", "--jobs", "4"]);
     let sessions:Vec<_> = ["first","second"].into_iter().map(|name| {
-        let opened = c.tool("project_open",json!({"path":"top.circ"}));
+        let opened = c.tool("project_open",json!({"path":"top.lrs"}));
         let session = opened["data"]["session_id"].clone();
         assert_eq!(c.tool("project_patch",json!({"session":session,"dry_run":false,"ops":[{"op":"add_circuit","name":name}]}))["ok"],true);
         session
@@ -229,14 +222,12 @@ fn two_sessions_saving_one_source_keep_the_winning_project_and_original_backup()
         }
     }
     let names = ["first", "second"];
-    let saved = fs::read_to_string(root.join("top.circ")).unwrap();
-    assert!(saved.contains(names[winner.unwrap()]));
-    assert!(!saved.contains(names[loser.unwrap()]));
-    assert_eq!(
-        fs::read(root.join("top.circ.bak")).unwrap(),
-        PROJECT.as_bytes()
-    );
-    assert!(slew_preferences::storage::lock_target(&root.join("top.circ")).is_ok());
+    let saved = fs::read(root.join("top.lrs")).unwrap();
+    let project = slew_file::parse_native(&saved).unwrap();
+    assert!(project.named(names[winner.unwrap()]).is_some());
+    assert!(project.named(names[loser.unwrap()]).is_none());
+    assert_eq!(fs::read(root.join("top.lrs.bak")).unwrap(), *PROJECT);
+    assert!(slew_preferences::storage::lock_target(&root.join("top.lrs")).is_ok());
     c.finish();
 }
 
@@ -262,11 +253,11 @@ fn pipelined_settings_writes_and_read_share_one_ordered_disk_revision() {
 }
 
 #[test]
-fn conversion_checks_the_target_and_keeps_each_session_bound_to_its_format() {
+fn conversion_checks_the_target_and_keeps_each_session_bound_to_its_source() {
     let fixture = Fixture::new();
     let root = fixture.0.join("work");
     let mut parallel = Client::start(&["--root", root.to_str().unwrap(), "serve", "--jobs", "4"]);
-    let open = parallel.tool("project_open", json!({"path":"top.circ"}));
+    let open = parallel.tool("project_open", json!({"path":"top.lrs"}));
     let session = &open["data"]["session_id"];
     let mut args = json!({"session":session,"output":"board.lrs"});
     let created = parallel.tool("project_convert", args.clone());
@@ -298,24 +289,17 @@ fn conversion_checks_the_target_and_keeps_each_session_bound_to_its_format() {
     assert_eq!(changed["ok"], true, "{changed}");
     assert_eq!(parallel.tool("project_convert", args)["ok"], true);
     assert_eq!(fs::read(root.join("board.lrs.bak")).unwrap(), original);
-    assert_eq!(fs::read_to_string(root.join("top.circ")).unwrap(), PROJECT);
+    assert_eq!(fs::read(root.join("top.lrs")).unwrap(), *PROJECT);
     let snap = parallel.tool("project_snapshot", json!({"session":session}));
-    assert_eq!(
-        snap["data"]["path"],
-        root.join("top.circ").to_str().unwrap()
-    );
+    assert_eq!(snap["data"]["path"], root.join("top.lrs").to_str().unwrap());
     let copy_before_save = fs::read(root.join("board.lrs")).unwrap();
     let saved = parallel.tool("project_save", json!({"session":session}));
     assert_eq!(saved["ok"], true, "{saved}");
-    assert_eq!(
-        fs::read_to_string(root.join("top.circ.bak")).unwrap(),
-        PROJECT
-    );
-    let xml = fs::read_to_string(root.join("top.circ")).unwrap();
+    assert_eq!(fs::read(root.join("top.lrs.bak")).unwrap(), *PROJECT);
+    let bytes = fs::read(root.join("top.lrs")).unwrap();
     assert!(
-        slew_file::parse(&xml)
+        slew_file::parse_native(&bytes)
             .unwrap()
-            .document
             .circuits
             .iter()
             .any(|c| c.name == "extra")
@@ -331,7 +315,7 @@ fn conversion_checks_the_target_and_keeps_each_session_bound_to_its_format() {
     assert_eq!(
         tool_error(&parallel.tool(
             "project_convert",
-            json!({"session":native,"output":"../outside.circ"})
+            json!({"session":native,"output":"../outside.lrs"})
         ))["code"],
         "path_outside_root"
     );
@@ -339,53 +323,25 @@ fn conversion_checks_the_target_and_keeps_each_session_bound_to_its_format() {
 }
 
 #[test]
-fn partial_import_and_unrepresentable_native_copy_preserve_both_files() {
+fn unsupported_project_paths_never_open_or_overwrite_files() {
     let fixture = Fixture::new();
     let root = fixture.0.join("work");
-    let partial = PROJECT.replace("</project>", "<unknown/></project>");
-    fs::write(root.join("partial.circ"), &partial).unwrap();
     let mut cli = Client::start(&["--root", root.to_str().unwrap(), "serve"]);
-    cli.send(json!({"tool":"project_open","arguments":{"path":"partial.circ"}}));
-    let s = cli.read()["data"]["session_id"].clone();
-    cli.send(json!({"tool":"project_convert","arguments":{"session":s,"output":"blocked.lrs"}}));
-    let e = cli.read();
-    assert_eq!(e["error"]["code"], "partial_project");
-    assert!(
-        !e["error"]["details"]["warnings"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    assert!(!root.join("blocked.lrs").exists());
-    assert_eq!(
-        fs::read_to_string(root.join("partial.circ")).unwrap(),
-        partial
-    );
-    let mut p = slew_core::Project::default();
-    let mut c = slew_core::Component::new(slew_core::Kind::Joystick, slew_core::Point::ZERO);
-    c.label = "Player".into();
-    p.main_circuit_mut().circuit.add_component(c);
-    slew_file::native::IdentityAssignments::default()
-        .complete(&mut p)
-        .unwrap();
-    let bytes = slew_file::serialize_native(&p).unwrap();
-    fs::write(root.join("stick.lrs"), &bytes).unwrap();
-    cli.send(json!({"tool":"project_open","arguments":{"path":"stick.lrs"}}));
-    let s = cli.read()["data"]["session_id"].clone();
-    cli.send(json!({"tool":"project_open","arguments":{"path":"top.circ"}}));
-    let sha = cli.read()["data"]["source_sha256"].clone();
-    cli.send(json!({"tool":"project_convert","arguments":{"session":s,"output":"top.circ","guard":{"destination_sha256":sha}}}));
-    let e = cli.read();
-    assert_eq!(e["error"]["code"], "invalid_project");
-    assert!(
-        e["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("component c-")
-    );
-    assert_eq!(fs::read(root.join("stick.lrs")).unwrap(), bytes);
-    assert_eq!(fs::read_to_string(root.join("top.circ")).unwrap(), PROJECT);
-    assert!(!root.join("top.circ.lock").exists() && !root.join("top.circ.bak").exists());
+    let s = cli.data("project_open", json!({"path":"top.lrs"}))["session_id"].clone();
+    for name in ["blocked.circ", "unknown.bin", "no-extension"] {
+        fs::write(root.join(name), &*PROJECT).unwrap();
+        for (tool, args) in [
+            ("project_open", json!({"path":name})),
+            ("project_convert", json!({"session":s,"output":name})),
+        ] {
+            let err = cli.tool(tool, args);
+            assert_eq!(err["error"]["code"], "invalid_arguments", "{err}");
+            assert!(err["error"]["message"].as_str().unwrap().contains(".lrs"));
+        }
+        assert_eq!(fs::read(root.join(name)).unwrap(), *PROJECT);
+        assert!(!root.join(format!("{name}.bak")).exists());
+        assert!(!root.join(format!("{name}.lock")).exists());
+    }
     cli.finish();
 }
 

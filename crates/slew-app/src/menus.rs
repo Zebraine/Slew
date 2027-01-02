@@ -208,12 +208,7 @@ pub fn recent_label(
     let file = std::path::Path::new(path);
     let name = file.file_name().and_then(|s| s.to_str()).unwrap_or(path);
     let stem = match name.rsplit_once('.') {
-        Some((stem, ext))
-            if !stem.is_empty()
-                && (ext.eq_ignore_ascii_case("lrs") || ext.eq_ignore_ascii_case("circ")) =>
-        {
-            stem
-        }
+        Some((stem, ext)) if !stem.is_empty() && ext.eq_ignore_ascii_case("lrs") => stem,
         _ => name,
     };
     let directory = file
@@ -404,8 +399,8 @@ mod tests {
                 "version.2",
                 Some("/data/designs"),
             ),
-            ("工程/实验/全加器.CiRc", "全加器", Some("工程/实验")),
-            ("work/board.circ.bak", "board.circ.bak", Some("work")),
+            ("工程/实验/全加器.LrS", "全加器", Some("工程/实验")),
+            ("work/board.lrs.bak", "board.lrs.bak", Some("work")),
         ] {
             let exact = width(path);
             assert_eq!(recent_label(path, exact, width), (path, None));

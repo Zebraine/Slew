@@ -8,8 +8,8 @@ fn released_target_lock_allows_the_next_save_to_report_its_backup_error() {
         .as_nanos();
     let dir = std::env::temp_dir().join(format!("slew-save-lock-{}-{stamp}", std::process::id()));
     fs::create_dir(&dir).unwrap();
-    let target = dir.join("project.circ");
-    let backup = dir.join("project.circ.bak");
+    let target = dir.join("project.lrs");
+    let backup = dir.join("project.lrs.bak");
     fs::write(&target, b"old").unwrap();
     fs::create_dir(&backup).unwrap();
     let save = || write_project_copy(&target, b"new", Some(b"old"), true, 64);

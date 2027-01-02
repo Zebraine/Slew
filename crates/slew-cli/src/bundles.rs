@@ -47,7 +47,14 @@ impl Service {
     }
 
     fn read_bundle(&self, path: &Path) -> Result<(Vec<u8>, memory::MemoryLease)> {
-        let path = self.resolve_path(path)?;
+        let resolved = self.resolve_path(path)?;
+        if ![path, &resolved].iter().all(|p| {
+            p.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("lrsb"))
+        }) {
+            return Err(Error::invalid("Choose a .lrsb bundle file."));
+        }
+        let path = resolved;
         let size = path.metadata().map_err(io::file_error)?.len();
         if size > MAX_BUNDLE_BYTES as u64 {
             return Err(Error::new("too_large", "Bundle exceeds 64 MiB."));

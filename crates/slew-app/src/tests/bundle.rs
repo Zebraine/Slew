@@ -158,7 +158,6 @@ fn vendored_wasm_reopens_and_drives_the_parent_in_both_bundle_modes() {
             &p,
             destination,
             paths,
-            vec![],
             &Default::default(),
         );
         assert!(!resolved.missing());

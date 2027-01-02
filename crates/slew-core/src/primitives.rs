@@ -163,7 +163,7 @@ impl Component {
         ) || (self.kind == Kind::HexDisplay && (self.io.hex_digits != 1 || !self.io.hex_show_dp))
     }
 
-    pub(crate) fn validate_primitives(&self) -> Result<(), String> {
+    pub fn validate_primitives(&self) -> Result<(), String> {
         let width = (1..=32).contains(&self.bits);
         let valid = match self.kind {
             Kind::BitSlice => {

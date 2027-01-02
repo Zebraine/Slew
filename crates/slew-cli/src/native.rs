@@ -1,13 +1,27 @@
 //! Explicit offline file operations; no session is opened or rebound.
 use crate::{Error, Result, Service, digest, io};
 use serde_json::{Value, json};
-use slew_file::{ProjectFormat, native};
+use slew_file::native;
 use slew_preferences::storage::{
     CopyError, WriteError, atomic_replace, lock_target, write_project_copy,
 };
 use std::path::{Path, PathBuf};
 
+pub(crate) fn require_project(path: &Path) -> Result<()> {
+    if !slew_file::is_project_path(path) {
+        return Err(Error::invalid("Choose a .lrs project file."));
+    }
+    Ok(())
+}
+
 impl Service {
+    pub(crate) fn project_path(&self, path: &Path) -> Result<PathBuf> {
+        let resolved = self.resolve_path(path)?;
+        require_project(path)?;
+        require_project(&resolved)?;
+        Ok(resolved)
+    }
+
     pub(crate) fn new_output(&self, output: &Path, extension: &str) -> Result<PathBuf> {
         self.output_path(output, Some(extension))
     }
@@ -39,9 +53,11 @@ impl Service {
 
     pub fn migrate_lrs(&self, input: &Path, output: &Path) -> Result<Value> {
         let input = self
-            .resolve_path(input)?
+            .project_path(input)?
             .canonicalize()
             .map_err(io::file_error)?;
+        require_project(&input)?;
+        require_project(output)?;
         let path = self.new_output(output, "lrs")?;
         if input == path {
             return Err(Error::invalid(
@@ -54,15 +70,16 @@ impl Service {
         if from != to {
             slew_file::rebase_plugin_sources(&mut project, from, to);
         }
-        write_new(
-            &path,
-            &ProjectFormat::Lrs.export(&project).map_err(invalid)?,
-        )
+        write_new(&path, &native::serialize_native(&project).map_err(invalid)?)
     }
 
     pub fn inspect_lrs(&self, input: &Path, output: Option<&Path>) -> Result<Value> {
-        let project =
-            slew_file::parse_native(&io::read(&self.resolve_path(input)?)?).map_err(invalid)?;
+        let input = self
+            .project_path(input)?
+            .canonicalize()
+            .map_err(io::file_error)?;
+        require_project(&input)?;
+        let project = slew_file::parse_native(&io::read(&input)?).map_err(invalid)?;
         let bytes = native::diagnostic_json(&project).map_err(invalid)?;
         match output {
             Some(output) => write_new(&self.new_output(output, "json")?, &bytes),

@@ -26,7 +26,7 @@ pub(crate) use cache::{Cache, Compilation};
 pub(crate) use checkpoint::ForkSeed;
 use serde_json::{Value, json};
 use slew_core::{AgentIdKind, Component, Interface, InterfacePort, Kind, Point, Project};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 pub(crate) struct Session {
@@ -41,8 +41,6 @@ pub(crate) struct Session {
     sha256: Option<String>,
     id_seed: Option<String>,
     seed_direction_case: crate::SeedDirectionCase,
-    warnings: Vec<String>,
-    pub(crate) partial: bool,
     issued: ids::Issued,
     pub simulation: Option<crate::simulation::Runtime>,
 }
@@ -78,7 +76,8 @@ fn circuit_id(project: &Project, selector: &Value) -> Result<slew_core::Id> {
 
 impl Session {
     pub fn summary(&self, id: &str) -> Value {
-        let mut summary = json!({"session_id":id,"path":self.path,"schema":1,"main":self.project.main,"partial":self.partial,"warnings":self.warnings});
+        // Protocol 2 clients expect these fields even though native opens always succeed in full.
+        let mut summary = json!({"session_id":id,"path":self.path,"schema":1,"main":self.project.main,"partial":false,"warnings":[]});
         self.metadata(&mut summary);
         if let Some(seed) = &self.id_seed {
             summary["id_seed"] = json!(seed);
@@ -220,23 +219,8 @@ impl Session {
     }
 }
 
-// Custom appearance ports, for example, bind pins by coordinates in .circ, even though
-// they have independent IDs in memory. Never commit a result that the reader would omit.
-fn saveable(project: &Project, path: &Path) -> Result<Vec<u8>> {
-    if slew_file::ProjectFormat::binding(path) == slew_file::ProjectFormat::Lrs {
-        return slew_file::serialize_native(project).map_err(|e| Error::new("invalid_project", e));
-    }
-    let xml = slew_file::serialize(project).map_err(|e| Error::new("invalid_project", e))?;
-    let reopened = slew_file::parse(&xml).map_err(|e| Error::new("invalid_project", e))?;
-    if !reopened.warnings.is_empty() {
-        let mut error = Error::new(
-            "invalid_project",
-            "Edited project would reopen with import warnings.",
-        );
-        error.details["warnings"] = json!(reopened.warnings);
-        return Err(error);
-    }
-    Ok(xml.into_bytes())
+fn saveable(project: &Project) -> Result<Vec<u8>> {
+    slew_file::serialize_native(project).map_err(|e| Error::new("invalid_project", e))
 }
 
 fn wire_summary(wire: &slew_core::Wire, ids: &slew_core::AgentIds) -> Value {

@@ -4,6 +4,7 @@ use super::*;
 use crate::memory::{Category, MemoryGovernor, MemoryLease};
 use slew_plugin::Registry;
 use slew_sim::CompiledTemplate;
+use std::path::Path;
 use std::{
     collections::VecDeque,
     sync::{Mutex, OnceLock},
@@ -16,8 +17,6 @@ struct Source {
     lease: Arc<MemoryLease>,
     project: Arc<Project>,
     issued: ids::Issued,
-    warnings: Vec<String>,
-    partial: bool,
 }
 
 pub(crate) struct Compilation {
@@ -93,7 +92,6 @@ impl Cache {
     }
 
     fn source(&self, path: &Path, bytes: &[u8], sha: &str) -> Result<Source> {
-        let format = slew_file::ProjectFormat::binding(path);
         let lookup = |sources: &VecDeque<(PathBuf, String, Source)>| {
             sources
                 .iter()
@@ -103,26 +101,21 @@ impl Cache {
         if let Some(source) = lookup(&self.sources.lock().unwrap()) {
             return Ok(source);
         }
-        let mut imported = format
-            .parse(bytes)
+        let mut project = slew_file::parse_native(bytes)
             .map_err(|e| Error::new("invalid_project", format!("{}: {e}", path.display())))?;
         let source = Source {
-            lease: source_lease(&self.memory, &imported.document, bytes.len())?,
-            issued: ids::Issued::open(&mut imported.document)?,
-            project: Arc::new(imported.document),
-            warnings: imported.warnings,
-            partial: imported.partial,
+            lease: source_lease(&self.memory, &project, bytes.len())?,
+            issued: ids::Issued::open(&mut project)?,
+            project: Arc::new(project),
         };
-        if format == slew_file::ProjectFormat::Lrs {
-            let mut sources = self.sources.lock().unwrap();
-            if let Some(existing) = lookup(&sources) {
-                return Ok(existing);
-            }
-            if sources.len() == CAPACITY {
-                sources.pop_front();
-            }
-            sources.push_back((path.to_owned(), sha.to_owned(), source.clone()));
+        let mut sources = self.sources.lock().unwrap();
+        if let Some(existing) = lookup(&sources) {
+            return Ok(existing);
         }
+        if sources.len() == CAPACITY {
+            sources.pop_front();
+        }
+        sources.push_back((path.to_owned(), sha.to_owned(), source.clone()));
         Ok(source)
     }
 
@@ -192,7 +185,7 @@ impl Session {
         cache: &Cache,
     ) -> Result<Self> {
         let path = super::save::destination(path)?;
-        if slew_file::ProjectFormat::from_extension(&path) != Some(slew_file::ProjectFormat::Lrs) {
+        if !slew_file::is_project_path(&path) {
             return Err(Error::invalid("Choose a .lrs project path."));
         }
         if id_seed.is_none() && seed_direction_case != crate::SeedDirectionCase::Lowercase {
@@ -213,7 +206,7 @@ impl Session {
             main.circuit.agent_ids.circuit = Some(ids::initial(seed, &main.name));
         }
         let issued = ids::Issued::open(&mut project)?;
-        let encoded = super::saveable(&project, &path)?.len();
+        let encoded = super::saveable(&project)?.len();
         Ok(Self {
             path,
             revision: 0,
@@ -223,10 +216,8 @@ impl Session {
             seed_direction_case,
             wasm,
             issued,
-            partial: false,
             source: source_lease(&cache.memory, &project, encoded)?,
             project: Arc::new(project),
-            warnings: vec![],
             simulation: None,
             checkpoints: Default::default(),
             document_checkpoints: Default::default(),
@@ -235,6 +226,7 @@ impl Session {
 
     pub fn open(path: &Path, wasm: crate::plugins::Host, cache: &Cache) -> Result<Self> {
         let path = path.canonicalize().map_err(io::file_error)?;
+        crate::native::require_project(&path)?;
         let bytes = io::read(&path)?;
         let sha256 = digest::sha256(&bytes);
         let source = cache.source(&path, &bytes, &sha256)?;
@@ -247,10 +239,8 @@ impl Session {
             seed_direction_case: Default::default(),
             wasm,
             issued: source.issued,
-            partial: source.partial,
             project: source.project,
             source: source.lease,
-            warnings: source.warnings,
             simulation: None,
             checkpoints: Default::default(),
             document_checkpoints: Default::default(),

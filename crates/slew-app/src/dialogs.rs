@@ -15,12 +15,12 @@ pub mod project_options;
 pub mod settings;
 mod state;
 pub use memory::Drafts as MemoryDrafts;
-pub use picker::{Format, Mode, Picker};
+pub use picker::{Mode, Picker};
 pub use preview::ExportPreview;
 pub use settings::SettingsPage;
 use slew_core::plugin::PluginSource;
+use slew_editor::i18n::tr;
 use slew_editor::{PluginImportTarget, RecoveryView, memory::MemoryImportTarget};
-use slew_editor::{i18n::tr, tf};
 pub use state::{DialogState, Event, Input};
 use std::path::PathBuf;
 
@@ -95,7 +95,6 @@ pub enum HostDialog {
         target: Box<PluginImportTarget>,
     },
     Unsaved,
-    ConfirmLegacy(PathBuf),
     Replace(PathBuf),
     ExportPreview(Box<ExportPreview>),
     ReplaceImage(PathBuf),
@@ -135,15 +134,6 @@ pub enum Response {
     Pick(PathBuf),
 }
 impl HostDialog {
-    pub fn partial_import(report: &str) -> Self {
-        Self::Message {
-            title: tr("Imported supported content only").into(),
-            body: tf!(
-                "The original file is protected. To keep the imported subset, use Save As and choose Legacy Logisim (*.circ) for a separate file.\n\n{}",
-                report
-            ),
-        }
-    }
     pub fn external_conflict() -> Self {
         let message = "The destination changed, cannot be read, or needs overwrite confirmation. Use Save As and choose the file again.";
         Self::Message {
@@ -221,9 +211,7 @@ mod tests {
     fn escape_never_confirms_or_discards() {
         for d in [
             HostDialog::Unsaved,
-            HostDialog::ConfirmLegacy("target.circ".into()),
             HostDialog::external_conflict(),
-            HostDialog::partial_import("test"),
             HostDialog::Plugins(vec![]),
         ] {
             assert!(d.suspends_simulation());

@@ -118,11 +118,7 @@ mod tests {
                 slew_core::Point::ZERO,
             ));
         m.editor.sync_project();
-        assert!(s.open_page(
-            &mut m,
-            crate::workspace::Dialog::Pla { placing: false, id },
-            false
-        ));
+        assert!(s.open_page(&mut m, crate::workspace::Dialog::Pla { placing: false, id }));
         s.pla_action(&mut m, Op::Clear);
         let (a, t, b) = s.pla.draft().dimensions();
         assert_eq!(issues(s.pla.draft()).len(), usize::from(t) + usize::from(b));

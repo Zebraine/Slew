@@ -832,48 +832,21 @@ fn record_branches(
     ids.journal.admit()
 }
 
-fn validate_save(
-    candidate: &Project,
-    path: &std::path::Path,
-    journal: &journal::Journal,
-) -> Result<usize> {
+fn validate_save(candidate: &Project, journal: &journal::Journal) -> Result<usize> {
     let mut context = slew_core::ValidationContext::default();
-    let native = slew_file::ProjectFormat::binding(path) == slew_file::ProjectFormat::Lrs;
-    if native {
-        return slew_file::native::serialize_native_with(candidate, &mut context)
-            .map(|bytes| bytes.len())
-            .map_err(|e| {
-                journal.failure(
-                    Error::new("invalid_project", e),
-                    if context.field == "items" {
-                        "normalize"
-                    } else {
-                        "saveability"
-                    },
-                    &context,
-                )
-            });
-    }
-    candidate
-        .validate_with(&mut context)
-        .map_err(|e| journal.failure(Error::new("invalid_project", e), "validation", &context))?;
-    let error = match super::saveable(candidate, path) {
-        Ok(bytes) => return Ok(bytes.len()),
-        Err(error) => error,
-    };
-    // The legacy codec identifies custom Pin bindings by position.
-    for d in &candidate.circuits {
-        if d.circuit.appearance.is_some() {
-            let mut pins = BTreeMap::new();
-            for p in d.circuit.components.iter().filter(|c| c.kind == Kind::Pin) {
-                if let Some(first) = pins.insert(p.position, p.id) {
-                    return Err(journal.collision(error, d.id, [first, p.id]));
-                }
-            }
-        }
-    }
-    context.at(None, None, "legacy");
-    Err(journal.failure(error, "saveability", &context))
+    slew_file::native::serialize_native_with(candidate, &mut context)
+        .map(|bytes| bytes.len())
+        .map_err(|e| {
+            journal.failure(
+                Error::new("invalid_project", e),
+                if context.field == "items" {
+                    "normalize"
+                } else {
+                    "saveability"
+                },
+                &context,
+            )
+        })
 }
 
 fn check_limits(project: &Project) -> Result<()> {
@@ -1000,7 +973,7 @@ fn validate_prefix(
     connect::verify(&prefix, &mut checks, &ids.journal)?;
     check_limits(&prefix)?;
     hierarchy(&prefix, ids)?;
-    validate_save(&prefix, &session.path, &ids.journal)?;
+    validate_save(&prefix, &ids.journal)?;
     Ok(())
 }
 
@@ -1228,7 +1201,7 @@ fn preview(
     }) {
         hierarchy(candidate, &ids)?;
     }
-    let encoded = validate_save(candidate, &session.path, &ids.journal)?;
+    let encoded = validate_save(candidate, &ids.journal)?;
     // Extraction always creates a fresh child. Follow the resulting acyclic
     // chain to its final owner, omitting targets removed later in the batch.
     let moves = std::mem::take(&mut ids.moved);

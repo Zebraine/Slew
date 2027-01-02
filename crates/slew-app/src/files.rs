@@ -1,4 +1,4 @@
-//! File workflow: unsaved actions, protected imports and transactional saves.
+//! File workflow: unsaved actions and transactional saves.
 mod dialog;
 pub(crate) mod image;
 mod loading;
@@ -6,7 +6,7 @@ mod settings;
 #[cfg(test)]
 mod tests;
 
-use crate::dialogs::{Format, Mode, Picker, Response};
+use crate::dialogs::{Mode, Picker, Response};
 use crate::plugins::{Dependencies, PluginLoader, Resolution};
 use crate::simulation::Host;
 use crate::storage::{self, SaveMode, Storage};
@@ -14,7 +14,6 @@ use crate::workspace::{Workspace, WorkspaceExt};
 use dialog::Dialog;
 use slew_editor::{DocumentView, FileAction};
 use slew_editor::{i18n::tr, tf};
-use slew_file::ProjectFormat;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
@@ -129,7 +128,6 @@ impl Files {
             dirty: self
                 .storage
                 .dirty_at(workspace.editor.session.checkpoint(), workspace.project()),
-            partial: self.storage.protected.is_some(),
         }
     }
     fn error(&mut self, error: String) {
@@ -138,17 +136,6 @@ impl Files {
             title: "File operation failed".into(),
             body: error,
         });
-    }
-    fn import_warnings(&mut self, warnings: Vec<String>) {
-        if !warnings.is_empty() {
-            self.dialog = Some(Dialog::Message {
-                title: "Imported supported content only".into(),
-                body: tf!(
-                    "The original file is protected. To keep the imported subset, use Save As and choose Legacy Logisim (*.circ) for a separate file.\n\n{}",
-                    warnings.join("\n")
-                ),
-            });
-        }
     }
     fn finish_resolution(
         &mut self,
@@ -165,8 +152,6 @@ impl Files {
         }
         if needs_confirmation {
             self.dialog = Some(Dialog::Plugins(Box::new(resolution)));
-        } else {
-            self.import_warnings(resolution.warnings);
         }
     }
     fn activate_plugins(
@@ -229,7 +214,6 @@ impl Files {
             }
             FileAction::ManageLibraries => self.scan_project(workspace, sim),
             FileAction::OpenLibrarySource => self.open_library_source(workspace, sim),
-            FileAction::ImportLibrary => self.picker(Mode::Library),
             FileAction::LoadPlugin => self.picker(Mode::Plugin),
             FileAction::ResolvePlugins => {
                 if workspace.needs_plugin_resolution() {
@@ -296,7 +280,7 @@ impl Files {
             FileAction::ImportBundle => self.picker(Mode::ImportBundle),
             FileAction::ExportBundle => self.begin_export(),
             FileAction::ExportImage => self.dialog = Some(Dialog::ExportPreview(None)),
-            FileAction::SaveAs => self.picker(Mode::Save(Format::Lrs)),
+            FileAction::SaveAs => self.picker(Mode::Save),
             FileAction::ClearRecovery { disabled_autosave } => {
                 let result = if self.busy() {
                     Err("Recovery storage is busy.".into())
@@ -315,15 +299,10 @@ impl Files {
             }
             FileAction::ClearRecent => workspace.recent.clear(),
             FileAction::Save => {
-                if let Some(path) = self
-                    .storage
-                    .path
-                    .clone()
-                    .filter(|_| self.storage.protected.is_none())
-                {
+                if let Some(path) = self.storage.path.clone() {
                     self.save(&path, SaveMode::Current, workspace, sim);
                 } else {
-                    self.picker(Mode::Save(Format::Lrs));
+                    self.picker(Mode::Save);
                 }
             }
         }
@@ -364,15 +343,14 @@ impl Files {
     }
 
     fn picker(&mut self, mode: Mode) {
-        let suggested = if let Mode::Save(format) = mode {
+        let suggested = if mode == Mode::Save {
             let stem = self
                 .storage
                 .path
                 .as_deref()
                 .and_then(Path::file_stem)
                 .unwrap_or(std::ffi::OsStr::new("Untitled"));
-            let ext = project_format(format).extension();
-            format!("{}.{ext}", stem.to_string_lossy())
+            format!("{}.lrs", stem.to_string_lossy())
         } else if mode == Mode::Settings(slew_editor::SettingsFileAction::Export) {
             "slew-settings.json".into()
         } else {
@@ -513,21 +491,13 @@ impl Files {
                 Dialog::LibraryPicker(_, manager, _) => {
                     self.dialog = Some(Dialog::Libraries(manager))
                 }
-                Dialog::Plugins(resolution) => self.import_warnings(resolution.warnings),
                 _ => {}
             }
             return;
         }
         match (dialog, response) {
-            (
-                Dialog::Plugins(resolution),
-                Response::Library(crate::dialogs::libraries::Op::Project),
-            ) => {
-                if resolution.warnings.is_empty() {
-                    self.scan_project(workspace, sim);
-                } else {
-                    self.import_warnings(resolution.warnings);
-                }
+            (Dialog::Plugins(_), Response::Library(crate::dialogs::libraries::Op::Project)) => {
+                self.scan_project(workspace, sim)
             }
             (Dialog::Libraries(manager), Response::Library(op)) => {
                 self.manage(manager, op, None, workspace, sim)
@@ -584,25 +554,9 @@ impl Files {
                 self.request(FileAction::Save, workspace, sim);
             }
             (Dialog::Unsaved(action), Response::Discard) => self.proceed(action, workspace, sim),
-            (
-                Dialog::Replace {
-                    path,
-                    bytes,
-                    format,
-                },
-                Response::Replace,
-            ) => self.save(
-                &path,
-                SaveMode::Selected(format, Some(&bytes)),
-                workspace,
-                sim,
-            ),
-            (Dialog::ConfirmLegacy(path), Response::Save) => self.save(
-                &path,
-                SaveMode::Selected(ProjectFormat::Circ, None),
-                workspace,
-                sim,
-            ),
+            (Dialog::Replace { path, bytes }, Response::Replace) => {
+                self.save(&path, SaveMode::Selected(Some(&bytes)), workspace, sim)
+            }
             (Dialog::PluginImportPicker { target, .. }, Response::Pick(path)) => {
                 match crate::memory_import::load_plugin(&path, &target, workspace) {
                     Ok(()) => {
@@ -626,37 +580,21 @@ impl Files {
             (Dialog::Picker(picker), Response::Pick(path)) => {
                 if picker.mode == Mode::Plugin {
                     self.load_plugin(path, workspace, sim);
-                } else if picker.mode == Mode::Library {
-                    self.import_library(path, workspace, sim);
                 } else if matches!(picker.mode, Mode::Open | Mode::ImportBundle) {
                     self.load(&path, workspace, sim);
-                } else if let Mode::Save(format) = picker.mode {
-                    let format = project_format(format);
-                    match storage::destination(&path) {
-                        Ok(target) if ProjectFormat::from_extension(&path) != Some(format) || ProjectFormat::from_extension(&target) != Some(format) => self.error(tr("Choose a project file with the indicated extension.").into()),
-                        Ok(path) if self.storage.protected.as_ref() == Some(&path) => self.error(
-                            tr("Choose a different file: this source contains unsupported content.")
-                                .into(),
-                        ),
+                } else if picker.mode == Mode::Save {
+                    match storage::project_destination(&path) {
                         Ok(path) if path.exists() => match storage::read(&path) {
-                            Ok(bytes) => self.dialog = Some(Dialog::Replace { path, bytes, format }),
+                            Ok(bytes) => self.dialog = Some(Dialog::Replace { path, bytes }),
                             Err(e) => self.error(e),
                         },
-                        Ok(path) if format == ProjectFormat::Circ => self.dialog = Some(Dialog::ConfirmLegacy(path)),
-                        Ok(path) => self.save(&path, SaveMode::Selected(format, None), workspace, sim),
+                        Ok(path) => self.save(&path, SaveMode::Selected(None), workspace, sim),
                         Err(e) => self.error(e),
                     }
                 }
             }
             (dialog, _) => self.dialog = Some(dialog),
         }
-    }
-}
-
-fn project_format(format: Format) -> ProjectFormat {
-    match format {
-        Format::Lrs => ProjectFormat::Lrs,
-        Format::Circ => ProjectFormat::Circ,
     }
 }
 

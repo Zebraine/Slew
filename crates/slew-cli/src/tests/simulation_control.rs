@@ -12,8 +12,8 @@ struct Session {
 impl Session {
     fn new(project: &Project) -> Self {
         let temp = Temp::new();
-        let path = temp.0.join("test.circ");
-        fs::write(&path, slew_file::serialize(project).unwrap()).unwrap();
+        let path = temp.0.join("test.lrs");
+        fs::write(&path, super::native_bytes(project.clone())).unwrap();
         let mut service = Service::default();
         let id = open(&mut service, &path);
         Self { service, id, temp }
@@ -132,7 +132,7 @@ fn only_supported_root_inputs_accept_their_actual_control_width_and_unknown() {
     c.add_component(out);
     c.add_component(component(Kind::Probe, 500, 0));
     let mut s = Session::new(&Project::single("main", c));
-    let old = fs::read(s.temp.0.join("test.circ")).unwrap();
+    let old = fs::read(s.temp.0.join("test.lrs")).unwrap();
     s.call("simulation_open", json!({})).unwrap();
     let set = s.act("simulation_set_input", json!({"id":1,"value":u32::MAX}));
     assert_eq!(set["state"]["pins"][0]["value"]["number"], u32::MAX);
@@ -166,7 +166,7 @@ fn only_supported_root_inputs_accept_their_actual_control_width_and_unknown() {
     assert_eq!(tick["reason"], "no_clocks");
     assert_eq!(tick["changed"], false);
     assert_eq!(tick["state"], released["state"]);
-    assert_eq!(fs::read(s.temp.0.join("test.circ")).unwrap(), old);
+    assert_eq!(fs::read(s.temp.0.join("test.lrs")).unwrap(), old);
 }
 
 #[test]
@@ -228,7 +228,7 @@ fn running_state_is_per_session_and_survives_only_nonchanging_project_actions() 
     let mut c = Circuit::default();
     c.add_component(component(Kind::Clock, 0, 0));
     let mut s = Session::new(&Project::single("main", c));
-    let path = s.temp.0.join("test.circ");
+    let path = s.temp.0.join("test.lrs");
     let other = open(&mut s.service, &path);
     s.call("simulation_open", json!({})).unwrap();
     let changed = s.act("simulation_tick", json!({}))["state"].clone();

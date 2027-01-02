@@ -86,14 +86,12 @@ fn picker_double_click_history_raw_guard_and_save_filter() {
     w.key(Key::Enter, Mods::NONE);
     w.picker_ready();
     assert_eq!(directory(&w), root);
-    w.click("circ");
-    w.picker_ready();
     let p = w.rt.state.panels.picker().unwrap();
     assert_eq!(p.entries().len(), 2);
-    assert_eq!(p.entries()[1].0, root.join("legacy.circ"));
-    w.submit_path(&root.join("bad.lrs"));
+    assert_eq!(p.entries()[1].0, root.join("native.lrs"));
+    w.submit_path(&root.join("bad.circ"));
     assert!(w.rt.state.panels.picker().unwrap().error.is_some());
-    assert!(!root.join("bad.lrs").exists());
+    assert!(!root.join("bad.circ").exists());
     w.click("cancel");
     for accept in [false, true] {
         w.act(A::File(F::ChoosePluginFallback));
@@ -302,7 +300,7 @@ fn export_size_guards_and_localized_compact_picker() {
 }
 
 #[test]
-fn catalogue_defaults_survive_legacy_reopen() {
+fn catalogue_defaults_survive_native_reopen() {
     use slew_core::{Gate, GateSize};
     use slew_editor::FontPreset;
     let files = Temp::new();
@@ -368,12 +366,11 @@ fn catalogue_defaults_survive_legacy_reopen() {
             );
         }
     }
-    let path = files.path("placements.circ");
+    let path = files.path("placements.lrs");
     let project = w.rt.state.m.project();
     let mut storage = slew_app::test_support::Storage::new();
-    storage.open_legacy_fixture(project, &path);
-    let (loaded, warnings) = storage.load(&path).unwrap();
-    assert!(warnings.is_empty(), "{warnings:?}");
+    storage.save_native_fixture(project, &path);
+    let loaded = storage.load(&path).unwrap();
     assert_eq!(
         loaded.main_circuit().circuit.components,
         project.main_circuit().circuit.components
@@ -593,7 +590,7 @@ fn framed_png_freezes_grid_camera_scale_and_palette_before_path_selection() {
 
 #[test]
 fn picker_modes_keep_navigation_listing_and_footer_visible_at_maximum_scale() {
-    use slew_app::dialogs::{Format, Mode, Picker};
+    use slew_app::dialogs::{Mode, Picker};
     use slew_editor::{SettingsFileAction, UiScale};
     let files = Temp::new();
     fs::create_dir(files.path("folder")).unwrap();
@@ -602,13 +599,11 @@ fn picker_modes_keep_navigation_listing_and_footer_visible_at_maximum_scale() {
     w.rt.set_viewport((720., 480.), 1.);
     for mode in [
         Mode::Open,
-        Mode::Save(Format::Lrs),
-        Mode::Save(Format::Circ),
+        Mode::Save,
         Mode::Memory,
         Mode::ExportMemory,
         Mode::NativeLibrary,
         Mode::InstallLibrary,
-        Mode::Library,
         Mode::Plugin,
         Mode::ExportImage,
         Mode::ExportBundle,
@@ -651,10 +646,6 @@ fn picker_modes_keep_navigation_listing_and_footer_visible_at_maximum_scale() {
         );
         for key in ["navigation", "breadcrumbs", "filename", "submit", "listing"] {
             assert_eq!(node(key).visible, node(key).rect, "{mode:?} {key}");
-        }
-        if mode == Mode::Save(Format::Circ) {
-            let warning = node("legacyWarning");
-            assert_eq!(warning.visible, warning.rect);
         }
         w.key(Key::Tab, Mods::NONE);
         w.rt.update(|_, tx| assert_eq!(tx.focused(), Some("dismiss")));
@@ -710,7 +701,6 @@ fn long_file_prompts_keep_the_decision_visible_during_scroll() {
             "importSettings",
             "import",
         ),
-        (H::ConfirmLegacy(path.clone()), "legacy", "save"),
     ] {
         w.rt.update(|s, _| s.present_host(host));
         w.frame(None);

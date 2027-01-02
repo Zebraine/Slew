@@ -462,55 +462,26 @@ pub fn diagnostic_json(project: &Project) -> Result<Vec<u8>> {
 mod identities;
 pub use identities::IdentityAssignments;
 
-/// Compare persistent identities and typed document fields independent of local IDs.
-/// Legacy normalization may reorder or reverse segments with identical endpoints.
-pub(super) fn verify_export(expected: &Project, reopened: &Project) -> Result<()> {
-    let expected = Native::encode(expected)?;
-    let actual = Native::encode(reopened)?;
-    if expected.main != actual.main
-        || expected.plugin_sources != actual.plugin_sources
-        || expected.circuits.len() != actual.circuits.len()
+/// Validate a prospective component before it is inserted into a project.
+/// The full project check also enforces hierarchy and visibility constraints.
+pub fn validate_component(c: &slew_core::Component, project: &Project) -> Result<()> {
+    use slew_core::Kind;
+    component::validate(c)?;
+    c.validate_primitives().map_err(Error)?;
+    if (c.kind == Kind::Plugin) != c.plugin.is_some() {
+        return Err(Error("Missing or unexpected plugin definition".into()));
+    }
+    if let Kind::Subcircuit(id) = c.kind
+        && project.circuit(id).is_none()
     {
-        return Err(Error(
-            "Legacy export changes main, circuit list or plugin sources".into(),
-        ));
+        return Err(Error("Missing subcircuit definition".into()));
     }
-    let mut lost = vec![];
-    for (e, a) in expected.circuits.iter().zip(actual.circuits.iter()) {
-        if e.agent_id != a.agent_id
-            || e.display_order != a.display_order
-            || e.name != a.name
-            || e.label != a.label
-            || e.appearance != a.appearance
-        {
-            lost.push(format!("{} ({}) label or appearance", e.name, e.agent_id));
+    if c.kind == Kind::Frame {
+        if !c.frame.valid_at(c.position) {
+            return Err(Error("Invalid Frame dimensions or position.".into()));
         }
-        if e.components.len() != a.components.len() {
-            lost.push(format!("{} component count", e.name));
-        }
-        for (left, right) in e.components.iter().zip(&a.components) {
-            if left != right {
-                lost.push(format!("{} component {}", e.name, left.agent_id));
-            }
-        }
-        let segments = |c: &Definition| {
-            c.wires
-                .iter()
-                .map(|w| (w.agent_id.clone(), (w.from.min(w.to), w.from.max(w.to))))
-                .collect::<BTreeMap<_, _>>()
-        };
-        if segments(e) != segments(a) {
-            lost.push(format!(
-                "{} ({}) wire geometry or identities",
-                e.name, e.agent_id
-            ));
-        }
-    }
-    if !lost.is_empty() {
-        return Err(Error(format!(
-            "Legacy export cannot represent: {}",
-            lost.join(", ")
-        )));
+    } else if c.frame != Default::default() {
+        return Err(Error("Frame properties on a non-Frame component.".into()));
     }
     Ok(())
 }

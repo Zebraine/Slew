@@ -76,7 +76,7 @@ pub struct Component {
     pub plugin: Option<slew_plugin_api::Component>,
     /// Derived interface; rebuilt from the project definition, never independently serialized.
     pub interface: Interface,
-    /// Inert .circ library descriptor, never a runtime dependency.
+    /// Local item identifier within the owning circuit.
     pub id: Id,
     /// Gate output / single terminal, or text anchor. Imported positions stay exact.
     pub position: Point,

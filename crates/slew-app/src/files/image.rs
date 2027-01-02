@@ -80,7 +80,6 @@ impl Files {
         if recovery.is_some_and(|dir| path.starts_with(dir))
             || preferences.is_config_path(&path)
             || self.storage.path.as_ref() == Some(&path)
-            || self.storage.protected.as_ref() == Some(&path)
         {
             return Err("Choose a separate file outside the recovery directory.".into());
         }

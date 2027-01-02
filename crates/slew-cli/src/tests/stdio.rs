@@ -271,11 +271,17 @@ fn stateless_simulation_stops_and_records_the_matching_tick() {
 #[test]
 fn invalid_requests_leave_simulation_state_intact() {
     let path = std::env::temp_dir().join(format!(
-        "cli-controls-{:016x}.circ",
+        "cli-controls-{:016x}.lrs",
         getrandom::u64().unwrap()
     ));
-    let xml = r##"<project source="logisim-rs-plugin-v1" version="1.0"><lib name="w" desc="#Wiring"/><main name="main"/><circuit name="main"><comp lib="w" name="Pin" loc="(10,20)"><a name="tristate" val="true"/></comp><comp lib="w" name="Clock" loc="(100,20)"/></circuit></project>"##;
-    std::fs::write(&path, xml).unwrap();
+    use slew_core::{Component, Kind, Point, Project};
+    let mut p = Project::default();
+    let c = &mut p.main_circuit_mut().circuit;
+    let mut pin = Component::new(Kind::Pin, Point::new(10, 20));
+    pin.pin.three_state = true;
+    c.add_component(pin);
+    c.add_component(Component::new(Kind::Clock, Point::new(100, 20)));
+    std::fs::write(&path, memory_project::native(p)).unwrap();
     let mut cli = Client::start(&["serve"]);
     let a = cli.data("project_open", json!({"path":path}))["session_id"].clone();
     cli.data("simulation_open", json!({"session":a}));
