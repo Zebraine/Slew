@@ -1,5 +1,9 @@
 //! Display evaluation and instance-local persistence measured from the reference runtime.
-use crate::{Bit, Simulator, Value};
+use crate::{
+    Bit, Simulator, Value,
+    execution::Entry,
+    packed::{Packed, mask},
+};
 use slew_core::{Circuit, Component, Id, Kind, MatrixInput};
 use std::collections::BTreeMap;
 
@@ -15,6 +19,52 @@ impl MatrixState {
 
     pub(crate) fn persistence(&self, ticks: u64) -> impl Iterator<Item = bool> {
         self.until.iter().map(move |&until| until > ticks)
+    }
+
+    fn refresh(&mut self, entry: &Entry, values: &[Value], expire: u64) -> bool {
+        let (cols, rows, mode) = self.layout;
+        let ones = |port, width| {
+            let p = Packed::from(entry.port(port, values));
+            p.val & !p.unk & !p.err & mask(width)
+        };
+        let stride = usize::from(cols);
+        let height = usize::from(rows);
+        let mut mutated = false;
+        let mut light = |row: usize, col: usize| {
+            let until = &mut self.until[row * stride + col];
+            mutated |= *until != expire;
+            *until = expire;
+        };
+        // Match matrix()'s row-major coordinates. Only exact ones renew a cell.
+        match mode {
+            MatrixInput::Columns => {
+                for col in 0..stride {
+                    for_each_one(ones(col, rows), |bit| light(height - 1 - bit, col));
+                }
+            }
+            MatrixInput::Rows => {
+                for row in 0..height {
+                    for_each_one(ones(row, cols), |bit| light(row, stride - 1 - bit));
+                }
+            }
+            MatrixInput::Select => {
+                let columns = ones(0, cols);
+                let selected = ones(1, rows);
+                if columns == 0 || selected == 0 {
+                    return false;
+                }
+                for_each_one(selected, |bit| {
+                    for_each_one(columns, |col| light(height - 1 - bit, col));
+                });
+            }
+        }
+        mutated
+    }
+}
+fn for_each_one(mut bits: u32, mut visit: impl FnMut(usize)) {
+    while bits != 0 {
+        visit(bits.trailing_zeros() as usize);
+        bits &= bits - 1;
     }
 }
 fn layout(c: &Component) -> (u8, u8, MatrixInput) {
@@ -35,7 +85,7 @@ impl Simulator {
         self.matrices = circuit
             .components
             .iter()
-            .filter(|c| c.kind == Kind::DotMatrix)
+            .filter(|c| c.kind == Kind::DotMatrix && c.io.matrix_persistence > 0)
             .map(|c| {
                 let layout = layout(c);
                 let state = previous
@@ -98,33 +148,23 @@ impl Simulator {
         &mut self,
         changed: Option<&crate::work::WorkSet>,
     ) -> (usize, bool) {
-        let samples: Vec<_> = self
-            .plan
-            .matrices
-            .iter()
-            .filter(|entry| entry.affected(changed))
-            .map(|entry| {
-                let c = &self.circuit.components[entry.component];
-                (
-                    c.id,
-                    c.io.matrix_persistence,
-                    matrix(c, &entry.sample(&self.values)),
-                )
-            })
-            .collect();
-        let sampled = samples.len();
+        if self.matrices.is_empty() {
+            return (0, false);
+        }
+        let mut sampled = 0;
         let mut mutated = false;
-        for (id, persistence, bits) in samples {
-            let state = self.matrices.get_mut(&id).expect("compiled matrix state");
-            for (until, bit) in state.until.iter_mut().zip(bits) {
-                let previous = *until;
-                if persistence == 0 {
-                    *until = 0;
-                } else if bit == Bit::One {
-                    *until = self.display_ticks.saturating_add(u64::from(persistence));
-                }
-                mutated |= previous != *until;
+        for &index in &self.plan.persistent_matrices {
+            let entry = &self.plan.matrices[index];
+            if !entry.affected(changed) {
+                continue;
             }
+            sampled += 1;
+            let c = &self.circuit.components[entry.component];
+            let expire = self
+                .display_ticks
+                .saturating_add(u64::from(c.io.matrix_persistence));
+            let state = self.matrices.get_mut(&c.id).expect("compiled matrix state");
+            mutated |= state.refresh(entry, &self.values, expire);
         }
         (sampled, mutated)
     }

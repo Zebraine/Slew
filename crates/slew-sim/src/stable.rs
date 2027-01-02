@@ -131,6 +131,10 @@ impl Template {
     }
 }
 impl Plan {
+    pub(crate) fn refresh_tracking(&mut self, plan: &crate::execution::Plan) {
+        self.track_changes = self.template.tracks_changes(plan);
+    }
+
     pub(crate) fn buffer_bytes(&self) -> usize {
         let stats = self.template.stats;
         self.plugins
@@ -228,6 +232,15 @@ impl Template {
         })
     }
 
+    fn tracks_changes(&self, plan: &crate::execution::Plan) -> bool {
+        !plan.storage.is_empty()
+            || !self.memories.is_empty()
+            || !plan.terminals.is_empty()
+            || !plan.persistent_matrices.is_empty()
+            || !plan.decoders.is_empty()
+            || !self.iterative.is_empty()
+    }
+
     fn bind(self: &Arc<Self>, sim: &Simulator) -> Result<Plan, Failure> {
         Ok(Plan {
             template: self.clone(),
@@ -242,12 +255,7 @@ impl Template {
             materialized: false,
             state_changes: WorkSet::new(sim.network.nets.len()),
             sample_all: true,
-            track_changes: !sim.plan.storage.is_empty()
-                || !self.memories.is_empty()
-                || !sim.plan.terminals.is_empty()
-                || !sim.plan.matrices.is_empty()
-                || !sim.plan.decoders.is_empty()
-                || !self.iterative.is_empty(),
+            track_changes: self.tracks_changes(&sim.plan),
             repeat_levels: false,
             switch_closed: false,
         })
@@ -475,7 +483,7 @@ impl Simulator {
             state.mutated |= terminal.mutated;
             state.needs_pass |= terminal.needs_pass;
         }
-        if !self.plan.matrices.is_empty() {
+        if !self.matrices.is_empty() {
             let (displays, changed) = self.update_displays(dirty);
             sampled += displays;
             state.mutated |= changed;

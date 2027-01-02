@@ -13,6 +13,8 @@ pub(crate) struct Plan {
     pub memories: Vec<Entry>,
     pub plugins: Vec<Entry>,
     pub matrices: Vec<Entry>,
+    /// Indices into matrices. All matrices remain visible to settled observers.
+    pub persistent_matrices: Vec<usize>,
     pub indicators: Vec<Entry>,
     pub output_pins: Vec<Entry>,
     pub decoders: Vec<Entry>,
@@ -107,8 +109,7 @@ impl Plan {
             if c.kind == Kind::Clock {
                 plan.clocks.push(plan.storage.len());
             }
-            plan.has_clocks |= matches!(c.kind, Kind::Clock | Kind::ResetPulse)
-                || (c.kind == Kind::DotMatrix && c.io.matrix_persistence > 0);
+            plan.has_clocks |= matches!(c.kind, Kind::Clock | Kind::ResetPulse);
             let group = match c.kind {
                 Kind::Gate(_)
                 | Kind::Parity(_)
@@ -130,7 +131,13 @@ impl Plan {
                 }
                 Kind::Plugin => &mut plan.plugins,
                 Kind::Breakpoint => &mut plan.breakpoints,
-                Kind::DotMatrix => &mut plan.matrices,
+                Kind::DotMatrix => {
+                    if c.io.matrix_persistence > 0 {
+                        plan.has_clocks = true;
+                        plan.persistent_matrices.push(plan.matrices.len());
+                    }
+                    &mut plan.matrices
+                }
                 Kind::Led
                 | Kind::RgbLed
                 | Kind::SevenSegment

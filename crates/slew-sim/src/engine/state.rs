@@ -64,6 +64,10 @@ impl Simulator {
         if electrically_equal(&self.circuit, circuit) {
             // Annotation insertion/removal can shift indices without changing any nets.
             self.plan = crate::execution::Plan::compile(circuit, &self.network).into();
+            // Persistence edits can add or remove the last stateful observer.
+            if let Some(Ok(plan)) = &mut self.stable_plan {
+                plan.refresh_tracking(&self.plan);
+            }
             self.circuit = snapshot;
             self.update_displays(None);
             return false;
