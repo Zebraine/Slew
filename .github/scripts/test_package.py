@@ -57,7 +57,7 @@ def check_inventory(root, package, locked=None):
     expected = {Path(p) for p in (
         "README.md", "README.zh-CN.md", "LICENSE",
         "docs/README.md", "docs/desktop.md", "docs/cli.md",
-        "docs/python-sdk.md", "docs/plugins.md", "docs/formats.md", "docs/roadmap.md",
+        "docs/python-sdk.md", "docs/plugins.md", "docs/formats.md",
     )}
     expected.update(p.relative_to(root) for p in (root / "assets").iterdir()
                     if p.suffix in {".png", ".svg"})

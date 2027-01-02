@@ -1,6 +1,6 @@
 # Contributing
 
-Behavioral rules and architectural constraints are in [AGENTS.md](AGENTS.md). See the [architecture decisions](docs/adr/README.md) and any project specifications under `docs/architecture/`. Experiment notes and draft specifications stay locally in `experiments/` and `specs/`.
+Behavioral rules and architectural constraints are in [AGENTS.md](AGENTS.md). See any project specifications under `docs/architecture/`. Experiment notes, draft specifications, `docs/roadmap.md` and `docs/adr/` stay untracked locally.
 
 All project documentation and dispatched task specifications are written in English; `README.zh-CN.md` is the only Chinese documentation file kept in the repository.
 
@@ -32,8 +32,6 @@ git diff --check
 The runtime probe prints the plugin ABI and private cache flag without opening a window. On Linux, the offscreen suite can run with `DISPLAY` and `WAYLAND_DISPLAY` unset.
 
 ### Desktop boundaries
-
-See [ADR 0019](docs/adr/0019-rune-desktop-cutover.md) for the Rune cutover, Linux measurements and remaining platform checks.
 
 | Crate | Responsibility |
 | --- | --- |
@@ -156,9 +154,9 @@ Use `--cli-cpus` for the transport threads, `--worker-cpus` to assign one logica
 
 ### ABI 5 Plugins and Private Module Cache
 
-Desktop, CLI, checkers and benchmarks all use the Wasmtime version pinned in `Cargo.lock` and ABI 5 under [ADR 0014](docs/adr/0014-single-stable-engine-and-abi5.md). The SDK macro `export_plugin!(handler, …)` exports `slew_abi5`. `Describe` returns a manifest containing `abi: ABI_VERSION`, `id`, `version`, `name` and `tools`. Each tool configuration must return a valid `StableContract`. Use `StableOutputs` for drives and graphics, `StableTransition` for next state and `Evaluate` for resets and actions.
+Desktop, CLI, checkers and benchmarks all use the Wasmtime version pinned in `Cargo.lock` and ABI 5. The SDK macro `export_plugin!(handler, …)` exports `slew_abi5`. `Describe` returns a manifest containing `abi: ABI_VERSION`, `id`, `version`, `name` and `tools`. Each tool configuration must return a valid `StableContract`. Use `StableOutputs` for drives and graphics, `StableTransition` for next state and `Evaluate` for resets and actions.
 
-[Zebraine/slew-plugins](https://github.com/Zebraine/slew-plugins) owns the official guest sources, reproducible Wasm builds, translations and dedicated checkers, including the Lumen I/O device checks. Slew owns the host, ABI, SDK and [reviewed release lock](plugins.lock.json). See [ADR 0025](docs/adr/0025-external-plugin-repositories-and-split.md) for the release and verification contract and [ADR 0010](docs/adr/0010-plugin-wall-clock-and-audio.md) for the optional `wall_clock` and `audio` extensions.
+[Zebraine/slew-plugins](https://github.com/Zebraine/slew-plugins) owns the official guest sources, reproducible Wasm builds, translations and dedicated checkers, including the Lumen I/O device checks. Slew owns the host, ABI, SDK and [reviewed release lock](plugins.lock.json), including the optional `wall_clock` and `audio` extensions.
 
 Review lock updates separately. After syncing, verify the seven local modules offline, run the generic checker on each one and check the G16 programs.
 
@@ -199,8 +197,7 @@ Tests are attached via `#[cfg(test)] mod tests;` in their owning module: small s
 
 - New branches may use only `feat/`, `fix/`, `refactor/`, `perf/`, `docs/`, `chore/`, `experiment/` prefixes or release branches `release/vX.Y.Z` (numeric `X`, `Y`, `Z`). Topic names use lowercase kebab-case, e.g. `refactor/extract-editor`.
 - Delete topic branches after merging. Existing historical branches kept as archives are not batch-renamed or pruned.
-- Commit titles follow Conventional Commits: `<type>(<scope>): <imperative summary>`, all lowercase, max 72 characters, summarizing a single change in imperative mood, e.g. `docs(adr): record the desktop migration plan`.
-- Significant architectural changes must be recorded under `docs/adr/` following the [ADR template](docs/adr/README.md), with the index updated.
+- Commit titles follow Conventional Commits: `<type>(<scope>): <imperative summary>`, all lowercase, max 72 characters, summarizing a single change in imperative mood, e.g. `docs(desktop): clarify frame pacing controls`.
 
 Stage and commit according to the user's current instruction. By default, commit minimal verified changes per step and push to `origin` before moving on. Network failures may be retried; never force-push or overwrite remote changes. Check before committing:
 
@@ -218,7 +215,7 @@ git diff --cached --stat
 - The embedded Python SDK and stub at `crates/slew-cli/python/slew.py` and `crates/slew-cli/python/slew.pyi`. Keep exported copies and generated workspaces local.
 - Build-required locale files under `crates/slew-editor/locales/`.
 - Root `README.md`, `README.zh-CN.md`, `CONTRIBUTING.md`, `AGENTS.md`, `assets/logo.svg` and README screenshots in `assets/`.
-- The English guides under `docs/` (`README.md`, `desktop.md`, `cli.md`, `python-sdk.md`, `plugins.md`, `formats.md`, `roadmap.md`), plus `docs/adr/*.md` and `docs/architecture/*.md`. Other files in `docs/` stay local.
+- The English guides under `docs/` (`README.md`, `desktop.md`, `cli.md`, `python-sdk.md`, `plugins.md`, `formats.md`) and `docs/architecture/*.md`. `docs/roadmap.md`, `docs/adr/` and other files in `docs/` stay local and untracked.
 - Explicitly whitelisted comparison records and scripts in `apps/slew-bench/comparisons/`.
 - [Native examples](examples/README.md) in `examples/*.lrs`, `examples/library/*.lrs`, `examples/assets/**`, `examples/scripts/*.py` and `examples/README.md`.
 - The reviewed root `plugins.lock.json`. Synced Wasm files under `plugins/` stay ignored and untracked.

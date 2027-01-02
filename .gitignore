@@ -66,7 +66,7 @@
 !/examples/scripts/
 !/examples/scripts/*.py
 
-# Published guides, architectural decisions, and project specifications.
+# Published guides and project specifications.
 !/docs/
 !/docs/README.md
 !/docs/desktop.md
@@ -74,9 +74,6 @@
 !/docs/python-sdk.md
 !/docs/plugins.md
 !/docs/formats.md
-!/docs/roadmap.md
-!/docs/adr/
-!/docs/adr/*.md
 !/docs/architecture/
 !/docs/architecture/*.md
 

@@ -429,7 +429,7 @@ def package(target, plugins, profile="release", plugins_lock=None):
         for document in (
             "README.md", "README.zh-CN.md", "LICENSE",
             "docs/README.md", "docs/desktop.md", "docs/cli.md",
-            "docs/python-sdk.md", "docs/plugins.md", "docs/formats.md", "docs/roadmap.md",
+            "docs/python-sdk.md", "docs/plugins.md", "docs/formats.md",
         ):
             shutil.copyfile(ROOT / document, staging / document)
         shutil.copytree(ROOT / "assets", staging / "assets")

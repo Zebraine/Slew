@@ -85,7 +85,6 @@ slew-cli run examples/scripts/verify_lumenos.py -- --jobs 4
 | [Python SDK 指南](docs/python-sdk.md) | 强类型电路建模（`slew`）、LSP `.pyi` 配置与脚本内布局/布线/分区策略 |
 | [Wasm 插件指南](docs/plugins.md) | ABI 5 加载与依赖解析、内存与 fuel 限制、Lumen I/O 外设与模块缓存 |
 | [工程格式说明](docs/formats.md) | 原生 `.lrs` v1–v4 CBOR 格式、`.lrsb` 便携包、`.circ` XML 支持与转换命令 |
-| [路线图](docs/roadmap.md) 与 [架构决策](https://github.com/Zebraine/slew/blob/main/docs/adr/README.md) | 已完成的里程碑、后续计划与完整 ADR 记录 |
 
 ## 从源码构建
 

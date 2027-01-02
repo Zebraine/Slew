@@ -83,7 +83,6 @@ The [example guide](examples/README.md) lists all 17 boards, three shared librar
 | [Python SDK](docs/python-sdk.md) | Typed authoring (`slew`), LSP `.pyi` setup, script-owned routing/layout/partition policies |
 | [Wasm plugins](docs/plugins.md) | ABI 5 loading, dependency resolution, fuel/memory limits, Lumen I/O and module caching |
 | [Project formats](docs/formats.md) | Native `.lrs` v1–v4 CBOR, portable `.lrsb` bundles, `.circ` XML support and conversion |
-| [Roadmap](docs/roadmap.md) & [ADRs](https://github.com/Zebraine/slew/blob/main/docs/adr/README.md) | Completed milestones, upcoming work and architecture decision records |
 
 ## Build from Source
 

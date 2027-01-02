@@ -49,7 +49,7 @@ The CLI reads user search paths only with `--library-config FILE` before the com
 
 New profiles list `Zebraine/slew-plugins` under **Settings → Libraries → Plugin repositories**. **Remove** also removes it from the manager. **Reset** replaces the saved list with that single source. Upgrading v1–v22 preferences keeps the list empty.
 
-Opening [**Manage Libraries… → Repositories**](desktop.md#plugin-repositories) makes no network requests. Expand a source to fetch its [schema 1 manifest](adr/0025-external-plugin-repositories-and-split.md#repository-manifest) of at most 1 MiB. Each card lists its plugins and caches the manifest for this session. Search, tab changes and reopening a collapsed card use the cache. **Refresh** requests a new manifest.
+Opening [**Manage Libraries… → Repositories**](desktop.md#plugin-repositories) makes no network requests. Expand a source to fetch its schema 1 manifest of at most 1 MiB. Each card lists its plugins and caches the manifest for this session. Search, tab changes and reopening a collapsed card use the cache. **Refresh** requests a new manifest.
 
 For a one-time source, enter `owner/repo` for the latest GitHub release, `owner/repo@tag` for a tagged release, or a direct HTTPS manifest URL. Choose **Fetch** or press **Enter** to request the manifest. Only Wasm entries are supported. Plugins requiring an ABI other than 5 or a newer Slew release remain visible with installation disabled. Project loading, local library discovery, dependency resolution and simulation remain offline.
 

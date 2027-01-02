@@ -102,7 +102,7 @@ slew-cli library sync --lockfile plugins.lock.json --root stage
 slew-cli library sync --lockfile plugins.lock.json --root stage --verify-only --json
 ```
 
-Use a reviewed [schema-1 lockfile](https://github.com/Zebraine/slew/blob/main/docs/adr/0025-external-plugin-repositories-and-split.md#official-release-lock) for the seven official modules. The `--root` after `sync` sets the staging directory and defaults to the lockfile’s parent. A separate `--root` before `library` still confines caller-supplied paths. Sync rechecks every module, reuses verified files and atomically repairs missing or changed files at the locked paths. Results include `repository`, `tag`, `reused`, `downloaded` and `entries`.
+Use a reviewed schema-1 lockfile for the seven official modules. The `--root` after `sync` sets the staging directory and defaults to the lockfile’s parent. A separate `--root` before `library` still confines caller-supplied paths. Sync rechecks every module, reuses verified files and atomically repairs missing or changed files at the locked paths. Results include `repository`, `tag`, `reused`, `downloaded` and `entries`.
 
 `--verify-only` performs the same checks offline, writes nothing and fails for missing, altered or invalid modules. Local test locks require `--allow-local` even for offline verification. File assets for these locks must stay inside the staging root.
 
