@@ -1,9 +1,58 @@
 use crate::{Bit, Value};
 use slew_core::{Plexer, PlexerLogic, PlexerRole};
 
+pub(crate) const SEGMENTS: usize = 7;
+
+/// The decoder has seven output ports followed by five or eight inputs.
+/// EN=0 holds all previous drivers, including across data/control changes.
+pub(crate) fn display_decoder(c: &PlexerLogic, inputs: &[Value]) -> Option<[Value; SEGMENTS]> {
+    use PlexerRole::*;
+    let read = |role| inputs[c.port_index(role).expect("decoder input") - SEGMENTS];
+    let low = |role| read(role).bit(0) == Bit::Zero;
+    if low(Enable) {
+        return None;
+    }
+    let data = if c.multibit {
+        read(Input(0)).number()
+    } else {
+        (0..4).try_fold(0_u32, |value, i| match read(Input(i)).bit(0) {
+            Bit::Unknown => None,
+            Bit::One => Some(value | (1 << i)),
+            Bit::Zero | Bit::Error => Some(value),
+        })
+    };
+    let segments = if low(Blanking) {
+        Some(0)
+    } else if low(LampTest) {
+        Some(0x7f)
+    } else if data == Some(0) && low(ZeroBlanking) {
+        Some(0)
+    } else {
+        // Observed 0..15 table; notably 9 omits segment 3.
+        const TABLE: [u8; 16] = [
+            0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x67, 0x77, 0x7c, 0x39, 0x5e,
+            0x79, 0x71,
+        ];
+        data.map(|d| TABLE[d as usize])
+    };
+    Some(std::array::from_fn(|i| {
+        segments.map_or_else(
+            || Value::filled(1, Bit::Unknown),
+            |v| Value::known(1, u32::from((v >> i) & 1)),
+        )
+    }))
+}
+
 pub(crate) fn evaluate(c: &PlexerLogic, values: &[Value]) -> Vec<(usize, Value)> {
     use PlexerRole::*;
     let kind = c.kind;
+    if kind == Plexer::DisplayDecoder {
+        return display_decoder(c, &values[SEGMENTS..])
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .collect();
+    }
     let read = |role| c.port_index(role).map(|i| values[i]);
     let enable = read(Enable).map_or(Bit::One, |v| v.bit(0));
     let selected = read(Select);
@@ -25,49 +74,6 @@ pub(crate) fn evaluate(c: &PlexerLogic, values: &[Value]) -> Vec<(usize, Value)>
             },
         );
         return vec![(0, value)];
-    }
-    if kind == Plexer::DisplayDecoder {
-        // EN=0 holds the previous drivers, including across data/control changes.
-        if enable == Bit::Zero {
-            return vec![];
-        }
-        let data = if c.multibit {
-            read(Input(0)).and_then(Value::number)
-        } else {
-            (0..4).try_fold(0_u32, |value, i| {
-                match read(Input(i)).expect("decoder bit").bit(0) {
-                    Bit::Unknown => None,
-                    Bit::One => Some(value | (1 << i)),
-                    Bit::Zero | Bit::Error => Some(value),
-                }
-            })
-        };
-        let low = |role| read(role).is_some_and(|v| v.bit(0) == Bit::Zero);
-        let segments = if low(Blanking) {
-            Some(0)
-        } else if low(LampTest) {
-            Some(0x7f)
-        } else if data == Some(0) && low(ZeroBlanking) {
-            Some(0)
-        } else {
-            // Observed 0..15 table; notably 9 omits segment 3.
-            const TABLE: [u8; 16] = [
-                0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x67, 0x77, 0x7c, 0x39, 0x5e,
-                0x79, 0x71,
-            ];
-            data.map(|d| TABLE[d as usize])
-        };
-        return (0..7)
-            .map(|i| {
-                (
-                    i,
-                    segments.map_or_else(
-                        || Value::filled(1, Bit::Unknown),
-                        |v| Value::known(1, u32::from((v >> i) & 1)),
-                    ),
-                )
-            })
-            .collect();
     }
     let highest = if kind == Plexer::PriorityEncoder {
         (0..c.count())

@@ -89,9 +89,18 @@ impl Entry {
     /// Current sequential and RAM components have at most nine ports
     /// (the counter with separate enable). One stack span serves the batch.
     pub fn sample_state<'a>(&self, values: &[Value], scratch: &'a mut [Value; 9]) -> &'a [Value] {
-        let ports = &mut scratch[..self.ports.len()];
+        self.sample_state_from(0, values, scratch)
+    }
+    /// Skip output-only ports while retaining them for affected-net checks.
+    pub fn sample_state_from<'a>(
+        &self,
+        start: usize,
+        values: &[Value],
+        scratch: &'a mut [Value; 9],
+    ) -> &'a [Value] {
+        let ports = &mut scratch[..self.ports.len() - start];
         for (index, port) in ports.iter_mut().enumerate() {
-            *port = self.port(index, values);
+            *port = self.port(start + index, values);
         }
         ports
     }

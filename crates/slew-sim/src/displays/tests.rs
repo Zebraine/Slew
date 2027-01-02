@@ -6,6 +6,45 @@ fn settle(s: &mut Simulator) {
     assert_eq!(s.pending_count(), 0);
     assert!(!s.limited());
 }
+
+#[test]
+fn chained_decoders_read_the_same_committed_segments_in_either_order() {
+    let mut circuit = Circuit::default();
+    let kind = Kind::Plexer(slew_core::Plexer::DisplayDecoder);
+    let mut source = Component::new(kind, Point::new(100, 100));
+    source.plexing.multibit = true;
+    let mut sink = Component::new(kind, Point::new(200, 100));
+    sink.plexing.multibit = false;
+    // Segment A drives the low bit of the second decoder, with all other bits low.
+    circuit.add_wire(source.ports()[0], sink.ports()[SEGMENTS]);
+    for at in &sink.ports()[SEGMENTS + 1..SEGMENTS + 4] {
+        circuit.add_component(Component::new(Kind::Ground, *at));
+    }
+    let mut data = Component::new(Kind::Pin, source.ports()[SEGMENTS]);
+    data.bits = 4;
+    let pin = circuit.add_component(data);
+    let a = circuit.add_component(source);
+    let b = circuit.add_component(sink);
+    let digit = |sim: &Simulator, id| {
+        Value::from_bits(sim.display_decoders[&id].iter().map(|v| v.bit(0))).number()
+    };
+    for _ in 0..2 {
+        let mut sim = Simulator::default();
+        sim.synchronize(&circuit);
+        settle(&mut sim);
+        assert_eq!((digit(&sim, a), digit(&sim, b)), (Some(0x3f), Some(6)));
+        sim.set_input(pin, 1);
+        assert!(sim.commit_pending());
+        assert_eq!(sim.schedule_decoders(false, None), (2, true));
+        assert_eq!((digit(&sim, a), digit(&sim, b)), (Some(6), Some(6)));
+        assert!(sim.commit_pending());
+        assert_eq!(sim.schedule_decoders(false, None), (2, true));
+        assert_eq!((digit(&sim, a), digit(&sim, b)), (Some(6), Some(0x3f)));
+        assert_eq!(sim.schedule_decoders(false, None), (2, false));
+        circuit.components.reverse();
+    }
+}
+
 #[test]
 fn rgb_intensities_and_partial_unknowns_only_disable_the_affected_channel() {
     let mut c = Component::new(Kind::RgbLed, Point::ZERO);

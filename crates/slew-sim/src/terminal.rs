@@ -163,7 +163,7 @@ impl Simulator {
         changed: Option<&crate::work::WorkSet>,
     ) -> (usize, StateChanges) {
         // Sample all input nets before changing any runtime state or queuing outputs.
-        let samples: Vec<_> = self
+        let mut samples = self
             .plan
             .terminals
             .iter()
@@ -181,13 +181,18 @@ impl Simulator {
                     read(clock_index + 1).bit(0),
                     read(clock_index + 2).bit(0),
                 )
-            })
-            .collect();
-        let sampled = samples.len();
+            });
+        // Keep two keyboard/TTY pairs on the stack. Gather any overflow
+        // before consuming even the first keyboard's front character.
+        let inline: [_; 4] = std::array::from_fn(|_| samples.next());
+        let overflow: Vec<_> = samples.collect();
+        let mut sampled = 0;
         let mut popped = false;
         let mut written = false;
-        let mut outputs = vec![];
-        for (id, bits, trigger, data, clock, enable, clear) in samples {
+        for (id, bits, trigger, data, clock, enable, clear) in
+            inline.into_iter().flatten().chain(overflow)
+        {
+            sampled += 1;
             let s = self.terminals.get_mut(&id).expect("terminal state");
             let edge = matches!(
                 (trigger, s.clock, clock),
@@ -208,15 +213,11 @@ impl Simulator {
                 }
             }
             if s.kind == Kind::Keyboard {
-                outputs.push((
-                    (id, 0),
-                    Value::known(bits, u32::from(s.buffer.front().copied().unwrap_or(0))),
-                ));
-                outputs.push(((id, 1), Value::known(1, u32::from(!s.buffer.is_empty()))));
+                let data = Value::known(bits, u32::from(s.buffer.front().copied().unwrap_or(0)));
+                let available = Value::known(1, u32::from(!s.buffer.is_empty()));
+                self.drive_port((id, 0), data);
+                self.drive_port((id, 1), available);
             }
-        }
-        for (port, value) in outputs {
-            self.drive_port(port, value);
         }
         (
             sampled,

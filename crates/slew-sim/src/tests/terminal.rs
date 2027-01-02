@@ -342,6 +342,55 @@ fn same_clock_tty_samples_keyboard_front_before_consumption() {
     assert_eq!(s.tty(t).unwrap().lines[0], vec![65, 66]);
 }
 #[test]
+fn simultaneous_terminal_pairs_sample_before_popping_across_the_stack_limit() {
+    let mut circuit = Circuit::default();
+    let mut pairs = vec![];
+    for x in [100, 400, 700] {
+        let at = Point::new(x, 100);
+        let keyboard = circuit.add_component(Component::new(Kind::Keyboard, at));
+        let tty = circuit.add_component(Component::new(Kind::Tty, Point::new(x + 140, 120)));
+        let clock = circuit.add_component(Component::new(Kind::Pin, at));
+        circuit.add_wire(at, Point::new(x, 120));
+        circuit.add_wire(Point::new(x, 120), Point::new(x + 140, 120));
+        pairs.push((keyboard, tty, clock));
+    }
+    for _ in 0..2 {
+        let mut sim = Simulator::default();
+        sim.synchronize(&circuit);
+        settle(&mut sim);
+        for (&(keyboard, _, _), ch) in pairs.iter().zip(65..68) {
+            sim.type_character(keyboard, ch);
+            sim.type_character(keyboard, ch + 3);
+        }
+        settle(&mut sim);
+        for &(_, _, clock) in &pairs {
+            sim.set_input(clock, 1);
+        }
+        assert!(sim.commit_pending());
+        let (sampled, changes) = sim.schedule_terminals(None);
+        assert_eq!(sampled, 6);
+        assert!(changes.mutated && changes.needs_pass);
+        for (&(keyboard, tty, _), ch) in pairs.iter().zip(65..68) {
+            assert_eq!(sim.tty(tty).unwrap().lines[0], [ch]);
+            assert_eq!(sim.keyboard_buffer(keyboard).unwrap(), [ch + 3]);
+            assert_eq!(
+                sim.port_value(keyboard, 0).unwrap().number(),
+                Some(u32::from(ch))
+            );
+        }
+        settle(&mut sim);
+        for (&(keyboard, tty, _), ch) in pairs.iter().zip(65..68) {
+            assert_eq!(sim.tty(tty).unwrap().lines[0], [ch]);
+            assert_eq!(
+                sim.port_value(keyboard, 0).unwrap().number(),
+                Some(u32::from(ch + 3))
+            );
+        }
+        circuit.components.reverse();
+    }
+}
+
+#[test]
 fn terminal_resize_keeps_visible_tail_and_colors_do_not_reset_screen() {
     let (mut c, id, p, mut s) = fixture(Kind::Tty, Trigger::Rising, 7);
     s.set_input(p[2], 1);

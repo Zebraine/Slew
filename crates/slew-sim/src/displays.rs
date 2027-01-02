@@ -3,6 +3,7 @@ use crate::{
     Bit, Simulator, Value,
     execution::Entry,
     packed::{Packed, mask},
+    plexers::{SEGMENTS, display_decoder},
 };
 use slew_core::{Circuit, Component, Id, Kind, MatrixInput};
 use std::collections::BTreeMap;
@@ -114,6 +115,8 @@ impl Simulator {
     ) -> (usize, bool) {
         let mut sampled = 0;
         let mut mutated = false;
+        let mut scratch = [Value::filled(0, Bit::Unknown); 9];
+        // Drives stay pending, so all decoders see the same resolved inputs.
         for i in 0..self.plan.decoders.len() {
             let entry = &self.plan.decoders[i];
             let c = &self.circuit.components[entry.component];
@@ -124,14 +127,14 @@ impl Simulator {
             }
             sampled += 1;
             let logic = c.plexer_logic().expect("display decoder");
-            let outputs = crate::plexers::evaluate(&logic, &entry.sample(&self.values));
+            let inputs = entry.sample_state_from(SEGMENTS, &self.values, &mut scratch);
             let held = self
                 .display_decoders
                 .entry(id)
-                .or_insert([Value::filled(1, Bit::Unknown); 7]);
-            for (port, value) in outputs {
-                mutated |= held[port] != value;
-                held[port] = value;
+                .or_insert([Value::filled(1, Bit::Unknown); SEGMENTS]);
+            if let Some(outputs) = display_decoder(&logic, inputs) {
+                mutated |= *held != outputs;
+                *held = outputs;
             }
             for (port, value) in (*held).into_iter().enumerate() {
                 self.drive_port((id, port), value);
