@@ -1,6 +1,6 @@
 use super::*;
 use crate::{Document, parse, serialize};
-use slew_core::{Circuit, Point};
+use slew_core::{Circuit, Facing, Point};
 fn xml(kind: Latch, attrs: &str) -> String {
     format!(
         r##"<project source="2.16.2.2.jar" version="1.0"><lib name="m" desc="#Memory"/><main name="main"/><circuit name="main"><comp lib="m" name="{}" loc="(300,300)">{attrs}</comp></circuit></project>"##,

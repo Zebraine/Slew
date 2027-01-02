@@ -1,5 +1,5 @@
 use crate::{Error, Result};
-use slew_core::{Component, Facing, Kind, MemoryContents, MemoryInterface};
+use slew_core::{Component, Kind, MemoryContents, MemoryInterface};
 use std::{collections::BTreeMap, fmt::Write};
 
 pub(crate) fn allowed(kind: Kind, key: &str) -> bool {
@@ -85,11 +85,7 @@ pub(crate) fn write(out: &mut String, c: &Component) -> Result<()> {
     if !c.kind.is_memory() {
         return Ok(());
     }
-    if c.facing != Facing::East || !(2..=24).contains(&c.memory.address_bits) {
-        return Err(Error(
-            "Unsupported memory orientation or address width".into(),
-        ));
-    }
+    crate::validate::memory(c)?;
     use crate::xml::attribute as a;
     a(out, "addrWidth", c.memory.address_bits)?;
     a(out, "dataWidth", c.bits)?;
@@ -100,28 +96,16 @@ pub(crate) fn write(out: &mut String, c: &Component) -> Result<()> {
         a(out, "simpleMode", false)?;
     }
     if c.kind == Kind::Ram {
-        if c.memory.contents.boundaries().next().is_some() {
-            return Err(Error(
-                "RAM runtime contents cannot be saved in a circuit".into(),
-            ));
-        }
         match c.memory.interface {
             MemoryInterface::SharedSync => {}
             MemoryInterface::SharedAsync => a(out, "bus", "asynch")?,
             MemoryInterface::Separate => a(out, "bus", "separate")?,
         }
     } else {
-        if c.memory.interface != MemoryInterface::SharedSync {
-            return Err(Error("ROM cannot have a RAM data interface".into()));
-        }
         let mut cursor = 0;
         let mut previous = 0;
-        let mask = u32::MAX >> (32 - c.bits);
         let mut data = String::new();
         for (address, value) in c.memory.contents.boundaries() {
-            if address > c.memory_capacity() || value > mask {
-                return Err(Error("ROM contents exceed memory dimensions".into()));
-            }
             let count = address - cursor;
             if count > 0 {
                 if !data.is_empty() {
@@ -134,9 +118,6 @@ pub(crate) fn write(out: &mut String, c: &Component) -> Result<()> {
             }
             cursor = address;
             previous = value;
-        }
-        if previous != 0 {
-            return Err(Error("ROM contents exceed memory capacity".into()));
         }
         if data.is_empty() {
             data.push('0');

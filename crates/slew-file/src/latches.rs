@@ -1,5 +1,5 @@
 use crate::{Error, Result};
-use slew_core::{Component, ControlPosition, Facing, Kind, Latch, LatchEnable};
+use slew_core::{Component, ControlPosition, Kind, Latch, LatchEnable};
 use std::collections::BTreeMap;
 
 pub(crate) fn allowed(key: &str) -> bool {
@@ -50,14 +50,7 @@ pub(crate) fn write(out: &mut String, c: &Component) -> Result<()> {
     if !matches!(c.kind, Kind::Latch(_)) {
         return Ok(());
     }
-    if c.bits != 1
-        || c.facing != Facing::East
-        || (c.kind == Kind::Latch(Latch::D) && c.latch_enable == LatchEnable::None)
-    {
-        return Err(Error(
-            "Unsupported latch width, orientation or enable mode".into(),
-        ));
-    }
+    crate::validate::latches(c)?;
     match c.latch_enable {
         LatchEnable::High => {}
         LatchEnable::Low => a(out, "trigger", "low")?,

@@ -1,5 +1,5 @@
 use crate::{Error, Result};
-use slew_core::{Arithmetic, BitSearch, Component, Facing, Kind, Shift};
+use slew_core::{Arithmetic, BitSearch, Component, Kind, Shift};
 use std::collections::BTreeMap;
 
 pub(crate) fn allowed(kind: Arithmetic, key: &str) -> bool {
@@ -49,15 +49,8 @@ pub(crate) fn write(out: &mut String, c: &Component) -> Result<()> {
     let Kind::Arithmetic(kind) = c.kind else {
         return Ok(());
     };
-    if c.facing != Facing::East {
-        return Err(Error(
-            "Arithmetic components have a fixed orientation".into(),
-        ));
-    }
+    crate::validate::arithmetic(c, kind)?;
     if kind == Arithmetic::BitAdder {
-        if !(1..=32).contains(&c.arithmetic.bit_inputs) {
-            return Err(Error("Bit Adder input count must be 1–32".into()));
-        }
         attribute(out, "inputs", c.arithmetic.bit_inputs)?;
     }
     if kind == Arithmetic::BitFinder {

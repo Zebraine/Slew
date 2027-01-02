@@ -80,26 +80,18 @@ pub(crate) fn write(out: &mut String, c: &Component) -> Result<()> {
     let Kind::Plexer(kind) = c.kind else {
         return Ok(());
     };
+    crate::validate::plexers(c, kind)?;
     let p = c.plexing;
     if kind == Plexer::DisplayDecoder {
-        if c.bits != 1 {
-            return Err(Error("Display Decoder has fixed terminal widths".into()));
-        }
         a(out, "multibit", p.multibit)?;
         return Ok(());
     }
     if kind == Plexer::BitSelector {
-        if !(1..=32).contains(&p.group_bits) {
-            return Err(Error("Bit Selector output bits must be 1–32".into()));
-        }
         a(out, "group", p.group_bits)?;
         if p.top_right {
             a(out, "selloc", "tr")?;
         }
         return Ok(());
-    }
-    if !(1..=5).contains(&p.select_bits) || (!kind.has_data_bits() && c.bits != 1) {
-        return Err(Error("Invalid plexer bit widths".into()));
     }
     a(out, "select", p.select_bits)?;
     if p.disabled_zero {

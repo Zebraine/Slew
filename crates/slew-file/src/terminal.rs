@@ -1,5 +1,5 @@
 use crate::{Error, Result};
-use slew_core::{Component, Facing, Kind, Trigger};
+use slew_core::{Component, Kind, Trigger};
 use std::collections::BTreeMap;
 
 pub(crate) fn allowed(kind: Kind, key: &str) -> bool {
@@ -38,15 +38,7 @@ pub(crate) fn read(c: &mut Component, a: &BTreeMap<String, String>) -> Result<()
     Ok(())
 }
 pub(crate) fn write(out: &mut String, c: &Component) -> Result<()> {
-    if !matches!(c.bits, 7 | 16)
-        || c.facing != Facing::East
-        || !matches!(c.terminal.trigger, Trigger::Rising | Trigger::Falling)
-        || (c.kind == Kind::Keyboard && !(1..=256).contains(&c.terminal.buffer_len))
-        || (c.kind == Kind::Tty
-            && (!(1..=48).contains(&c.terminal.rows) || !(1..=120).contains(&c.terminal.columns)))
-    {
-        return Err(Error("Invalid character terminal attributes".into()));
-    }
+    crate::validate::terminal(c)?;
     use crate::xml::attribute as a;
     if c.bits != 7 {
         a(out, "Char bit width", c.bits)?;

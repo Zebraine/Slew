@@ -105,24 +105,17 @@ pub(crate) fn read(c: &mut Component, attrs: &BTreeMap<String, String>) -> Resul
 }
 pub(crate) fn write(out: &mut String, c: &Component) -> Result<()> {
     use crate::xml::attribute as a;
+    crate::validate::sequential(c)?;
     let s = c.sequential;
     if c.kind.is_storage() && !matches!(c.kind, Kind::Latch(_)) {
-        if c.facing != slew_core::Facing::East
-            || (matches!(c.kind, Kind::FlipFlop(_)) && c.bits != 1)
-        {
-            return Err(Error(
-                "Unsupported sequential orientation or bit width".into(),
-            ));
-        }
         a(
             out,
             "trigger",
             match s.trigger {
                 Trigger::Rising => "rising",
                 Trigger::Falling => "falling",
-                Trigger::High if c.kind == Kind::Register => "high",
-                Trigger::Low if c.kind == Kind::Register => "low",
-                _ => return Err(Error("This component requires an edge trigger".into())),
+                Trigger::High => "high",
+                Trigger::Low => "low",
             },
         )?;
     }
@@ -130,9 +123,6 @@ pub(crate) fn write(out: &mut String, c: &Component) -> Result<()> {
         Kind::ShiftRegister => a(out, "length", c.bits)?,
         Kind::Random => a(out, "seed", s.random_seed)?,
         Kind::Counter => {
-            if s.counter_max > (u32::MAX >> (32 - c.bits)) {
-                return Err(Error("Counter maximum exceeds its bit width".into()));
-            }
             a(out, "max", format!("0x{:x}", s.counter_max))?;
             if s.counter_old {
                 a(out, "behavior", "old")?;
@@ -151,23 +141,12 @@ pub(crate) fn write(out: &mut String, c: &Component) -> Result<()> {
             }
         }
         Kind::Clock => {
-            if c.bits != 1
-                || !(1..=65_535).contains(&s.high_ticks)
-                || !(1..=65_535).contains(&s.low_ticks)
-            {
-                return Err(Error("Invalid clock duration or width".into()));
-            }
             a(out, "highDuration", s.high_ticks)?;
             a(out, "lowDuration", s.low_ticks)?;
             a(out, "labelloc", c.label_facing.name().to_ascii_lowercase())?;
         }
         Kind::Register => a(out, "Select", if s.select_high { "high" } else { "low" })?,
         Kind::FlipFlop(_) => {
-            if !s.new_layout && s.controls != ControlPosition::Legacy {
-                return Err(Error(
-                    "Legacy flip-flops require the legacy control layout".into(),
-                ));
-            }
             if s.controls != ControlPosition::AboveBelow {
                 a(
                     out,

@@ -49,9 +49,7 @@ pub(crate) fn write(out: &mut String, c: &Component) -> Result<()> {
     if !matches!(c.kind, Kind::Parity(_)) {
         return Ok(());
     }
-    if !(2..=32).contains(&c.parity.inputs) {
-        return Err(Error("Invalid parity input count".into()));
-    }
+    crate::validate::parity(c)?;
     a(out, "size", c.gate_width())?;
     a(out, "inputs", c.parity.inputs)?;
     match c.parity.output {

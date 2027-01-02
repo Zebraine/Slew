@@ -61,9 +61,7 @@ pub(crate) fn write(out: &mut String, c: &Component) -> Result<()> {
         )?;
         a(out, "negatecontrol", c.bus.negate_control)?;
         if c.kind == Kind::ControlledInverter {
-            if c.bus.size == GateSize::Medium {
-                return Err(Error("Unsupported controlled gate size".into()));
-            }
+            crate::validate::bus(c)?;
             a(out, "size", c.gate_width())?;
         }
     }

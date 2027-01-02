@@ -49,9 +49,7 @@ pub(crate) fn write(out: &mut String, c: &Component) -> Result<()> {
     let Kind::Gate(gate) = c.kind else {
         return Ok(());
     };
-    if !(2..=Gate::MAX_INPUTS).contains(&c.gate_options.inputs) {
-        return Err(Error("Invalid gate input count".into()));
-    }
+    crate::validate::gates(c)?;
     if matches!(gate, Gate::Xor | Gate::Xnor) && c.gate_options.xor_odd {
         attribute(out, "xor", "odd")?;
     }

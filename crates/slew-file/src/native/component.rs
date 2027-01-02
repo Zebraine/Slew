@@ -302,15 +302,7 @@ impl Part {
 }
 
 pub(super) fn validate(c: &Component) -> Result<()> {
-    if !valid_point(c.position)
-        || !(1..=32).contains(&c.bits)
-        || c.label.len() > 65536
-        || c.font.size == 0
-        || c.font.family.is_empty()
-        || c.font.family.len() > 256
-    {
-        return Err(Error("Invalid position, width, label or font".into()));
-    }
+    crate::validate::common(c)?;
     if let Some(plugin) = &c.plugin {
         plugin.validate().map_err(Error)?;
         if serde_json::to_vec(plugin)
@@ -321,30 +313,6 @@ pub(super) fn validate(c: &Component) -> Result<()> {
             return Err(Error("Plugin definition exceeds message limit".into()));
         }
     }
-    // Reuse the electrical family validators. Native label/style fields are
-    // independent of the legacy codec's ability to export them.
-    let mut scratch = String::new();
-    crate::gates::write(&mut scratch, c)?;
-    crate::parity::write(&mut scratch, c)?;
-    crate::latches::write(&mut scratch, c)?;
-    crate::sequential::write(&mut scratch, c)?;
-    crate::arithmetic::write(&mut scratch, c)?;
-    crate::plexers::write(&mut scratch, c)?;
-    crate::bus::write(&mut scratch, c)?;
-    crate::memory::write(&mut scratch, c)?;
-    crate::io::write(&mut scratch, c)?;
-    if (c.kind == Kind::Constant && c.bits < 32 && c.constant >= 1 << c.bits)
-        || (c.kind == Kind::BitExtender && !(1..=32).contains(&c.input_bits))
-        || (c.kind == Kind::Splitter
-            && (!(1..=32).contains(&c.splitter.fanout)
-                || c.splitter.mapping[..c.bits as usize]
-                    .iter()
-                    .flatten()
-                    .any(|&b| b >= c.splitter.fanout)))
-    {
-        return Err(Error(
-            "Invalid constant, extender or splitter properties".into(),
-        ));
-    }
+    crate::validate::electrical(c)?;
     Ok(())
 }

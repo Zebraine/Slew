@@ -1,4 +1,4 @@
-//! Serialize one supported component; family-specific rules remain in their codecs.
+//! Serialize one supported component and its family-specific attributes.
 use crate::{
     Document, Error, Result, valid_point,
     xml::{attribute, escape},
@@ -162,15 +162,13 @@ pub(crate) fn write(
         )?;
         attribute(out, "labelloc", c.label_facing.name().to_ascii_lowercase())?;
     }
+    crate::validate::wiring(c)?;
     match c.kind {
         // Joysticks have a font but no editable label. Keep the default implicit.
         Kind::Joystick if c.font != slew_core::ArtworkFont::default() => {
             attribute(out, "labelfont", crate::fonts::serialize(&c.font)?)?;
         }
         Kind::Constant => {
-            if c.bits < 32 && c.constant >= (1 << c.bits) {
-                return Err(Error("Constant value exceeds width".into()));
-            }
             attribute(out, "value", format!("0x{:x}", c.constant))?;
         }
         Kind::Subcircuit(_) => {
@@ -191,17 +189,11 @@ pub(crate) fn write(
             attribute(out, "labelloc", c.label_facing.name().to_ascii_lowercase())?;
         }
         Kind::BitExtender => {
-            if !(1..=32).contains(&c.input_bits) {
-                return Err(Error("Invalid extender input width".into()));
-            }
             attribute(out, "in_width", c.input_bits)?;
             attribute(out, "out_width", c.bits)?;
             attribute(out, "type", c.extension.name().to_ascii_lowercase())?;
         }
         Kind::Splitter => {
-            if !(1..=32).contains(&c.splitter.fanout) {
-                return Err(Error("Invalid splitter fanout".into()));
-            }
             attribute(out, "fanout", c.splitter.fanout)?;
             attribute(out, "incoming", c.bits)?;
             if c.splitter.descending {
@@ -219,9 +211,6 @@ pub(crate) fn write(
             )?;
             for bit in 0..c.bits {
                 let branch = c.splitter.mapping[usize::from(bit)];
-                if branch.is_some_and(|b| b >= c.splitter.fanout) {
-                    return Err(Error("Invalid splitter mapping".into()));
-                }
                 attribute(
                     out,
                     &format!("bit{bit}"),

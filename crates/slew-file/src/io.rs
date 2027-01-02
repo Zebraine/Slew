@@ -1,5 +1,5 @@
 use crate::{Error, Result};
-use slew_core::{Component, Facing, Kind, MatrixInput, Radix};
+use slew_core::{Component, Kind, MatrixInput, Radix};
 use std::collections::BTreeMap;
 pub(crate) fn allowed(kind: Kind, key: &str) -> bool {
     if kind.is_terminal() {
@@ -160,16 +160,7 @@ pub(crate) fn write(out: &mut String, c: &Component) -> Result<()> {
     if c.kind.is_terminal() {
         return crate::terminal::write(out, c);
     }
-    if (match c.kind {
-        Kind::Switch | Kind::Slider => !(1..=32).contains(&c.bits),
-        Kind::Joystick => !(2..=5).contains(&c.bits),
-        Kind::HexDisplay => c.bits != 4,
-        Kind::LedBar => !(2..=32).contains(&c.bits),
-        _ => c.bits != 1,
-    }) || (!c.kind.rotatable() && c.facing != Facing::East)
-    {
-        return Err(Error("Invalid I/O width or orientation".into()));
-    }
+    crate::validate::io(c)?;
     use crate::xml::attribute as a;
     if c.kind == Kind::Joystick {
         a(out, "bits", c.bits)?;
@@ -177,15 +168,9 @@ pub(crate) fn write(out: &mut String, c: &Component) -> Result<()> {
         a(out, "labelcolor", format!("#{r:02x}{g:02x}{b:02x}"))?;
     }
     if c.kind == Kind::DipSwitch {
-        if !(1..=32).contains(&c.io.switch_count) {
-            return Err(Error("Invalid switch count".into()));
-        }
         a(out, "NSwitches", c.io.switch_count)?;
     }
     if c.kind == Kind::Slider {
-        if c.io.slider_value > c.slider_max() {
-            return Err(Error("Invalid slider value".into()));
-        }
         if c.io.slider_reverse {
             a(out, "Direction", "right_to_left")?;
         }
@@ -208,12 +193,6 @@ pub(crate) fn write(out: &mut String, c: &Component) -> Result<()> {
         a(out, "color", color_text(c.io.on_color))?;
     }
     if c.kind == Kind::DotMatrix {
-        if !(1..=32).contains(&c.io.matrix_columns)
-            || !(1..=32).contains(&c.io.matrix_rows)
-            || c.io.matrix_persistence > i32::MAX as u32
-        {
-            return Err(Error("Invalid matrix dimensions or persistence".into()));
-        }
         a(out, "matrixcols", c.io.matrix_columns)?;
         a(out, "matrixrows", c.io.matrix_rows)?;
         match c.io.matrix_input {

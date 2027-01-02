@@ -1,5 +1,6 @@
 use super::*;
 use crate::{parse, serialize};
+use slew_core::Facing;
 fn xml(kind: &str, attrs: &str) -> String {
     format!(
         r##"<project source="2.16.2.2.jar" version="1.0"><lib name="io" desc="#I/O"/><main name="main"/><circuit name="main"><comp lib="io" name="{kind}" loc="(200,100)">{attrs}</comp></circuit></project>"##

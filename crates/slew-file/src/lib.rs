@@ -32,6 +32,7 @@ mod sequential;
 mod terminal;
 
 mod transistors;
+mod validate;
 mod write;
 mod xml;
 
@@ -60,6 +61,11 @@ pub struct Import {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error(pub String);
+impl From<validate::Invalid> for Error {
+    fn from(invalid: validate::Invalid) -> Self {
+        Self(invalid.0.into())
+    }
+}
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
