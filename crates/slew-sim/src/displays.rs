@@ -127,7 +127,7 @@ impl Simulator {
             }
             sampled += 1;
             let logic = c.plexer_logic().expect("display decoder");
-            let inputs = entry.sample_state_from(SEGMENTS, &self.values, &mut scratch);
+            let inputs = entry.sample_state_from::<SEGMENTS>(&self.values, &mut scratch);
             let held = self
                 .display_decoders
                 .entry(id)
