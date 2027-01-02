@@ -1,4 +1,5 @@
 use super::*;
+mod documents;
 mod primitives;
 
 fn snapshot_project() -> Project {
@@ -317,13 +318,16 @@ fn native_roundtrip_preserves_joystick_label() {
     let mut p = Project::default();
     let mut stick = slew_core::Component::new(slew_core::Kind::Joystick, Point::ZERO);
     stick.label = "Player".into();
+    stick.font.family = "Noto Serif".into();
+    stick.font.size = 24;
+    stick.font.bold = true;
+    stick.font.italic = true;
     p.main_circuit_mut().circuit.add_component(stick);
     IdentityAssignments::default().complete(&mut p).unwrap();
     let restored = parse_native(&serialize_native(&p).unwrap()).unwrap();
-    assert_eq!(
-        restored.main_circuit().circuit.components[0].label,
-        "Player"
-    );
+    let saved = &restored.main_circuit().circuit.components[0];
+    assert_eq!(saved.label, "Player");
+    assert_eq!(saved.font, p.main_circuit().circuit.components[0].font);
     #[cfg(feature = "codec-study")]
     {
         let report = study::report(&restored, 1).unwrap();
